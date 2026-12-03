@@ -11,10 +11,13 @@ import {
   type StatusReply,
 } from './protocol';
 import { random } from './random';
+import { nextStreamPreview } from './stream';
 
 export type Connection = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'clock';
 
 const LONG_POLL_S = 20;
+// По-малко заявки и прерисувания от сървърните ~20 части/сек.
+const LIVE_POLL_MS = 200;
 const NO_STATE: PhoneState = { plan: false, todos: [] };
 const BACKOFF_MS = [1000, 2000, 5000, 10000];
 
@@ -32,6 +35,7 @@ export function useGenesis(pairing: Pairing) {
   const [connection, setConnection] = useState<Connection>('connecting');
   const [status, setStatus] = useState<StatusReply | null>(null);
   const [events, setEvents] = useState<GenesisEvent[]>([]);
+  const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [phone, setPhone] = useState<PhoneState>(NO_STATE);
@@ -68,7 +72,6 @@ export function useGenesis(pairing: Pairing) {
             if (s.key_id !== client.keyId()) throw new ProtocolError('another computer', 'unauthorized');
             if (stopped) return;
             setStatus(s);
-            setConnection('online');
             needStatus = false;
             first = true;
           }
@@ -85,6 +88,7 @@ export function useGenesis(pairing: Pairing) {
             epoch.current = reply.epoch;
             lastSeq.current = 0;
             setEvents([]);
+            setPreview(null);
             setPhone(NO_STATE);
             first = true;
             continue;
@@ -93,6 +97,7 @@ export function useGenesis(pairing: Pairing) {
           epoch.current = reply.epoch;
           lastSeq.current = reply.last;
           setEvents((cur) => mergeEvents(cur, reply.events, reset));
+          setPreview((cur) => nextStreamPreview(cur, reply.events, reset, reply.busy));
           // Своето балонче дойде → изпращането е прието, следващото със
           // същия текст е нов ход, не повторен опит (преглед 2026-10-11).
           outbox.seen(reply.events, reply.mids);
@@ -101,6 +106,9 @@ export function useGenesis(pairing: Pairing) {
           if (reply.state) setPhone(reply.state);
           setConnection('online');
           attempt = 0;
+          if (reply.busy && !reply.more && reply.events.some((event) => event.type === 'delta')) {
+            await sleep(LIVE_POLL_MS);
+          }
         } catch (e) {
           if (stopped) return;
           needStatus = true;
@@ -226,7 +234,8 @@ export function useGenesis(pairing: Pairing) {
   }, [events]);
   const label = useMemo(() => thinkingLabel(events), [events]);
 
-  return { connection, status, items, busy, sending, label, error, setError, send, confirm, stop, clear,
+  return { connection, status, items, preview: connection === 'online' ? preview : null,
+           busy, sending, label, error, setError, send, confirm, stop, clear,
            transcribe, speak, features, limits, plan: phone.plan, todos: phone.todos };
 }
 

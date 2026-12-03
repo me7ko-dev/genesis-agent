@@ -335,6 +335,8 @@ export type GenesisEvent = {
   ts: number;
   type: string;
   text?: string;
+  /** "delta": начало на нов опит или снимка на целия временен текст. */
+  start?: boolean;
   name?: string;
   result?: string;
   clipped?: boolean;
@@ -529,7 +531,7 @@ export class GenesisClient {
   }
 
   async events(after: number, waitSeconds: number): Promise<EventsReply> {
-    const reply = await this.call<EventsReply>('events', { after, wait: waitSeconds }, (waitSeconds + 10) * 1000);
+    const reply = await this.call<EventsReply>('events', { after, wait: waitSeconds, stream: true }, (waitSeconds + 10) * 1000);
     // Грешка в заявката вече идва запечатана, не като 401 (2026-10-11) —
     // отговор без събития не бива да стига до mergeEvents.
     if (!reply.ok || !Array.isArray(reply.events)) {

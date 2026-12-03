@@ -304,9 +304,14 @@ function Chat({ pairing }: { pairing: Pairing }) {
           }}
           ListFooterComponent={
             g.busy ? (
-              <View style={styles.thinking}>
-                <ActivityIndicator size="small" color={theme.accent} />
-                <Text style={[styles.thinkingText, { color: theme.muted }]} numberOfLines={2}>{stepLabel(g.label, workspace)}</Text>
+              <View>
+                {g.preview ? (
+                  <Text style={[styles.liveReply, { color: theme.text }]}>{g.preview}</Text>
+                ) : null}
+                <View style={styles.thinking}>
+                  <ActivityIndicator size="small" color={theme.accent} />
+                  <Text style={[styles.thinkingText, { color: theme.muted }]} numberOfLines={2}>{stepLabel(g.label, workspace)}</Text>
+                </View>
               </View>
             ) : null
           }
@@ -427,6 +432,7 @@ const styles = StyleSheet.create({
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8, paddingTop: 80 },
   emptyTitle: { fontSize: 20, fontWeight: '700' },
   emptyText: { fontSize: 14, textAlign: 'center', paddingHorizontal: 24 },
+  liveReply: { fontSize: 16, lineHeight: 23, paddingVertical: 8 },
   thinking: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
   thinkingText: { fontSize: 14 },
   error: { paddingHorizontal: 16, paddingBottom: 6, fontSize: 13 },

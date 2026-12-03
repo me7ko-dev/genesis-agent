@@ -14,6 +14,7 @@ import { createInterface } from 'node:readline';
 import { mergeEvents, toChatItems } from '../src/lib/chat.ts';
 import { errorText, MAX_MESSAGE, pairErrorText, replyErrorText, trimDraft } from '../src/lib/messages.ts';
 import { Outbox } from '../src/lib/outbox.ts';
+import { nextStreamPreview } from '../src/lib/stream.ts';
 import {
   GenesisClient, ProtocolError, b64urlDecode, b64urlEncode, cleanName, onLink, open, pairingFrom, parsePairingUrl, redirectFor,
   seal, takeLink, utf8Decode, utf8Encode, type FetchLike, type GenesisEvent, type StatusReply,
@@ -29,7 +30,10 @@ async function startServer() {
   const lines = createInterface({ input: child.stdout! });
   const [first] = (await once(lines, 'line')) as [string];
   const info = JSON.parse(first) as { port: number; url: string };
-  return { info, stop: () => { child.stdin!.end(); child.kill(); } };
+  return {
+    info, nextFragment: () => child.stdin!.write('stream-next\n'),
+    stop: () => { child.stdin!.end(); child.kill(); },
+  };
 }
 
 async function waitFor(client: GenesisClient, predicate: (e: GenesisEvent) => boolean, after = 0) {
@@ -145,6 +149,28 @@ test('leaving the pair screen pops back to the one chat, never stacks a second',
   const src = readFileSync(new URL('../src/app/pair.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /router\.replace\('\/chat'\)/);
   assert.match(src, /router\.dismissTo\('\/chat'\)/);
+});
+
+test('мобилният клиент получава поток, заменя първия модел и показва един краен отговор', async () => {
+  const { info, nextFragment, stop } = await startServer();
+  try {
+    const pairing = parsePairingUrl(info.url)!;
+    const client = new GenesisClient(pairing, random);
+    assert.equal((await client.send('тест-поток')).ok, true);
+    const first = await waitFor(client, (e) => e.type === 'delta');
+    const preview = nextStreamPreview(null, first.seen, true, true);
+    assert.equal(preview, 'Първият модел');
+    nextFragment();
+    const second = await waitFor(client, (e) => e.type === 'delta', first.after);
+    const updated = nextStreamPreview(preview, second.seen, false, true);
+    assert.equal(updated, 'Вторият модел');
+    nextFragment();
+    const last = await waitFor(client, (e) => e.type === 'assistant', second.after);
+    assert.equal(nextStreamPreview(updated, last.seen, false, true), null);
+    const log = mergeEvents([], [...first.seen, ...second.seen, ...last.seen], true);
+    assert.deepEqual(toChatItems(log).filter((i) => i.kind === 'assistant').map((i) => i.text),
+      ['Вторият модел завърши.']);
+  } finally { stop(); }
 });
 
 test('a whole conversation with the real server', async () => {

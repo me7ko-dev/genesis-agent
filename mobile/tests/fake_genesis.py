@@ -34,6 +34,8 @@ def main() -> None:
     conversations = chat_commands.Conversations(history_dir=history, new_file=lambda: None)
     state = {"messages": deque([{"role": "system", "content": "s"}], maxlen=200)}
 
+    stream_next = threading.Event()
+
     def runner(text: str, ui, images=None) -> None:
         # Pictures from the phone (2026-10-15): say what arrived, as the model would see it.
         if images:
@@ -47,6 +49,14 @@ def main() -> None:
             text, ui, session, messages=state["messages"], workspace=workspace,
             conversations=conversations)
         if prompt is None:
+            return
+        if text == "тест-поток":
+            for fragment in ("Първият модел", "Вторият модел"):
+                ui.delta(fragment, start=True)
+                if not stream_next.wait(10):
+                    return
+                stream_next.clear()
+            ui.assistant("Вторият модел завърши.")
             return
         if text == "агент":
             from genesis_agent import agents
@@ -101,7 +111,9 @@ def main() -> None:
     print(json.dumps({"port": port, "url": rs.pairing_url(host, port, KEY, "тест-компютър")}),
           flush=True)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    sys.stdin.read()  # until the test closes our stdin
+    for line in sys.stdin:  # докато тестът не затвори stdin
+        if line.strip() == "stream-next":
+            stream_next.set()
 
 
 if __name__ == "__main__":
