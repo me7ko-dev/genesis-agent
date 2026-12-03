@@ -66,3 +66,52 @@ def test_broken_report_is_non_fatal(tmp_path):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("{", encoding="utf-8")
     assert turn_report.read(tmp_path) is None
+
+
+def _repo(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    work = tmp_path / "repo"
+    work.mkdir()
+
+    def run(*args):
+        subprocess.run([git, "-C", str(work), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", *args],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    run("init")
+    (work / "app.py").write_text("value = 1", encoding="utf-8")
+    run("add", "app.py")
+    run("commit", "-m", "Fixture")
+    return work, run
+
+
+def test_resume_detects_edits_to_already_dirty_file_and_new_commit(tmp_path):
+    work, git = _repo(tmp_path)
+    f = work / "app.py"
+    f.write_text("value = 2", encoding="utf-8")
+    turn_report.save(work, {"edited": [str(f)]}, [("RUN_CMD", "pytest -q")], "")
+    assert "съвпада с отчета" in turn_report.resume_note(work)
+    f.write_text("value = 3", encoding="utf-8")
+    assert "променил след отчета" in turn_report.resume_note(work)
+    f.write_text("value = 2", encoding="utf-8")
+    git("add", "app.py")
+    git("commit", "-m", "Other session")
+    assert "променил след отчета" in turn_report.resume_note(work)
+
+
+def test_resume_never_treats_an_untracked_change_after_a_test_as_verified(tmp_path):
+    work, _ = _repo(tmp_path)
+    new = work / "new.py"
+    new.write_text("value = 1", encoding="utf-8")
+    turn_report.save(work, {"created": [str(new)]}, [("RUN_CMD", "pytest -q")], "")
+    new.write_text("value = 2", encoding="utf-8")
+    assert "променил след отчета" in turn_report.resume_note(work)
+    turn_report.save(work, {"created": [str(new)]},
+                     [("RUN_CMD", "pytest -q"), ("EDIT_FILE", "new.py")], "")
+    assert "не потвърждава крайното" in turn_report.resume_note(work)

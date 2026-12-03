@@ -2515,6 +2515,7 @@ def _continue_session(messages: "deque", system_prompt: str) -> "deque":
     if last:
         console.print(Panel(Text(_terminal_safe(last[:600]) + ("…" if len(last) > 600 else "")),
                             title="[dim]последният отговор[/]", border_style="dim"))
+    _show_resume_report()
     return restored
 
 
@@ -2527,7 +2528,17 @@ def _resume_at_start(messages: "deque", argv: list[str]) -> "deque":
         f"/resume {pick}".strip(), messages=messages, workspace=Path(WORKSPACE),
         out=_command_out,
         ask=console.input, conversations=_conversations(), choose=console.input)
-    return res.messages if res is not None and res.messages is not None else messages
+    if res is not None and res.messages is not None:
+        _show_resume_report()
+        return res.messages
+    return messages
+
+
+def _show_resume_report() -> None:
+    from genesis_agent.turn_report import resume_note
+    note = resume_note(Path(genesis_skills._WORKSPACE))
+    if note:
+        console.print(Text(note, style="dim"))
 
 
 _NO_MODEL_HINT = ("⚠ Няма нито един API ключ (и локален Ollama) — съобщението НЕ е пратено "
@@ -3119,6 +3130,8 @@ def main():
                 if _res.messages is not None:
                     messages = _res.messages
                     forget_last_request(messages)   # /compact, /resume, /rewind, /undo (одит 2026-10-31)
+                    if user_input.split()[0].lower() == "/resume":
+                        _show_resume_report()
                 if not _res.prompt:
                     continue
                 user_input = _res.prompt

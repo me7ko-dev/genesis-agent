@@ -77,6 +77,9 @@ def save(workspace: Path, changes: dict[str, list[str]], executed: list[tuple[st
                 "stop": stopped_for if stopped_for in _STOP_LABELS else "",
                 "files": files, "files_incomplete": omitted or incomplete_file_tracking,
                 "test_codes": codes, "after_test_operation": later}
+        if codes:
+            from genesis_agent.report_revision import snapshot
+            data["revision"] = snapshot(workspace, [p for group in files.values() for p in group])
         target = _location(workspace)
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
@@ -131,6 +134,22 @@ def render(workspace: Path) -> str:
                                for rc in codes))
         if data.get("after_test_operation"):
             lines.append("След последния тест е имало друга операция; крайното състояние не е потвърдено.")
+        from genesis_agent.report_revision import state
+        lines.append(state(workspace, data))
     else:
         lines.append("Няма потвърдено тестово пускане в този ход.")
     return "\n".join(lines)
+
+
+def resume_note(workspace: Path) -> str:
+    """Само информация: не зарежда инструкции в промпта и не пуска тестове."""
+    data = read(workspace)
+    if not data:
+        return ""
+    codes = data["test_codes"]
+    if not codes:
+        return "Има предишен работен отчет (/report), но без потвърдено тестово пускане."
+    from genesis_agent.report_revision import state
+    last = ("преминал" if codes[-1] == 0 else
+            "прекъснат" if codes[-1] < 0 else f"неуспешен ({codes[-1]})")
+    return f"Последен отчет за проекта (/report): последният тест е {last}. {state(workspace, data)}"
