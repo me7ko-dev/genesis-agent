@@ -113,7 +113,8 @@ def begin_turn(label: str) -> None:
     _current = _Turn(label=label.strip().splitlines()[0][:80] if label.strip() else "")
 
 
-def end_turn() -> None:
+def end_turn() -> str:
+    """Finish the turn, returning any tracking warning for this turn only."""
     global _current, _last_note, _recorded
     turn = _current
     if turn is not None and turn.window is not None:
@@ -121,7 +122,7 @@ def end_turn() -> None:
         after_command()
     _current = None
     if turn is None:
-        return
+        return ""
     if turn.tried:
         _last_note = turn.note
     if turn.changed():
@@ -130,6 +131,7 @@ def end_turn() -> None:
         _dropped.extend((t.marker, t.label) for t in _turns[:-_MAX_TURNS] if t.marker is not None)
         del _dropped[:-_MAX_KNOWN]
         del _turns[:-_MAX_TURNS]
+    return turn.note if turn.tried else ""
 
 
 def recorded() -> int:

@@ -1497,6 +1497,9 @@ class TurnUI:
         спирането е Ctrl+C, затова тук винаги „не"."""
         return False
 
+    def record_evidence(self, executed: list[tuple[str, str]]) -> None:
+        """Доказателства от инструменти, не от текста на модела."""
+
     def stopped(self, reason: str) -> None:
         """Ходът спря по причина, която hook Stop не бива да прескача
         („cancel“ — Ctrl-C, „error“ — грешка на веригата). Само _WatchedUI я помни."""
@@ -1511,6 +1514,7 @@ class _WatchedUI(TurnUI):
     def __init__(self, inner: TurnUI) -> None:
         self.inner = inner
         self.stopped_for = ""
+        self.executed: list[tuple[str, str]] = []
 
     def thinking(self, label: str, spinner: str = "dots"):
         return self.inner.thinking(label, spinner)
@@ -1548,6 +1552,10 @@ class _WatchedUI(TurnUI):
             return True
         return False
 
+    def record_evidence(self, executed: list[tuple[str, str]]) -> None:
+        if getattr(self.inner, "persist_report", False):
+            self.executed.extend(executed)
+
     def stopped(self, reason: str) -> None:
         # Изрично, не по текста на warn (одит 2026-10-22): след Ctrl-C и след
         # „[Грешка: веригата е изчерпана]“ stopped_for оставаше празно и hook
@@ -1557,6 +1565,7 @@ class _WatchedUI(TurnUI):
 
 
 class RichTurnUI(TurnUI):
+    persist_report = True
     # Последният показан отговор на хода — /voice on го казва на глас (2026-10-15).
     last_text = ""
 
@@ -1895,6 +1904,7 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
         extra += f"\n\n[контекст от hook на оператора]\n{before.context}"
     if plan_mode.active():
         extra += "\n\n" + plan_mode.PROMPT_NOTE
+    turns_before = edit_history.recorded()
     edit_history.begin_turn(user_input)
     # Тук, не в _run_turn_once: продължението от hook Stop е същият ход и
     # не получава нови 8 картинки (2026-10-15).
@@ -1933,10 +1943,18 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
             ui.warn("↻ hook Stop на оператора върна хода на модела")
             messages = _run_turn_once(
                 messages, f"[hook Stop на оператора — довърши, преди да спреш]\n{stop.message}", watched, "")
+    except BaseException as e:
+        watched.stopped("cancel" if isinstance(e, KeyboardInterrupt) else "error")
+        raise
     finally:
         _TURN_STREAM.sink, _TURN_STREAM.end = outer_sink, outer_end
         genesis_skills._set_cancel(None)
-        edit_history.end_turn()
+        tracking_warning = edit_history.end_turn()
+        if getattr(ui, "persist_report", False):
+            from genesis_agent import turn_report
+            changes = edit_history.last_changes() if edit_history.recorded() > turns_before else {}
+            turn_report.save(Path(genesis_skills._WORKSPACE), changes, watched.executed,
+                             watched.stopped_for, incomplete_file_tracking=bool(tracking_warning))
     return messages
 
 
@@ -2352,6 +2370,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         ui.warn("⏹ Прекъснато (Ctrl-C) — ходът спря; свършеното дотук е в историята.")
     except Exception as e:  # noqa: BLE001 — пази историята, после се хвърля наново (raise _failure)
         _failure = e
+    record = getattr(ui, "record_evidence", None)
+    if record is not None:
+        record(_executed)
     _close_open_tool_calls(messages)
 
     # Превантивна компресия на историята — преди cutoff-а на deque(maxlen=30),
@@ -2580,7 +2601,7 @@ def _worth_capturing(convo: list[dict]) -> bool:
 # (одит 2026-10-22). Показващите пренебрегват думите след себе си; тези, които
 # променят нещо, казват как се пишат, вместо да гадаят.
 _SHOW_ONLY = frozenset({"/help", "/status", "/skills", "/умения", "/tasks", "/задачи", "/state",
-                        "/models", "/history"})
+                        "/models", "/history", "/report"})
 _NO_ARGS = frozenset({"/clear", "/backup", "/update", "/ъпдейт", "/maxcoding", "/макскод",
                       "/local_model_max", "/локален_макс", "/local_model_normal", "/локален_нормал"})
 _EXIT_WORDS = ("exit", "quit", "изход", "/exit", "/quit")
@@ -2928,6 +2949,7 @@ def main():
                 help_table.add_row("/local_model_normal", "Вкл./изкл. офлайн режим — само qwen2.5-coder:7b (лек, бърз)")
                 help_table.add_row("/clear", "Нов разговор (изчиства историята)")
                 help_table.add_row("/status", "Системна информация и статистика")
+                help_table.add_row("/report", "Последен запазен отчет за проекта")
                 help_table.add_row("/history", "Преглед и зареждане на стари сесии")
                 help_table.add_row("/backup", "Архивиране към GENESIS_BACKUP_DIR")
                 help_table.add_row("/export [файл.zip]", "Проектът за предаване: zip + отчет (тестове, как се пуска, допускания)")
@@ -3026,6 +3048,11 @@ def main():
                     fb_table.add_row(str(idx), pname, f"{mod}{active}", badge)
                 console.print(fb_table)
                 console.print(f"[dim]Текущ: [cyan]{current_provider}[/] / [bold]{current_model_id}[/][/]")
+                continue
+
+            if user_input.lower() == "/report":
+                from genesis_agent.turn_report import render
+                console.print(Text(render(Path(genesis_skills._WORKSPACE))))
                 continue
 
             if user_input.lower() == "/history":
