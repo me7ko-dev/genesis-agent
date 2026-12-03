@@ -128,6 +128,28 @@ def usage_since(lines: list[str]) -> tuple[int, dict[str, int]]:
     return tokens, dict(models)
 
 
+def usage_cost(lines: list[str]) -> tuple[float | None, int, int]:
+    """Цена само за записи, които действително я носят; неизвестно не е нула."""
+    import math
+
+    known = 0
+    calls = 0
+    reported = 0.0
+    for line in lines:
+        try:
+            rec = json.loads(line)
+            if not isinstance(rec, dict) or not rec.get("provider") or not rec.get("model"):
+                continue
+            calls += 1
+            cost = rec.get("cost_usd")
+            if type(cost) in (float, int) and math.isfinite(cost) and cost >= 0:
+                known += 1
+                reported += cost
+        except (ValueError, OverflowError):
+            continue
+    return (round(reported, 8) if known else None), known, calls
+
+
 def _log_lines_since(log_path: Path, offset: int) -> list[str]:
     try:
         with log_path.open("rb") as f:
@@ -186,7 +208,8 @@ def missing_modules(python: str, modules: tuple[str, ...] | list[str]) -> list[s
     return [m for m in line[2:].split(",") if m]
 
 
-def run_genesis(genesis_cmd: list[str], task: str, workdir: Path, timeout: int) -> tuple[str, float, str | None]:
+def run_genesis(genesis_cmd: list[str], task: str, workdir: Path, timeout: int,
+                *, coding_mode: bool = False) -> tuple[str, float, str | None]:
     """Chat in `workdir` with the task typed in. Returns (log, seconds, stopped),
     stopped being None, "timeout" or "runaway" (the log outgrew MAX_LOG_BYTES)."""
     env = dict(os.environ)
@@ -207,7 +230,7 @@ def run_genesis(genesis_cmd: list[str], task: str, workdir: Path, timeout: int) 
     log_path = workdir.parent / f"{workdir.name}.log"
     t0 = time.time()
     try:
-        return _chat(genesis_cmd, task, workdir, timeout, env, log_path, t0)
+        return _chat(genesis_cmd, task, workdir, timeout, env, log_path, t0, coding_mode=coding_mode)
     finally:
         shutil.rmtree(memory, ignore_errors=True)
         shutil.rmtree(history, ignore_errors=True)
@@ -227,13 +250,14 @@ def _drop_checkpoints(workdir: Path) -> None:
 
 
 def _chat(genesis_cmd: list[str], task: str, workdir: Path, timeout: int, env: dict,
-          log_path: Path, t0: float) -> tuple[str, float, str | None]:
+          log_path: Path, t0: float, *, coding_mode: bool = False) -> tuple[str, float, str | None]:
     with log_path.open("wb") as log:
         proc = subprocess.Popen(genesis_cmd, cwd=workdir, env=env, stdin=subprocess.PIPE,
                                 stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=os.name != "nt")
         try:
-            proc.stdin.write((task.strip() + "\nизход\n").encode("utf-8"))
+            prefix = "/maxcoding\n" if coding_mode else ""
+            proc.stdin.write((prefix + task.strip() + "\nизход\n").encode("utf-8"))
             proc.stdin.close()
         except OSError:
             pass
@@ -253,13 +277,22 @@ def _chat(genesis_cmd: list[str], task: str, workdir: Path, timeout: int, env: d
     return text, time.time() - t0, stopped
 
 
+def hidden_env(workdir: Path) -> dict[str, str]:
+    # Скритите тестове внасят генериран код. Не наследяват ключове от
+    # бенчмарка, нито Python plugins/настройки от оператора.
+    allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE",
+               "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "TZ"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    env.update(PYTHONPATH=str(workdir), PYTHONUTF8="1", PYTHONNOUSERSITE="1",
+               PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    return env
+
+
 def run_hidden(test_python: str, project: Path, workdir: Path) -> tuple[int, int, str]:
     hidden = workdir.parent / f"{workdir.name}.hidden"
     hidden.mkdir(exist_ok=True)
     shutil.copy2(project / "test_hidden.py", hidden / "test_hidden.py")
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(workdir)
-    env["PYTHONUTF8"] = "1"
+    env = hidden_env(workdir)
     rc, out = run_capped([test_python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                           "--rootdir", str(hidden), str(hidden / "test_hidden.py")],
                          cwd=hidden, env=env, timeout=HIDDEN_TIMEOUT)
@@ -358,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="where trial folders and results.json go")
     ap.add_argument("--test-python", help="interpreter for the hidden tests (default: the "
                                           "one Genesis uses for the user's projects)")
+    ap.add_argument("--coding-mode", action="store_true", help="start each run with /maxcoding")
     ap.add_argument("--compare", type=Path, help="an earlier results.json to show next to this run")
     args = ap.parse_args(argv)
 
@@ -416,13 +450,17 @@ def main(argv: list[str] | None = None) -> int:
             workdir = out_dir / f"{project.name}-{i}"
             workdir.mkdir()
             offset = LOG_PATH.stat().st_size if LOG_PATH.exists() else 0
-            log, seconds, stopped = run_genesis(genesis_cmd, task, workdir, args.timeout)
-            tokens, models = usage_since(_log_lines_since(LOG_PATH, offset))
+            log, seconds, stopped = run_genesis(genesis_cmd, task, workdir, args.timeout,
+                                                **({"coding_mode": True} if args.coding_mode else {}))
+            usage_lines = _log_lines_since(LOG_PATH, offset)
+            tokens, models = usage_since(usage_lines)
+            cost, known_cost, calls = usage_cost(usage_lines)
             infra = is_infra(models, log)
             passed, total = (0, 1) if infra else run_hidden(test_python, project, workdir)[:2]
             run = {"project": project.name, "run": i, "passed": passed, "total": total,
                    "seconds": round(seconds, 1), "stopped": stopped, "tokens": tokens,
-                   "models": models, "dropped": parse_log(log), "infra": infra}
+                   "models": models, "dropped": parse_log(log), "infra": infra,
+                   "reported_cost_usd": cost, "priced_calls": known_cost, "usage_calls": calls}
             runs.append(run)
             write_results(out_dir, runs, complete=False, skipped=skipped)
             if infra:
