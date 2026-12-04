@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from genesis_agent import claim_check, paths
+from genesis_agent import claim_check, execution_evidence, paths
 from genesis_agent.sandbox import file_secret_reason
 
 log = logging.getLogger(__name__)
@@ -67,16 +67,18 @@ def _checks(executed: list[tuple[str, str]]) -> tuple[list[int], bool]:
 
 
 def save(workspace: Path, changes: dict[str, list[str]], executed: list[tuple[str, str]],
-         stopped_for: str, *, incomplete_file_tracking: bool = False) -> None:
+         stopped_for: str, *, incomplete_file_tracking: bool = False,
+         operations: list[execution_evidence.Outcome] | None = None) -> None:
     try:
         files, omitted = _files(workspace, changes)
         codes, later = _checks(executed)
-        if not (any(files.values()) or omitted or incomplete_file_tracking or codes or stopped_for):
+        if not (any(files.values()) or omitted or incomplete_file_tracking or codes or stopped_for or operations):
             return  # обикновен чат не изтрива последния работен отчет
         data = {"version": 1, "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "stop": stopped_for if stopped_for in _STOP_LABELS else "",
                 "files": files, "files_incomplete": omitted or incomplete_file_tracking,
-                "test_codes": codes, "after_test_operation": later}
+                "test_codes": codes, "after_test_operation": later,
+                "operations": (operations or [])[-36:]}
         if codes:
             from genesis_agent.report_revision import snapshot
             data["revision"] = snapshot(workspace, [p for group in files.values() for p in group])
@@ -126,6 +128,8 @@ def render(workspace: Path) -> str:
         lines.append("Списъкът с файлове е непълен.")
     else:
         lines.append("Само проследените промени в проекта са включени.")
+    if "operations" in data:
+        lines.extend(execution_evidence.lines(data["operations"]))
     codes = data["test_codes"]
     if codes:
         lines.append("Последни разпознати тестови пускания: " +

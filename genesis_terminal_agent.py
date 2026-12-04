@@ -140,7 +140,7 @@ except Exception:
 # --- Load Config ---
 # All paths come from genesis_agent.paths, which derives them from the
 # installed package and the user's own home — nothing machine-specific here.
-from genesis_agent import claim_check
+from genesis_agent import claim_check, execution_evidence
 from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
@@ -1515,6 +1515,7 @@ class _WatchedUI(TurnUI):
         self.inner = inner
         self.stopped_for = ""
         self.executed: list[tuple[str, str]] = []
+        self.operations: list[execution_evidence.Outcome] = []
 
     def thinking(self, label: str, spinner: str = "dots"):
         return self.inner.thinking(label, spinner)
@@ -1523,6 +1524,11 @@ class _WatchedUI(TurnUI):
         self.inner.assistant(text)
 
     def tool(self, name: str, result: str) -> None:
+        if getattr(self.inner, "persist_report", False):
+            observed = execution_evidence.observe(name, result)
+            if observed is not None:
+                self.operations.append(observed)
+                del self.operations[:-36]
         self.inner.tool(name, result)
 
     def tool_start(self, name: str, detail: str) -> None:
@@ -1954,7 +1960,8 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
             from genesis_agent import turn_report
             changes = edit_history.last_changes() if edit_history.recorded() > turns_before else {}
             turn_report.save(Path(genesis_skills._WORKSPACE), changes, watched.executed,
-                             watched.stopped_for, incomplete_file_tracking=bool(tracking_warning))
+                             watched.stopped_for, incomplete_file_tracking=bool(tracking_warning),
+                             operations=watched.operations)
     return messages
 
 
