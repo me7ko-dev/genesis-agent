@@ -1181,11 +1181,11 @@ def _force_compact(messages: "deque") -> "deque":
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────────
-def parse_and_execute_tools(response_text, done: list[str] | None = None):
+def parse_and_execute_tools(response_text, done: list[str] | None = None, **kwargs):
     """`done` — списък, в който влиза всеки готов резултат веднага: при Ctrl-C
     посред таговете свършеното не се губи (виж _run_turn_once, 2026-10-22)."""
     try:
-        return genesis_skills.parse_and_execute_tools(response_text, done)
+        return genesis_skills.parse_and_execute_tools(response_text, done, **kwargs)
     except NameError:
         return ["[Грешка: genesis_skills не е зареден]"]
 
@@ -1572,6 +1572,7 @@ class _WatchedUI(TurnUI):
 
 class RichTurnUI(TurnUI):
     persist_report = True
+    persist_recovery = True
     # Последният показан отговор на хода — /voice on го казва на глас (2026-10-15).
     last_text = ""
 
@@ -2009,6 +2010,30 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
+    recovery = PERSIST_HISTORY and bool(getattr(getattr(ui, "inner", ui), "persist_recovery", False))
+    checkpoint_failed = False
+    active_call: str | None = None
+    active_tag = False
+
+    def checkpoint(*, text_results: list[str] | None = None, pending: bool = False) -> None:
+        nonlocal checkpoint_failed
+        if not recovery:
+            return
+        saved = deque(messages)
+        _close_open_tool_calls(saved, active_call)
+        if text_results:
+            saved.append({"role": "system", "content": "[Резултат]:\n" +
+                          "\n\n".join(clip_for_context(r) for r in text_results)})
+        _mark_recovery(saved, pending=pending or active_call is not None)
+        try:
+            _save_session(saved)
+        except OSError:
+            log.debug("Междинният запис не успя", exc_info=True)
+            if not checkpoint_failed:
+                checkpoint_failed = True
+                ui.warn("⚠ Междинният запис не успя; може да липсва напредък при прекъсване.")
+
+    checkpoint()
     # /rewind намира ходовете след точката по самото съобщение (2026-10-15).
     from genesis_agent import edit_history
     edit_history.mark(operator_msg)
@@ -2138,8 +2163,15 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                         # Телефонът/прозорецът виждат какво върви (проба 2026-10-12:
                         # `sleep 60` минаваше като „Genesis мисли...“).
                         ui.tool_start(name, _tool_detail(args))
+                    if _tc_i not in _prefetched:
+                        active_call = tc.get("id", "")
+                        checkpoint()
                     result = (_prefetched[_tc_i] if _tc_i in _prefetched
                               else genesis_skills.dispatch_tool_call(name, call_args))
+                    messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
+                                     "name": name, "content": clip_for_context(result)})
+                    active_call = None
+                    checkpoint()
                     _page_check.observe(result)
                     _run_check.observe(result)
                     _mismatch.observe(result)
@@ -2153,9 +2185,6 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     # маркер __GENESIS_ASK_USER__ отпред.
                     if not (name == "ASK_USER" and genesis_skills.ASK_USER_MARKER in result):
                         ui.tool(name, result)
-                    messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
-                                      "name": name,
-                                      "content": clip_for_context(result)})
                     _v = _guard.observe(name, args, result)
                     if _v.stop:
                         _spinning = _v.note
@@ -2206,7 +2235,14 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
             if _first:
                 ui.tool_start(_first.group(1), _tool_detail({"command": _first.group(2)}))
             _text_done = []
-            tool_results = parse_and_execute_tools(response, _text_done)
+            if recovery:
+                def on_tag_progress(results: list[str], pending: bool) -> None:
+                    nonlocal active_tag
+                    active_tag = pending
+                    checkpoint(text_results=results, pending=pending)
+                tool_results = parse_and_execute_tools(response, _text_done, progress=on_tag_progress)
+            else:
+                tool_results = parse_and_execute_tools(response, _text_done)
             _text_done = None
             _executed.extend(claim_check.executed_from_text_results(tool_results))
             for _r in tool_results:
@@ -2380,7 +2416,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     record = getattr(ui, "record_evidence", None)
     if record is not None:
         record(_executed)
-    _close_open_tool_calls(messages)
+    _close_open_tool_calls(messages, active_call)
+    interrupted = recovery and (
+        _failure is not None or getattr(ui, "stopped_for", "") in {"error", "cancel", "cap"})
+    if interrupted:
+        _mark_recovery(messages, pending=active_call is not None or active_tag)
+        ui.info(_RECOVERY_NOTICE)
 
     # Превантивна компресия на историята — преди cutoff-а на deque(maxlen=30),
     # не при него. Пести токени в дълги разговори, "помни" повече чрез резюме.
@@ -2388,7 +2429,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     pre_compact = [m for m in messages if m.get("role") in ("user", "assistant")]
     uncompacted = messages
     try:
-        messages = _compact_messages(messages)
+        # При прекъсване пазим истинските резултати; не питаме пак доставчика
+        # за резюме на незавършен ход.
+        if not interrupted:
+            messages = _compact_messages(messages)
         if len(messages) < before_len:
             # Както /compact: „по доставчика“ оставаше на заявката отпреди
             # компресията (прегледът на одита, 2026-11-05).
@@ -2457,7 +2501,25 @@ def _unique_call_ids(tool_calls: list, round_i: int) -> None:
         seen.add(cid)
 
 
-def _close_open_tool_calls(messages: "deque") -> None:
+_RECOVERY_NOTE = ("[Възстановяване на прекъснат ход] Продължи от запазените резултати. "
+                  "Не повтаряй завършени операции. Свери текущите файлове, а ако резултатът "
+                  "от операция е неизвестен, провери действителното ѝ състояние преди повторение. "
+                  "Пусни необходимите проверки отново: старите тестове не удостоверяват текущия код.")
+_RECOVERY_NOTICE = ("Запазен е прекъснат ход. Напиши „продължи“, когато моделът е достъпен. "
+                    "Проверките отпреди прекъсването не потвърждават текущото състояние.")
+
+
+def _mark_recovery(messages: "deque", *, pending: bool = False) -> None:
+    note = _RECOVERY_NOTE + (" Последната започната операция няма потвърден резултат." if pending else "")
+    messages.append({"role": "system", "content": note})
+
+
+def _has_recovery(messages: "deque") -> bool:
+    return bool(messages and messages[-1].get("role") == "system" and
+                str(messages[-1].get("content", "")).startswith(_RECOVERY_NOTE))
+
+
+def _close_open_tool_calls(messages: "deque", active_call: str | None = None) -> None:
     """Извикванията от последния рунд без резултат (прекъснат ход) получават
     резултат „[прекъснато]“ — иначе следващото обръщение е невалидна история."""
     items = list(messages)
@@ -2476,7 +2538,9 @@ def _close_open_tool_calls(messages: "deque") -> None:
         return
     filler = [{"role": "tool", "tool_call_id": tc.get("id", ""),
                "name": (tc.get("function") or {}).get("name", ""),
-               "content": "[прекъснато от оператора — не е изпълнено]"} for tc in missing]
+               "content": ("[прекъснато — резултатът е неизвестен; провери състоянието преди повторение]"
+                           if tc.get("id") == active_call
+                           else "[прекъснато от оператора — не е изпълнено]")} for tc in missing]
     messages.clear()
     messages.extend(items[:j] + filler + items[j:])
 
@@ -2522,7 +2586,7 @@ def _continue_session(messages: "deque", system_prompt: str) -> "deque":
     if last:
         console.print(Panel(Text(_terminal_safe(last[:600]) + ("…" if len(last) > 600 else "")),
                             title="[dim]последният отговор[/]", border_style="dim"))
-    _show_resume_report()
+    _show_resume_report(restored)
     return restored
 
 
@@ -2536,12 +2600,15 @@ def _resume_at_start(messages: "deque", argv: list[str]) -> "deque":
         out=_command_out,
         ask=console.input, conversations=_conversations(), choose=console.input)
     if res is not None and res.messages is not None:
-        _show_resume_report()
+        _show_resume_report(res.messages)
         return res.messages
     return messages
 
 
-def _show_resume_report() -> None:
+def _show_resume_report(messages: "deque") -> None:
+    if _has_recovery(messages):
+        console.print(Text(_RECOVERY_NOTICE, style="yellow"))
+        return
     from genesis_agent.turn_report import resume_note
     note = resume_note(Path(genesis_skills._WORKSPACE))
     if note:
@@ -3070,7 +3137,10 @@ def main():
 
             if user_input.lower() == "/report":
                 from genesis_agent.turn_report import render
-                console.print(Text(render(Path(genesis_skills._WORKSPACE))))
+                if _has_recovery(messages):
+                    console.print(Text(_RECOVERY_NOTICE, style="yellow"))
+                else:
+                    console.print(Text(render(Path(genesis_skills._WORKSPACE))))
                 continue
 
             if user_input.lower() == "/history":
@@ -3138,7 +3208,7 @@ def main():
                     messages = _res.messages
                     forget_last_request(messages)   # /compact, /resume, /rewind, /undo (одит 2026-10-31)
                     if user_input.split()[0].lower() == "/resume":
-                        _show_resume_report()
+                        _show_resume_report(messages)
                 if not _res.prompt:
                     continue
                 user_input = _res.prompt

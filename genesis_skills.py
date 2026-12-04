@@ -2341,7 +2341,8 @@ def _quoted_spans(text: str, tags: list[tuple[int, int]]) -> list[tuple[int, int
 _MAX_OVERLAP_OPENERS = 200
 
 
-def parse_and_execute_tools(response_text: str, results: list[str] | None = None) -> list[str]:
+def parse_and_execute_tools(response_text: str, results: list[str] | None = None, *,
+                            progress: Callable[[list[str], bool], None] | None = None) -> list[str]:
     """
     Извлича и изпълнява всички тул-тагове в реда, в който се появяват.
     Връща списък от резултати (по един низ на тул). Празен списък = няма тулове.
@@ -2528,6 +2529,8 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
             # не е направено.
             results.append(f"[{name}] не е изпълнено — чака отговора на оператора.")
             continue
+        if progress is not None:
+            progress(results, True)
         try:
             out = thunk()
         except KeyboardInterrupt:
@@ -2536,6 +2539,8 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
                            for _p, rest, _t in actions[_i + 1:])
             raise
         results.append(out)
+        if progress is not None:
+            progress(results, False)
         if name == "ASK_USER" and ASK_USER_MARKER in out:
             asked = True
     return results
