@@ -40,6 +40,23 @@ class TestFreeIsDecidedByPrice:
         assert fm._is_free({"pricing": {"prompt": "0", "completion": "0",
                                         "request": "0.001"}}) is False
 
+    def test_incomplete_or_malformed_price_is_not_free(self) -> None:
+        for pricing in ({"prompt": "0"}, {"completion": "0"},
+                        {"prompt": False, "completion": 0},
+                        {"prompt": "NaN", "completion": "0"},
+                        {"prompt": "0", "completion": "0", "request": None}):
+            assert not fm._is_free({"pricing": pricing})
+
+    def test_optional_metered_units_disqualify_even_with_free_suffix(self) -> None:
+        for unit in ("image", "audio", "web_search", "input_cache_read", "future_fee"):
+            entry = {"id": "example/model:free", "pricing": {
+                "prompt": "0", "completion": "0", unit: "0.000001"}}
+            assert not fm._is_free(entry)
+
+    def test_optional_zero_prices_are_allowed(self) -> None:
+        assert fm._is_free({"pricing": {"prompt": "0.0", "completion": 0,
+                                        "image": "0e-12", "request": 0.0}})
+
 
 class TestSizeParsing:
     def test_moe_name_reports_total_not_active_params(self) -> None:
@@ -62,6 +79,12 @@ class TestDiscover:
             {"id": "big/free-70b:free", "pricing": {"prompt": "0", "completion": "0"}},
         ])
         assert [m["model"] for m in fm.discover()] == ["big/free-70b:free"]
+
+    def test_malformed_catalogue_row_does_not_hide_valid_candidates(self, monkeypatch) -> None:
+        self._catalog(monkeypatch, [None, "older format", {
+            "id": "a/free-70b:free", "pricing": {"prompt": "0", "completion": "0"},
+        }])
+        assert [m["model"] for m in fm.discover()] == ["a/free-70b:free"]
 
     def test_tool_support_comes_from_the_catalog_not_a_guess(self, monkeypatch) -> None:
         self._catalog(monkeypatch, [

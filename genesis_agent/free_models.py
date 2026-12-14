@@ -35,6 +35,7 @@ import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from genesis_agent.config import DATA_DIR
@@ -72,7 +73,7 @@ def _fetch_catalog(url: str = _CATALOG_URL) -> list[dict[str, Any]]:
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         log.debug("free_models: каталогът е недостъпен (%s)", e)
         return []
-    data = payload.get("data")
+    data = payload.get("data") if isinstance(payload, dict) else None
     return data if isinstance(data, list) else []
 
 
@@ -85,20 +86,19 @@ def _is_free(entry: dict[str, Any]) -> bool:
     пари", затова се гледат всички ценови полета.
     """
     pricing = entry.get("pricing")
-    if not isinstance(pricing, dict):
+    if not isinstance(pricing, dict) or not {"prompt", "completion"} <= pricing.keys():
         return False
-    values = [pricing.get(k) for k in ("prompt", "completion", "request")]
-    seen_any = False
-    for v in values:
-        if v is None:
-            continue
-        seen_any = True
-        try:
-            if float(v) != 0.0:
-                return False
-        except (TypeError, ValueError):
+    # Check every advertised unit (images, audio, cache, requests and new fee
+    # fields too). Decimal avoids treating an extremely small price as zero.
+    for v in pricing.values():
+        if type(v) not in (str, int, float):
             return False
-    return seen_any
+        try:
+            if not Decimal(str(v)).is_zero():
+                return False
+        except InvalidOperation:
+            return False
+    return True
 
 
 def discover(*, min_size_b: float = _MIN_SIZE_B) -> list[dict[str, Any]]:
@@ -111,6 +111,8 @@ def discover(*, min_size_b: float = _MIN_SIZE_B) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     for entry in _fetch_catalog():
+        if not isinstance(entry, dict):
+            continue
         model_id = entry.get("id")
         if not isinstance(model_id, str) or not _is_free(entry):
             continue
