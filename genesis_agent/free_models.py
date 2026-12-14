@@ -43,6 +43,8 @@ from genesis_agent.config import DATA_DIR
 log = logging.getLogger("genesis.free_models")
 
 CACHE_PATH = DATA_DIR / "free_models.json"
+# Bump when eligibility changes: old cache rows do not contain price data.
+_PRICE_VALIDATION_VERSION = 1
 _TIMEOUT = 15
 _CATALOG_URL = "https://openrouter.ai/api/v1/models"
 
@@ -64,17 +66,17 @@ def _parse_size_b(model_id: str) -> float:
     return max(hits) if hits else 0.0
 
 
-def _fetch_catalog(url: str = _CATALOG_URL) -> list[dict[str, Any]]:
-    """Суровият каталог на OpenRouter. Публичен е — не иска ключ."""
+def _fetch_catalog(url: str = _CATALOG_URL) -> list[Any] | None:
+    """Публичният каталог на OpenRouter; None при недостъпен/невалиден отговор."""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "genesis-agent"})
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         log.debug("free_models: каталогът е недостъпен (%s)", e)
-        return []
+        return None
     data = payload.get("data") if isinstance(payload, dict) else None
-    return data if isinstance(data, list) else []
+    return data if isinstance(data, list) else None
 
 
 def _is_free(entry: dict[str, Any]) -> bool:
@@ -109,8 +111,12 @@ def discover(*, min_size_b: float = _MIN_SIZE_B) -> list[dict[str, Any]]:
     (config.yaml пази бележка, че Qwen2.5-Coder-32B и NVIDIA Mixtral приемат
     параметъра, но връщат 400).
     """
+    return _eligible_models(_fetch_catalog() or [], min_size_b=min_size_b)
+
+
+def _eligible_models(entries: list[Any], *, min_size_b: float) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for entry in _fetch_catalog():
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         model_id = entry.get("id")
@@ -134,13 +140,16 @@ def discover(*, min_size_b: float = _MIN_SIZE_B) -> list[dict[str, Any]]:
 def refresh() -> tuple[int, str]:
     """Обновява кеша от живия каталог. Връща (брой, съобщение).
 
-    При провал НЕ пипа кеша: стар списък е по-добър от никакъв, защото е
-    резервата, която се ползва точно когато нещо друго вече е отказало.
+    При недостъпен каталог оставя файла непокътнат; само кеш, проверен по
+    текущите правила, остава допустим. Валиден каталог без подходящи
+    модели заменя кеша с празен списък.
     """
-    found = discover()
-    if not found:
-        return 0, "Каталогът е недостъпен (мрежа/политика) — кешът остава както е."
+    entries = _fetch_catalog()
+    if entries is None:
+        return 0, "Каталогът е недостъпен или невалиден — кешът остава както е."
+    found = _eligible_models(entries, min_size_b=_MIN_SIZE_B)
     payload = {
+        "price_validation_version": _PRICE_VALIDATION_VERSION,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "models": found,
     }
@@ -150,7 +159,22 @@ def refresh() -> tuple[int, str]:
                               encoding="utf-8")
     except OSError as e:
         return len(found), f"Намерени {len(found)}, но записът се провали: {e}"
+    if not found:
+        return 0, "Каталогът няма подходящи безплатни модели — кешът е обновен."
     return len(found), f"Записани {len(found)} безплатни модела в {CACHE_PATH}"
+
+
+def _validated_cache() -> dict[str, Any] | None:
+    try:
+        payload = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("price_validation_version")
+    if type(version) is not int or version != _PRICE_VALIDATION_VERSION:
+        return None
+    return payload
 
 
 def cached() -> list[dict[str, Any]]:
@@ -161,11 +185,8 @@ def cached() -> list[dict[str, Any]]:
     """
     if os.environ.get("GENESIS_NO_FREE_MODELS") == "1":
         return []
-    try:
-        payload = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    models = payload.get("models")
+    payload = _validated_cache()
+    models = payload.get("models") if payload is not None else None
     if not isinstance(models, list):
         return []
     return [m for m in models if isinstance(m, dict) and m.get("provider") and m.get("model")]
@@ -174,10 +195,12 @@ def cached() -> list[dict[str, Any]]:
 def cache_age_days() -> float | None:
     """На колко дни е кешът, или None ако го няма/е нечетим — за да може
     извикващият да подскаже „обнови го", вместо да вярва сляпо на стар списък."""
+    payload = _validated_cache()
+    if payload is None or not isinstance(payload.get("models"), list):
+        return None
     try:
-        payload = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
         fetched = datetime.fromisoformat(str(payload.get("fetched_at")))
-    except (OSError, ValueError, TypeError):
+    except (ValueError, TypeError):
         return None
     if fetched.tzinfo is None:
         fetched = fetched.replace(tzinfo=timezone.utc)
