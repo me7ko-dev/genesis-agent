@@ -1154,13 +1154,51 @@ class Brain:
     def __init__(self, prefer_provider: str | None = None, use_local: bool = True,
                  min_size_b: float = 0, pin_model: tuple[str, str] | None = None,
                  quality: str | None = None, light: bool = False):
+        self.strict_free_cloud = os.environ.get("GENESIS_STRICT_FREE_CLOUD") == "1"
         self.keys = _load_keys()
-        self.chain = _load_chain()
+        self.chain = [] if self.strict_free_cloud else _load_chain()
         self.timeout = CLOUD_TIMEOUT
         self._fail_count = 0
         self._last_usage: dict | None = None
         self._last_local_error: str | None = None
         self._cut_reply: tuple[str, list | None] | None = None  # виж _http, HTTP_TRUNCATED
+        if self.strict_free_cloud:
+            # Use only the current catalogue validation, never a manually
+            # assumed free route. Do not initialize any local/paid fallback.
+            from genesis_agent import free_models
+            self.local = None
+            self.light = light
+            self.quality = ""
+            self.premium = []
+            self._premium_meta = {}
+            self._pinned = None
+            self._strict_issue = ""
+            catalogue = free_models.cached()
+            self._strict_models = frozenset(
+                row["model"] for row in catalogue
+                if row.get("provider") == "openrouter"
+                and isinstance(row.get("model"), str)
+                and row["model"].endswith(":free")
+            )
+            if os.environ.get("GENESIS_LOCAL_ONLY") == "1" or os.environ.get("GENESIS_MODEL_GATEWAY", "").strip():
+                self._strict_issue = "несъвместим локален режим или моделен шлюз"
+            elif pin_model and (pin_model[0] != "openrouter" or pin_model[1] not in self._strict_models):
+                self._strict_issue = "избраният модел не е потвърден безплатен вариант"
+            else:
+                dead = _dead_models()
+                self.chain = [
+                    row for row in catalogue
+                    if row.get("provider") == "openrouter"
+                    and isinstance(row.get("model"), str)
+                    and row["model"] in self._strict_models
+                    and ("openrouter", row["model"]) not in dead
+                    and (not min_size_b or row.get("size_b", 0) >= min_size_b)
+                ]
+                if pin_model:
+                    self._pinned = next((row for row in self.chain
+                                         if row["model"] == pin_model[1]), None)
+            self.current = (self._pinned or self.chain[0]) if self.chain else None
+            return
         # min_size_b (design note, 2026-07-25): филтрира облачната верига по размер —
         # различни контексти искат различно качество/скорост:
         # терминален чат ≥32B, умения/самонадграждане ≥120B (виж config.yaml
@@ -2265,8 +2303,14 @@ class Brain:
     def _call(self, provider: str, model: str, messages: list[dict],
              tools: list[dict] | None = None,
              extra: dict[str, Any] | None = None) -> tuple[str, list | None]:
+        if getattr(self, "strict_free_cloud", False) and (
+            provider != "openrouter" or model not in self._strict_models or self._strict_issue
+        ):
+            raise RuntimeError("skip: маршрутът не е потвърден безплатен вариант")
         key_env = _PROVIDERS[provider][1]
         base_url = provider_base_url(provider)
+        if getattr(self, "strict_free_cloud", False) and base_url != "https://openrouter.ai/api/v1":
+            raise RuntimeError("skip: безплатният режим не използва моделен шлюз")
         if provider == "claude_cli":
             return self._call_claude_cli(model, messages)
         if provider == "vertex":
@@ -2297,7 +2341,7 @@ class Brain:
         # the normal one-key path below, unchanged. Generalised beyond
         # ollama_cloud on 2026-08-11 at the operator's request — same
         # mechanism, same caveats, now any provider.
-        if provider not in _NATIVE_PROVIDERS:
+        if provider not in _NATIVE_PROVIDERS and not getattr(self, "strict_free_cloud", False):
             rotating = self._numbered_keys(key_env)
             if len(rotating) > 1:
                 return self._call_rotating(base_url, key_env, model, messages, tools, rotating)
@@ -2663,6 +2707,10 @@ class Brain:
         засяга GENESIS_LOCAL_ONLY клона нарочно — там няма къде другаде да
         отиде заявката.
         """
+        strict = getattr(self, "strict_free_cloud", False)
+        if strict and not self.chain:
+            detail = self._strict_issue or "няма допустими модели; обнови с genesis models --refresh"
+            return self._error_result(f"Error: безплатен облак — {detail}")
         if not self.chain and not self.local:
             return self._error_result("Error: няма конфигурирани модели (config.yaml)")
 
@@ -2707,7 +2755,7 @@ class Brain:
         # 2026-10-11: groq 429 и ollama_cloud отрязан → операторът и
         # `genesis -p --json` виждаха „последна: skip: no HF_TOKEN configured“.
         last_real_error = ""
-        local_only = os.environ.get("GENESIS_LOCAL_ONLY") == "1"
+        local_only = not strict and os.environ.get("GENESIS_LOCAL_ONLY") == "1"
 
         # LOCAL-ONLY: изричен офлайн режим — никога не пипа облака.
         if local_only:
@@ -2845,7 +2893,7 @@ class Brain:
             # паметта просто се пропускат. С два кръга „здрасти“ при паднала
             # мрежа чакаше 8 s в лекия Brain и още 8 s в силния — 10 заявки и
             # 16 s преди какъвто и да е отговор (одит 2026-10-11).
-            rounds = 1 if self.light else RETRY_ROUNDS
+            rounds = 1 if self.light or strict else RETRY_ROUNDS
             for round_i in range(rounds):
                 # Кръг, в който НИТО един модел няма ключ, не се повтаря: паузата
                 # и новите кръгове не могат да добавят ключ. Без ключове всяко
@@ -3058,7 +3106,7 @@ class Brain:
         # отказа (или изобщо няма конфигурирани облачни модели).
         local_avoided = bool(avoid and self.local
                              and (self.local["provider"], self.local["model"]) == avoid)
-        if self.local and not local_avoided and not out_of_time:
+        if not strict and self.local and not local_avoided and not out_of_time:
             print("  [Brain] ☁️ Облакът е изчерпан/недостъпен → 🏠 локален мозък като резерва...")
             hit = self._call_local(vision.without_images(messages_notools, image_note),
                                    attempts=1)
@@ -3069,6 +3117,9 @@ class Brain:
             if self._last_local_error:
                 last_error = last_real_error = self._last_local_error
 
+        if strict:
+            return self._error_result(
+                f"Error: безплатен облак временно недостъпен | последна: {last_real_error or last_error}")
         return self._error_result(
             f"Error: цялата верига е изчерпана | последна: {last_real_error or last_error}")
 
