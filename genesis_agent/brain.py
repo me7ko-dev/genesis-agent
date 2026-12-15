@@ -625,23 +625,22 @@ def provider_base_url(provider: str) -> str:
         return f"{gateway}/{provider}"
     return base_url
 
-
-def _configured_local_model() -> str | None:
-    """None permits tier fallback. An empty process variable disables local use."""
-    key = "GENESIS_LOCAL_MODEL"
-    if key in os.environ:
-        return os.environ[key]
-    # Follow the shared dotenv policy: skip empty template entries.
-    return read_env_files(key)
-
-
-def _default_local_model() -> str:
-    model = _configured_local_model()
-    return "qwen2.5-coder:3b" if model is None else model
+def _local_model_setting() -> str | None:
+    """GENESIS_LOCAL_MODEL — истинска env var първо, после ~/.genesis/.env
+    (поправка 2026-12-16: os.environ.get() сам пропускаше .env записите,
+    докато всеки друг ключ в проекта минава през read_env_files). Връща None,
+    ако изобщо не е зададено никъде. Истинска env var, зададена на "" (изрично
+    изключва локалния модел, design note по-горе), се връща както си е — не се
+    подменя с default. Празен ред в .env не се брои за зададен (същото правило
+    като за всеки друг secret, виж read_env_files)."""
+    if "GENESIS_LOCAL_MODEL" in os.environ:
+        return os.environ["GENESIS_LOCAL_MODEL"]
+    return read_env_files("GENESIS_LOCAL_MODEL")
 
 
 # Локалният модел (собственият мозък на Genesis). Празно → изключен.
-LOCAL_MODEL = _default_local_model()
+_local_model_env = _local_model_setting()
+LOCAL_MODEL = _local_model_env if _local_model_env is not None else "qwen2.5-coder:3b"
 
 # Двете фиксирани нива за изричен офлайн режим (design note, 2026-07-31):
 # "MAX" — най-мощният локален модел, инсталиран на машината, бавен; "NORMAL" —
@@ -657,7 +656,8 @@ def set_local_only(model_id: str | None) -> None:
 
     LOCAL_MODEL е модулна константа, четена от Brain.__init__ през global lookup
     ПРИ ВСЯКО извикване (не се заключва на import) — затова смяната ѝ тук е
-    достатъчна, без да се минава през env var (при изход зареждаме отново настройката). GENESIS_LOCAL_ONLY кара Brain.complete() да пропусне
+    достатъчна, без да се минава през env var (GENESIS_LOCAL_MODEL се чете само
+    веднъж, на import). GENESIS_LOCAL_ONLY кара Brain.complete() да пропусне
     ЦЯЛАТА облачна верига и да ползва само local. Споделено между терминала
     (/local_model_max, /local_model_normal) и GUI-то (LocalModePicker), за да не
     се разминават двата фронтенда в поведение."""
@@ -667,7 +667,8 @@ def set_local_only(model_id: str | None) -> None:
         LOCAL_MODEL = model_id
     else:
         os.environ.pop("GENESIS_LOCAL_ONLY", None)
-        LOCAL_MODEL = _default_local_model()
+        _v = _local_model_setting()
+        LOCAL_MODEL = _v if _v is not None else "qwen2.5-coder:3b"
 
 
 def _ollama_installed() -> list[str]:
@@ -1272,7 +1273,7 @@ class Brain:
             if any(_same_ollama_model(LOCAL_MODEL, n) for n in installed):
                 self.local = {"provider": "ollama_local", "model": LOCAL_MODEL}
             elif installed and os.environ.get("GENESIS_LOCAL_ONLY") != "1" \
-                    and _configured_local_model() is None:
+                    and _local_model_setting() is None:
                 # Подразбиращият се модел липсва → инсталирано ниво вместо 404
                 # (одит 2026-10-11). Изрично избраният модел (офлайн режим или
                 # GENESIS_LOCAL_MODEL) не се подменя: там честата грешка е
