@@ -204,3 +204,64 @@ class TestRankPassages:
 
     def test_markdown_links_are_cleaned_to_their_text(self) -> None:
         assert rs._clean("виж [Мусала](https://x.example/a_(b)) ![](img.png)") == "виж Мусала"
+
+
+def _groq_requests(monkeypatch):
+    from io import BytesIO
+
+    requests = []
+
+    def fake_open(req, *, timeout):
+        requests.append((req.full_url, timeout))
+        return BytesIO(b'{"choices":[{"message":{"content":"Mock search answer"}}]}')
+
+    monkeypatch.setattr("genesis_agent.search_engines._key", lambda name: "test-key")
+    monkeypatch.setattr("genesis_agent.search_engines.cooling", lambda name: False)
+    monkeypatch.setattr("urllib.request.urlopen", fake_open)
+    return requests
+
+
+def test_strict_free_no_results_skips_direct_groq(monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    _search(monkeypatch, [])
+    _brain(monkeypatch, [""])
+    requests = _groq_requests(monkeypatch)
+
+    assert "Няма намерени резултати" in rs.grounded_research("an obscure question")
+    assert requests == []
+
+
+def test_strict_free_not_found_keeps_source_links_without_direct_groq(monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    _search(monkeypatch, MUSALA)
+    _pages(monkeypatch, MUSALA_PAGES)
+    _brain(monkeypatch, [f"{rs.NOT_FOUND}. [1]", ""])
+    requests = _groq_requests(monkeypatch)
+
+    out = rs.grounded_research("височина на връх Мусала")
+    assert rs.NOT_FOUND in out
+    assert MUSALA[0]["url"] in out
+    assert requests == []
+
+
+def test_strict_free_unavailable_model_keeps_unverified_excerpts(monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    _search(monkeypatch, MUSALA)
+    _pages(monkeypatch, MUSALA_PAGES)
+    _brain(monkeypatch, ["Error: no free model available"])
+    requests = _groq_requests(monkeypatch)
+
+    out = rs.grounded_research("височина на връх Мусала")
+    assert "БЕЗ проверка" in out
+    assert "2925 m" in out
+    assert requests == []
+
+
+def test_non_strict_research_keeps_direct_groq_fallback(monkeypatch):
+    monkeypatch.delenv("GENESIS_STRICT_FREE_CLOUD", raising=False)
+    _search(monkeypatch, [])
+    _brain(monkeypatch, [""])
+    requests = _groq_requests(monkeypatch)
+
+    assert "Mock search answer" in rs.grounded_research("an obscure question")
+    assert requests == [("https://api.groq.com/openai/v1/chat/completions", 60)]
