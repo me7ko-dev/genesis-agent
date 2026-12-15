@@ -376,3 +376,54 @@ def test_without_the_keys_no_request_goes_to_tavily_or_serper(monkeypatch, tmp_p
     assert se.configured_api_engines() == []
     assert se.multi_search("q", browser=False) == []
     assert seen == []
+
+
+def test_strict_web_search_keeps_keyless_results_without_reading_api_keys(monkeypatch):
+    from genesis_agent import web_search as ws
+
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    looked_up = []
+    dispatched = []
+
+    def configured(name):
+        looked_up.append(name)
+        return "mock-configured"
+
+    def run(engines, q, n, region, deadline):
+        dispatched.extend(name for name, _, _ in engines)
+        return {"ddg_html": [_row(f"https://example.org/{i}") for i in range(3)]}
+
+    monkeypatch.setattr(se, "_key", configured)
+    monkeypatch.setattr(se, "_run", run)
+    monkeypatch.setattr(se, "cooling", lambda name: False)
+    rows = ws.search("synthetic brass widget", use_cache=False)
+
+    assert len(rows) == 3 and rows[0]["engines"] == ["ddg_html"]
+    assert looked_up == []
+    assert dispatched == ["wikipedia", "ddg_html"]
+
+
+def test_strict_research_retries_only_public_search(monkeypatch):
+    from genesis_agent import research as rs, web_search as ws
+
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    monkeypatch.setattr(se, "_key", lambda name: "mock-configured")
+    monkeypatch.setattr(se, "cooling", lambda name: False)
+    monkeypatch.setattr("genesis_agent.search_browser.available", lambda: False)
+    monkeypatch.setattr(ws, "_cache_get", lambda key: None)
+    monkeypatch.setattr(ws, "_cache_set", lambda key, value: None)
+    monkeypatch.setattr(ws, "_ddg_lite", lambda *args: [])
+    monkeypatch.setattr(rs, "_alt_queries", lambda q: ["alternate alpha", "alternate beta"])
+    dispatched = []
+
+    def run(engines, q, n, region, deadline):
+        dispatched.append((q, [name for name, _, _ in engines]))
+        return {}
+
+    monkeypatch.setattr(se, "_run", run)
+
+    assert "Няма намерени резултати" in rs.grounded_research("synthetic widget")
+    assert dispatched == [
+        (query, ["wikipedia", "ddg_html"])
+        for query in ("synthetic widget", "alternate alpha", "alternate beta")
+    ]
