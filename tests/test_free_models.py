@@ -240,7 +240,7 @@ class TestChainIntegration:
         ]}), encoding="utf-8")
         before = cache.read_bytes()
         monkeypatch.setattr(fm, "CACHE_PATH", cache)
-        monkeypatch.setattr(brain, "_load_keys", lambda: {})
+        monkeypatch.setattr(brain, "_load_keys", dict)
         monkeypatch.setattr(brain, "_dead_models", lambda: set())
 
         def offline(*args, **kwargs):

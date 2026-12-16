@@ -17,8 +17,8 @@ RESEARCH отговаряше вярно на 2/20 за ~6 s. Търсеше с�
   4. ЕДНО извикване на модела: отговор само от откъсите, с [номер] след
      всяко твърдение; разминаване между източниците се казва, не се решава.
   5. Няма ли отговор — втори кръг с други думи (едно търсене на английски).
-     Пак няма и има ключ за Groq — неговото вградено търсене (бавно, много
-     токени — затова последно).
+     Извън строгия безплатен режим и при ключ за Groq — неговото вградено
+     търсене (бавно, много токени — затова последно).
 Източниците (адресите) ги пише кодът, не моделът — не могат да бъдат измислени.
 """
 from __future__ import annotations
@@ -323,6 +323,10 @@ def _groq_web_answer(question: str) -> str:
     import json
     import urllib.error
     import urllib.request
+
+    # This direct model call is outside the verified free Brain route.
+    if os.environ.get("GENESIS_STRICT_FREE_CLOUD") == "1":
+        return ""
 
     from genesis_agent.search_engines import _key, cool_down, cooling
     key = _key("GROQ_API_KEY")

@@ -204,8 +204,11 @@ if "sounddevice" in need:
 if "edge_tts" in need:
     import certifi, edge_tts.communicate as c
     assert os.path.isfile(certifi.where()), certifi.where()
-    assert c._SSL_CTX.cert_store_stats()["x509_ca"] > 100, c._SSL_CTX.cert_store_stats()
-    print("edge-tts", "ca", c._SSL_CTX.cert_store_stats()["x509_ca"])
+    # edge-tts 7.4.2 exposes SSL_CTX; older versions used _SSL_CTX.
+    ctx = c.SSL_CTX if hasattr(c, "SSL_CTX") else c._SSL_CTX
+    stats = ctx.cert_store_stats()
+    assert stats["x509_ca"] > 100, stats
+    print("edge-tts", "ca", stats["x509_ca"])
 if "PIL" in need:
     from PIL import Image
     from genesis_agent import vision
