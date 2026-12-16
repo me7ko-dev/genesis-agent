@@ -404,7 +404,8 @@ def test_strict_web_search_keeps_keyless_results_without_reading_api_keys(monkey
 
 
 def test_strict_research_retries_only_public_search(monkeypatch):
-    from genesis_agent import research as rs, web_search as ws
+    from genesis_agent import research as rs
+    from genesis_agent import web_search as ws
 
     monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
     monkeypatch.setattr(se, "_key", lambda name: "mock-configured")

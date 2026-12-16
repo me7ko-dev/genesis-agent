@@ -1162,6 +1162,9 @@ class Brain:
         self._last_usage: dict | None = None
         self._last_local_error: str | None = None
         self._cut_reply: tuple[str, list | None] | None = None  # виж _http, HTTP_TRUNCATED
+        self.premium: list[dict] = []
+        self._premium_meta: dict[tuple[str, str], dict] = {}
+        self._pinned: dict | None = None
         if self.strict_free_cloud:
             # Use only the current catalogue validation, never a manually
             # assumed free route. Do not initialize any local/paid fallback.
@@ -1169,9 +1172,6 @@ class Brain:
             self.local = None
             self.light = light
             self.quality = ""
-            self.premium = []
-            self._premium_meta = {}
-            self._pinned = None
             self._strict_issue = ""
             catalogue = free_models.cached()
             self._strict_models = frozenset(
@@ -1241,8 +1241,6 @@ class Brain:
         # Изрично `quality=` пак важи.
         env_quality = "" if light else os.environ.get("GENESIS_QUALITY")
         self.quality = (quality or env_quality or "").strip().lower()
-        self.premium: list[dict] = []
-        self._premium_meta: dict[tuple[str, str], dict] = {}
 
         # Безплатният кодинг слой (`/maxcoding`). Влиза и при quality="max" —
         # така „максимално качество" остава смислена заявка и без платен ключ:
@@ -1317,7 +1315,6 @@ class Brain:
         # fallback продължава, точно както преди сливането. Ако моделът не е
         # в config.yaml веригата (напр. избран от живия `/models` списък на
         # доставчика), се добавя отпред като валиден запис.
-        self._pinned: dict | None = None
         if pin_model:
             p_prov, p_model = pin_model
             if p_prov in _PROVIDERS:
