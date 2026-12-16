@@ -56,7 +56,6 @@ from genesis_agent.paths import (
 )
 from genesis_agent.tool_schemas import (
     load_tool_arguments,
-    normalize_block_closers,
     open_block_tag,
 )
 
@@ -873,17 +872,14 @@ def _is_truncated(text: str) -> bool:
     (call_openai_compatible, без верига) щеше да го превърне в грешка, а цикълът
     вече казва на модела „записът е отрязан, раздели го“ (сливане 2026-10-22).
     """
-    return _CLOSED_BLOCK_RE.sub("", normalize_block_closers(text)).count("```") % 2 == 1
+    return _CLOSED_BLOCK_RE.sub("", text).count("```") % 2 == 1
 
 
 # Затворен WRITE_FILE/EDIT_FILE: оградите в тялото му са съдържание (`FENCE = "```"`
 # в .py), не незатворен код — цял запис на тавана минаваше за отрязан (ревю на
 # сливането 2026-10-22). Първият край, като tool_schemas.open_block_tag.
-_CLOSED_BLOCK_RE = re.compile(r"\[(WRITE|EDIT)_FILE:.*?\[END_\1\]", re.DOTALL)
-
-
-# Текстовите тагове с тяло до затварящ маркер (виж genesis_skills._WRITE_RE/_EDIT_RE).
-_FILE_TAGS = (("[WRITE_FILE:", "[END_WRITE]"), ("[EDIT_FILE:", "[END_EDIT]"))
+_CLOSED_BLOCK_RE = re.compile(
+    r"\[(WRITE|EDIT)_FILE:.*?\[END_\1(?:_FILE)?\]", re.DOTALL | re.IGNORECASE | re.ASCII)
 
 
 def _has_open_file_tag(text: str) -> bool:
@@ -897,8 +893,7 @@ def _has_open_file_tag(text: str) -> bool:
     complete() го връща на цикъла като отрязания tool_call, а не „Error“
     (ревю 2026-10-22). Отделно от _is_truncated: старият път на терминала
     (call_openai_compatible, без верига) го ползва и не бива да хвърля тук."""
-    text = normalize_block_closers(text)
-    return any(text.count(opener) > text.count(closer) for opener, closer in _FILE_TAGS)
+    return bool(open_block_tag(text))
 
 
 def _has_cut_tool_arguments(tool_calls: Any) -> bool:

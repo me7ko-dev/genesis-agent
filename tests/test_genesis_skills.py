@@ -293,6 +293,74 @@ def test_dispatch_never_raises_even_when_the_impl_blows_up(_workspace, monkeypat
 
 # ── tag parsing: parse_and_execute_tools ────────────────────────────────
 
+@pytest.mark.parametrize("parse", [gs.parse_and_execute_tools, gs.parse_and_execute_readonly_tools])
+def test_mixed_case_list_dir_dispatches_like_uppercase(_workspace, parse) -> None:
+    (_workspace / "MixedCase.txt").touch()
+    results = parse("[List_DIR: .]")
+    assert results == parse("[LIST_DIR: .]")
+    assert len(results) == 1
+    assert "MixedCase.txt" in results[0]
+
+
+def test_mixed_case_file_blocks_preserve_path_and_body(_workspace) -> None:
+    results = gs.parse_and_execute_tools(
+        '[write_file: Foo.py]\nVALUE = "CamelCase"\n[eNd_WrItE]\n'
+        '[Edit_File: Foo.py]\nVALUE = "CamelCase"\n'
+        f'{gs._EDIT_SEPARATOR}\nVALUE = "NewValue"\n[end_edit_file]')
+    assert len(results) == 2
+    assert [path.name for path in _workspace.glob("*.py")] == ["Foo.py"]
+    assert (_workspace / "Foo.py").read_text(encoding="utf-8") == 'VALUE = "NewValue"\n'
+
+
+def test_mixed_case_attempted_tag_without_required_argument() -> None:
+    assert gs.looks_like_attempted_tool_tag("[List_DIR]")
+    assert gs.parse_and_execute_tools("[List_DIR]") == []
+
+
+@pytest.mark.parametrize("text", ["[Note: example]", "[agent](docs.md)", "data[start:end]"])
+def test_ordinary_brackets_are_not_tool_attempts(text) -> None:
+    assert not gs.looks_like_attempted_tool_tag(text)
+    assert gs.parse_and_execute_tools(text) == []
+
+
+@pytest.mark.parametrize("command", ["[run_cmd: before]", "[run_cmd: before[EnD_CmD]"])
+def test_write_file_preserves_literal_command_closers(_workspace, monkeypatch, command) -> None:
+    calls = []
+
+    def run(arg):
+        calls.append(arg)
+        return "ok"
+
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, "RUN_CMD", run)
+    body = 'literal "[end_cmd]" and "[End_CmD]"\n[run_cmd: example[END_CMD]\n'
+    block = "[Write_File: out.txt]\n" + body + "[End_Write]"
+    results = gs.parse_and_execute_tools(command + "\n" + block)
+    assert len(results) == 2
+    assert calls == ["before"]
+    assert (_workspace / "out.txt").read_text(encoding="utf-8") == body
+
+
+def test_unclosed_command_does_not_take_a_closer_from_a_file_block(_workspace, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, "RUN_CMD", calls.append)
+    results = gs.parse_and_execute_tools(
+        "[run_cmd: incomplete\n[write_file: out.txt]\n[end_cmd]\n[end_write]")
+    assert len(results) == 1
+    assert calls == []
+    assert (_workspace / "out.txt").read_text(encoding="utf-8") == "[end_cmd]\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["`[Run_Cmd: example]`", "```text\n# [run_cmd: example]\n```", "`[Run_Cmd: example[End_Cmd]`"],
+)
+def test_mixed_case_commands_in_backticks_do_not_dispatch(monkeypatch, text) -> None:
+    calls = []
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, "RUN_CMD", calls.append)
+    assert gs.parse_and_execute_tools(text) == []
+    assert calls == []
+
+
 def test_write_file_tag_round_trips_through_tag_parsing(_workspace) -> None:
     text = "[WRITE_FILE: out.txt]hello from a tag[END_WRITE]"
     results = gs.parse_and_execute_tools(text)

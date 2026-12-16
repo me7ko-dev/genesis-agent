@@ -1606,18 +1606,22 @@ def _tool_delegate(arg: object) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 # WRITE_FILE е специален (има тяло до [END_WRITE]); останалите са едноредови.
-# Краят на тялото го намира _find_blocks, не регекс (виж там).
-_WRITE_OPEN_RE = re.compile(r"\[WRITE_FILE:\s*(?P<path>[^\]]+)\]")
+# Кой затварящ таг е краят на тялото, решава _find_blocks (виж там).
+# Регистър на таговете (design note, 2026-12-16): малките локални модели
+# понякога пишат [List_DIR: .]; разпознаваме името независимо от регистъра.
+_WRITE_OPEN_RE = re.compile(r"\[(?a:WRITE_FILE):\s*(?P<path>[^\]]+)\]", re.IGNORECASE)
 _END_WRITE = "[END_WRITE]"
+_WRITE_CLOSE_RE = re.compile(r"\[END_WRITE(?:_FILE)?\]", re.IGNORECASE | re.ASCII)
 # USE_SKILL е също двучастен — умение + опционален driver код до [END_USE_SKILL].
-_USE_SKILL_RE = re.compile(r"\[USE_SKILL:\s*(?P<name>[^\]]+)\](?P<body>.*?)\[END_USE_SKILL\]",
-                           re.DOTALL)
+_USE_SKILL_RE = re.compile(
+    r"\[(?a:USE_SKILL):\s*(?P<name>[^\]]+)\](?P<body>.*?)\[(?a:END_USE_SKILL)\]",
+    re.DOTALL | re.IGNORECASE)
 # ...но driver кодът е опционален, така че `[USE_SKILL: име]` САМ по себе си е
 # валидната минимална форма (виж skill_loader.use_skill: празен driver = зареди
 # умението и пусни self-test-а). Отделен pattern за нея — той се прилага само
 # върху тагове, които затвореният вариант по-горе НЕ е consume-нал, и хваща
 # точно самия таг, за да не изяде останалата част от отговора.
-_BARE_USE_SKILL_RE = re.compile(r"\[USE_SKILL:\s*(?P<name>[^\]\n]+)\]")
+_BARE_USE_SKILL_RE = re.compile(r"\[(?a:USE_SKILL):\s*(?P<name>[^\]\n]+)\]", re.IGNORECASE)
 # Текстове, с които skill_loader.use_skill сигнализира, че НИЩО не е тръгнало
 # (няма достатъчно близко умение, или файлът не се зарежда). Държат се тук,
 # защото само викащият знае дали да добави съвет за синтаксис отгоре.
@@ -1628,10 +1632,11 @@ _USE_SKILL_FAILURES = ("Няма достатъчно близко умение"
 # (--- или ===) рано или късно се среща вътре в самия код и реже редакцията
 # на грешното място.
 _EDIT_SEPARATOR = "---GENESIS-REPLACE-WITH---"
-_EDIT_OPEN_RE = re.compile(r"\[EDIT_FILE:\s*(?P<path>[^\]]+)\]")
+_EDIT_OPEN_RE = re.compile(r"\[(?a:EDIT_FILE):\s*(?P<path>[^\]]+)\]", re.IGNORECASE)
 _END_EDIT = "[END_EDIT]"
+_EDIT_CLOSE_RE = re.compile(r"\[END_EDIT(?:_FILE)?\]", re.IGNORECASE | re.ASCII)
 # Таг, който парсерът би изпълнил (за _find_blocks: има ли такъв в спорна част).
-_BLOCK_OPEN_RE = re.compile(r"\[(?:WRITE_FILE|EDIT_FILE|USE_SKILL):")
+_BLOCK_OPEN_RE = re.compile(r"\[(?:WRITE_FILE|EDIT_FILE|USE_SKILL):", re.IGNORECASE | re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -1655,17 +1660,18 @@ def _ends_block(text: str, pos: int) -> bool:
     свършва с [END_WRITE].“, в `кавички`) е посред изречение."""
     nl = text.find("\n", pos)
     rest = text[pos:nl if nl >= 0 else len(text)].strip()
-    return not rest or bool(_ATTEMPTED_TAG_RE.match(rest))
+    tag = _ATTEMPTED_TAG_RE.match(rest)
+    return not rest or bool(tag and (tag["name"].isupper() or tag["name"].upper() in _KNOWN_TAG_NAMES))
 
 
-def _nests(text: str, start: int, end: int, closer: str) -> bool:
+def _nests(text: str, start: int, end: int, close_re: re.Pattern) -> bool:
     """Отварящ таг в тялото, който започва вложен пример: в началото на ред
     или със затварящ таг по-нататък на същия ред. Иначе е споменат —
     регекс `\\[WRITE_FILE:…` в код, „ползвай [WRITE_FILE: път]“ в текст — и
     без свой край не бива да държи блока отворен до края на отговора."""
     line_start = text.rfind("\n", 0, start) + 1
     nl = text.find("\n", end)
-    return not text[line_start:start].strip() or closer in text[end:nl if nl >= 0 else len(text)]
+    return not text[line_start:start].strip() or bool(close_re.search(text, end, nl if nl >= 0 else len(text)))
 
 
 def _runs_tool(text: str) -> bool:
@@ -1683,7 +1689,7 @@ def _runs_tool(text: str) -> bool:
                 or _TASK_LIST_RE.search(text))
 
 
-def _find_blocks(text: str, open_re: re.Pattern, closer: str,
+def _find_blocks(text: str, open_re: re.Pattern, close_re: re.Pattern,
                  skip: Callable[[int], bool] | None = None,
                  first_only: bool = False) -> list[_Block]:
     """Блоковете WRITE_FILE/EDIT_FILE — с края, който наистина им е.
@@ -1714,7 +1720,7 @@ def _find_blocks(text: str, open_re: re.Pattern, closer: str,
     """
     tokens = sorted([(m.start(), m.end(), m) for m in open_re.finditer(text)
                      if not (skip and skip(m.start()))]
-                    + [(i, i + len(closer), None) for i in _find_all(text, closer)],
+                    + [(m.start(), m.end(), None) for m in close_re.finditer(text)],
                     key=lambda t: t[0])
     blocks: list[_Block] = []
     i = 0
@@ -1733,7 +1739,7 @@ def _find_blocks(text: str, open_re: re.Pattern, closer: str,
             if tokens[j][2] is not None:
                 if depth == 0:
                     break                 # следващият блок от същия вид
-                if _nests(text, tokens[j][0], tokens[j][1], closer):
+                if _nests(text, tokens[j][0], tokens[j][1], close_re):
                     depth += 1
                 elif (depth == 1 and weak and _closes_line(text, tokens[j][1])
                       and "\n" not in text[tokens[weak[-1]][1]:tokens[j][0]]):
@@ -1825,19 +1831,24 @@ def _split_edit_body(body: str) -> tuple[str, str] | str:
 # `sys.argv[1:]`, `[ -f x ]`. С `[^\]]+` (до 2026-10-07) всичко се режеше на
 # първата `]` — файлът „не съществуваше“, а командата падаше с незатворени кавички.
 _BRACKETS = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+_SIMPLE_ARG = r"(?:[^\[\]]|" + _BRACKETS + r")"
+# Some models end RUN_CMD/RUN_BG with [END_CMD], especially after a heredoc.
+# Try the ordinary closer first. The fallback stops before a file or skill block.
+_COMMAND_ARG = r"(?:(?!(?a:\[(?:END_CMD\]|(?:WRITE_FILE|EDIT_FILE|USE_SKILL):)))" + _SIMPLE_ARG + r")"
 _SIMPLE_RE = re.compile(
-    r"\[(?P<tool>READ_FILE|RUN_CMD|WEB_SEARCH|LIST_DIR|DELEGATE|RESEARCH|BROWSE|ASK_USER|"
-    r"SEARCH_CODE|REPO_MAP|GLOB|"
-    r"BROWSER_CLICK|BROWSER_TYPE|REMEMBER|TASK_ADD|TASK_UPDATE|TASK_LIST|"
-    r"RUN_BG|BG_OUTPUT|BG_KILL|MCP|EXPLORE|WEB_FETCH|AGENT|TODO_WRITE|VIEW_IMAGE):"
-    r"\s*(?P<arg>(?:[^\[\]]|" + _BRACKETS + r")+)\]"
+    r"\[(?P<tool>(?a:(?P<command>RUN_CMD|RUN_BG)|READ_FILE|WEB_SEARCH|LIST_DIR|DELEGATE|RESEARCH|"
+    r"BROWSE|ASK_USER|SEARCH_CODE|REPO_MAP|GLOB|BROWSER_CLICK|BROWSER_TYPE|REMEMBER|"
+    r"TASK_ADD|TASK_UPDATE|TASK_LIST|BG_OUTPUT|BG_KILL|MCP|EXPLORE|WEB_FETCH|AGENT|TODO_WRITE|VIEW_IMAGE)):"
+    rf"\s*(?:(?P<arg>{_SIMPLE_ARG}+)\]"
+    rf"|(?(command)(?P<command_arg>{_COMMAND_ARG}+)\[(?a:END_CMD)\]|(?!)))",
+    re.IGNORECASE,
 )
 # REPO_MAP без аргумент = текущият workspace (както BROWSER_READ/TASK_LIST).
-_REPO_MAP_RE = re.compile(r"\[REPO_MAP\]")
+_REPO_MAP_RE = re.compile(r"\[REPO_MAP\]", re.IGNORECASE | re.ASCII)
 # BROWSER_READ е без аргумент — отделен pattern.
-_BROWSER_READ_RE = re.compile(r"\[BROWSER_READ\]")
+_BROWSER_READ_RE = re.compile(r"\[BROWSER_READ\]", re.IGNORECASE | re.ASCII)
 # TASK_LIST без аргумент — най-честата форма ([TASK_LIST] = отворените нишки).
-_TASK_LIST_RE = re.compile(r"\[TASK_LIST\]")
+_TASK_LIST_RE = re.compile(r"\[TASK_LIST\]", re.IGNORECASE | re.ASCII)
 
 _SIMPLE_DISPATCH: dict[str, Callable[..., str]] = {
     "READ_FILE": _tool_read_file,
@@ -1915,7 +1926,8 @@ def _tool_run_bg(arg: str) -> str:
 
 
 _READONLY_RE = re.compile(
-    r"\[(?P<tool>READ_FILE|WEB_SEARCH|LIST_DIR|RESEARCH):\s*(?P<arg>[^\]]+)\]"
+    r"\[(?P<tool>(?a:READ_FILE|WEB_SEARCH|LIST_DIR|RESEARCH)):\s*(?P<arg>[^\]]+)\]",
+    re.IGNORECASE,
 )
 _READONLY_DISPATCH = {
     "READ_FILE": _tool_read_file,
@@ -2129,8 +2141,8 @@ def parse_and_execute_readonly_tools(response_text: str) -> list[str]:
         return []
     results: list[tuple[int, str]] = []
     for m in _READONLY_RE.finditer(response_text):
-        fn = _READONLY_DISPATCH[m.group("tool")]
-        results.append((m.start(), _safe_tool(m.group("tool"), fn, m.group("arg"))))
+        tool = m.group("tool").upper()
+        results.append((m.start(), _safe_tool(tool, _READONLY_DISPATCH[tool], m.group("arg"))))
     results.sort(key=lambda t: t[0])
     return [r for _, r in results]
 
@@ -2150,7 +2162,8 @@ _XML_BLOCK_OPEN_RE = re.compile(
     r'(?:<parameter name="(?:path|file_path)">)?\s*(?P<path>[^\n<\]]+?)\s*'
     r'(?:</parameter>|</invoke>)?[ \t]*\n'
     r'(?:\s*<parameter name="(?:content|body)">)?')
-_XML_BLOCK_CLOSE_RE = re.compile(r"\n?[ \t]*</(?:parameter|invoke)>\s*(?=\[END_(?:WRITE|EDIT)\])")
+_XML_BLOCK_CLOSE_RE = re.compile(
+    r"\n?[ \t]*</(?:parameter|invoke)>\s*(?=(?ai:\[END_(?:WRITE|EDIT)(?:_FILE)?\]))")
 # Стойността не минава през друг `<invoke` (одит 2026-10-22): незатворен
 # `<invoke name="RUN_CMD">…pytest -q` стигаше до `</invoke>` на СЛЕДВАЩИЯ
 # READ_FILE — той не тръгваше, а XML-ът му отиваше в shell командата
@@ -2248,21 +2261,12 @@ def _tool_call_as_invoke(m: re.Match) -> str:
     return f'<invoke name="{m.group("tool")}">{params}</invoke>'
 
 
-# Измислен затварящ таг (2026-10-12, 2 на 371 отговора на Claude): дълга
-# RUN_CMD с heredoc, затворена с `EOF[END_CMD]` вместо `]` — тагът не се
-# разпознаваше, идваше подкана и ходът губеше рунд („heredoc-ът не се затвори“).
-# `[END_CMD]` не е наш синтаксис никъде, затова при отворен RUN_CMD/RUN_BG е `]`.
-_END_CMD = "[END_CMD]"
-
-
 def _normalize_xml_tool_calls(text: str, slots: list[str] | None = None) -> str:
     """XML формата на Claude за нашите инструменти → нашите тагове.
 
     С `slots` (само от parse_and_execute_tools) стойност, която скобите не
     биха върнали цяла, се пази там — виж _xml_tag."""
     text = normalize_block_closers(text)
-    if _END_CMD in text and ("[RUN_CMD:" in text or "[RUN_BG:" in text):
-        text = text.replace(_END_CMD, "]")
     if not any(mark in text for mark in ("<invoke", "</parameter>", "</invoke>", "<tool_call>")):
         return text
     text = _XML_WRAPPER_RE.sub("", text)
@@ -2274,10 +2278,18 @@ def _normalize_xml_tool_calls(text: str, slots: list[str] | None = None) -> str:
     original = text
 
     def simple(m: re.Match) -> str:
-        tag = f"[{m.group('tool')}: {m.group('arg')}]"
+        tool, arg = m.group("tool", "arg")
+        tag = rf"\[(?ai:{tool})" + re.escape(f": {arg}]")
         # Същата команда и като XML, и като таг („<invoke name="RUN_CMD">pwd</invoke>
         # [RUN_CMD: pwd]“) — веднъж, не два пъти (команда със страничен ефект).
-        return "" if tag in original else _xml_tag(m.group("tool"), m.group("arg"), slots)
+        if re.search(tag, original):
+            return ""
+        if tool in {"RUN_CMD", "RUN_BG"} and any(
+            match["tool"].upper() == tool and match["command_arg"] == arg
+            for match in _SIMPLE_RE.finditer(original)
+        ):
+            return ""
+        return _xml_tag(tool, arg, slots)
 
     return _XML_SIMPLE_RE.sub(simple, text)
 
@@ -2391,8 +2403,8 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     # припокриване (както преди сливането): по блок от всеки таг е квадратично
     # (ревю на сливането 2026-10-22: 1000 тага — 162 s).
     block_candidates: list[tuple[int, int, str, re.Match | _Block]] = []
-    for kind, open_re, closer in (("WRITE_FILE", _WRITE_OPEN_RE, _END_WRITE),
-                                  ("EDIT_FILE", _EDIT_OPEN_RE, _END_EDIT)):
+    for kind, open_re, close_re in (("WRITE_FILE", _WRITE_OPEN_RE, _WRITE_CLOSE_RE),
+                                    ("EDIT_FILE", _EDIT_OPEN_RE, _EDIT_CLOSE_RE)):
         openers = list(open_re.finditer(response_text))
         if len(openers) > _MAX_OVERLAP_OPENERS:
             # Отварящ таг в код се прескача и тук, иначе пример поглъща истинския
@@ -2406,12 +2418,12 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
                 k = bisect.bisect_right(starts, at) - 1
                 return k >= 0 and at < pre[k][1]
 
-            for blk in _find_blocks(response_text, open_re, closer, _in_code):
+            for blk in _find_blocks(response_text, open_re, close_re, _in_code):
                 block_candidates.append((blk.start, blk.end, kind, blk))
             continue
         for opener in openers:
             at_opener = opener.start()
-            first = _find_blocks(response_text, open_re, closer,
+            first = _find_blocks(response_text, open_re, close_re,
                                  partial(operator.gt, at_opener), first_only=True)
             if first and first[0].start == at_opener:
                 block_candidates.append((first[0].start, first[0].end, kind, first[0]))
@@ -2496,8 +2508,8 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     for m in _SIMPLE_RE.finditer(response_text):
         if _inside_block(m.start()) or _quoted(m.start()):
             continue
-        tool = m.group("tool")
-        arg = m.group("arg")
+        tool = m.group("tool").upper()
+        arg = m["arg"] if m["arg"] is not None else m["command_arg"]
         slot = _XML_SLOT_RE.fullmatch(arg.strip())
         if slot and int(slot.group(1)) < len(slots):
             arg = slots[int(slot.group(1))]     # дословната XML стойност (виж _xml_tag)
@@ -2541,14 +2553,10 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     return results
 
 
-# Всяко скоби-подобно "[ГЛАВНИ_БУКВИ:" или "[ГЛАВНИ_БУКВИ]" в текста — независимо
-# дали е познат таг. Ползва се САМО след като parse_and_execute_tools вече е
-# върнал [], за да различим "моделът приключи" от "моделът се опита да викне
-# tool, но обърка синтаксиса/името" (грешно име, липсващо двоеточие, липсващ
-# [END_WRITE] и т.н.) — вторият случай иначе тихо се третираше като финален
-# отговор (виж git история: "Fix local model narrating tool use without ever
-# executing" / "Fix Genesis handing work back instead of doing it").
-_ATTEMPTED_TAG_RE = re.compile(r"\[(?P<name>[A-Z][A-Z_]{2,30})(?P<end>:|\])")
+# Known names can be mixed case. Guesses about unknown names use the original
+# uppercase convention. A Markdown link label is ordinary text.
+_ATTEMPTED_TAG_RE = re.compile(
+    r"\[(?P<name>[A-Z][A-Z_]{2,30})(?P<end>:|\](?!\())", re.IGNORECASE | re.ASCII)
 # Не всяка дума в скоби е опит (одит 2026-10-22): верен финален отговор с
 # `[ERROR]` / `[INFO]` (нива в лог), `[DONE]` или `os.environ[PATH]` получаваше
 # „не намерих валиден tool таг“ — още едно платено обръщение и втори, различен
@@ -2557,7 +2565,7 @@ _ATTEMPTED_TAG_RE = re.compile(r"\[(?P<name>[A-Z][A-Z_]{2,30})(?P<end>:|\])")
 # и измислени с аргумент ([INSTALL: requests]) извън `код`.
 _KNOWN_TAG_NAMES = frozenset(_SIMPLE_DISPATCH) | {
     "WRITE_FILE", "EDIT_FILE", "USE_SKILL", "BROWSER_READ", "REPO_MAP", "TASK_LIST",
-    "END_WRITE", "END_EDIT", "END_USE_SKILL"}
+    "END_WRITE", "END_WRITE_FILE", "END_EDIT", "END_EDIT_FILE", "END_USE_SKILL"}
 
 
 def _near_known_tag(name: str) -> bool:
@@ -2578,10 +2586,12 @@ def looks_like_attempted_tool_tag(response_text: str) -> bool:
         return True
     quoted = _quoted_spans(response_text, [])
     for m in _ATTEMPTED_TAG_RE.finditer(response_text):
-        name = m.group("name")
-        if name in _KNOWN_TAG_NAMES:
+        if m.start() and (response_text[m.start() - 1].isalnum() or response_text[m.start() - 1] in "_]"):
+            continue  # Subscript, such as data[start:end].
+        name = m["name"]
+        if name.upper() in _KNOWN_TAG_NAMES:
             return True
-        if any(s <= m.start() < e for s, e in quoted):
+        if not name.isupper() or any(s <= m.start() < e for s, e in quoted):
             continue
         if m.group("end") == ":" or _near_known_tag(name):
             return True
@@ -2600,7 +2610,8 @@ def malformed_tag_note(response_text: str) -> str:
     # `[WRITE_FILE: app.py]`“ не е отрязан запис — „раздели записа“ пращаше
     # модела да пише файла пак. Цитатите се махат, преди да се търси блокът.
     cuts = [0, *(p for span in _quoted_spans(text, []) for p in span), len(text)]
-    block = open_block_tag("".join(text[a:b] for a, b in zip(cuts[::2], cuts[1::2])))
+    unquoted = "".join(text[a:b] for a, b in zip(cuts[::2], cuts[1::2]))
+    block = open_block_tag(unquoted)
     if block:
         end = "[END_WRITE]" if block == "WRITE_FILE" else "[END_EDIT]"
         return (f"[Система]: Блокът [{block}: …] няма затварящ {end} — нищо не е "

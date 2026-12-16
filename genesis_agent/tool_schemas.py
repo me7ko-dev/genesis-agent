@@ -491,8 +491,11 @@ REPAIR_TOOLS: list[dict] = [
 # моделът пишеше същия голям файл пак, ходът свършваше без файл (измерено:
 # 3 обаждания, index.html го няма). Тук, защото го ползват и brain, и
 # genesis_skills. USE_SKILL не е тук: `[USE_SKILL: име]` без край е валидна форма.
-_BLOCK_OPEN_RE = re.compile(r"\[(WRITE_FILE|EDIT_FILE):")
-_BLOCK_END = {"WRITE_FILE": "[END_WRITE]", "EDIT_FILE": "[END_EDIT]"}
+_BLOCK_OPEN_RE = re.compile(r"\[(WRITE_FILE|EDIT_FILE):", re.IGNORECASE | re.ASCII)
+_BLOCK_END = {
+    "WRITE_FILE": re.compile(r"\[END_WRITE(?:_FILE)?\]", re.IGNORECASE | re.ASCII),
+    "EDIT_FILE": re.compile(r"\[END_EDIT(?:_FILE)?\]", re.IGNORECASE | re.ASCII),
+}
 
 # Дългият край по името на отварящия таг (bench 2026-10-28, Sonnet 5.5 през
 # абонамента): `[WRITE_FILE: p]…[END_WRITE_FILE]` — 13 от 13 провала на
@@ -510,16 +513,17 @@ def open_block_tag(text: str) -> str:
     """Името на WRITE_FILE/EDIT_FILE блок, който е отворен и не е затворен до
     края на `text`; иначе "". Отляво надясно като парсера: таг в тялото на вече
     затворен блок е съдържание (README с пример за EDIT_FILE)."""
-    text = normalize_block_closers(text)
+    text = text or ""
     pos = 0
     while True:
-        m = _BLOCK_OPEN_RE.search(text or "", pos)
+        m = _BLOCK_OPEN_RE.search(text, pos)
         if not m:
             return ""
-        end = text.find(_BLOCK_END[m.group(1)], m.end())
-        if end < 0:
-            return m.group(1)
-        pos = end + len(_BLOCK_END[m.group(1)])
+        kind = m.group(1).upper()
+        end = _BLOCK_END[kind].search(text, m.end())
+        if end is None:
+            return kind
+        pos = end.end()
 
 
 _JSON_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)

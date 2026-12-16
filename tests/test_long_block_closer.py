@@ -15,3 +15,17 @@ def test_long_closer_is_not_open_block():
     text = "[WRITE_FILE: app.py]\nx = 1\n[END_WRITE_FILE]"
     assert open_block_tag(text) == ""
     assert not brain._has_open_file_tag(text)
+
+
+def test_truncation_checks_accept_mixed_case_file_blocks():
+    for kind, opener, closers in (
+        ("WRITE_FILE", "[wRiTe_FiLe: a.py]", ("[eNd_WrItE]", "[End_Write_File]")),
+        ("EDIT_FILE", "[eDiT_fIlE: a.py]", ("[eNd_EdIt]", "[End_Edit_File]")),
+    ):
+        partial = opener + '\nFENCE = "```"\n'
+        assert open_block_tag(partial) == kind
+        assert brain._has_open_file_tag(partial)
+        for closer in closers:
+            assert open_block_tag(partial + closer) == ""
+            assert not brain._has_open_file_tag(partial + closer)
+            assert not brain._is_truncated(partial + closer)

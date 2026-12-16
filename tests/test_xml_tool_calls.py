@@ -108,8 +108,21 @@ def test_an_invented_tool_stays_text_and_gets_the_nudge():
     assert gs.looks_like_attempted_tool_tag(text)
 
 
-def test_a_heredoc_command_closed_with_end_cmd_runs():
+@pytest.mark.parametrize(("tool", "closer"), [("RUN_CMD", "END_CMD"), ("Run_Bg", "EnD_CmD")])
+def test_a_heredoc_command_closed_with_end_cmd_runs(monkeypatch, tool, closer):
     """Claude, 2026-10-12: `[RUN_CMD: python - <<'EOF' … EOF[END_CMD]` губеше рунд."""
-    reply = "[RUN_CMD: python - <<'EOF'\nprint(sum([1, 2]))\nEOF[END_CMD]"
-    assert gs._SIMPLE_RE.search(gs._normalize_xml_tool_calls(reply)).group("arg").endswith("EOF")
+    arg = "python - <<'EOF'\nprint(sum([1, 2]))\nEOF"
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, tool.upper(), lambda actual: actual)
+    assert gs.parse_and_execute_tools(f"[{tool}: {arg}[{closer}]") == [arg]
     assert gs._normalize_xml_tool_calls("[END_CMD] сам по себе си") == "[END_CMD] сам по себе си"
+
+
+def test_standard_command_closer_preserves_literal_end_cmd(monkeypatch):
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, "RUN_CMD", lambda arg: arg)
+    assert gs.parse_and_execute_tools("[RUN_CMD: literal [end_cmd]]") == ["literal [end_cmd]"]
+
+
+def test_xml_and_end_cmd_forms_of_the_same_command_dispatch_once(monkeypatch):
+    monkeypatch.setitem(gs._SIMPLE_DISPATCH, "RUN_CMD", lambda arg: arg)
+    reply = '<invoke name="RUN_CMD">example</invoke>\n[run_cmd: example[end_cmd]'
+    assert gs.parse_and_execute_tools(reply) == ["example"]
