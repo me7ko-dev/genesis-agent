@@ -40,7 +40,8 @@ def sovereign_operators() -> tuple[str, ...]:
     `GENESIS_OPERATOR` accepts one name or several, comma-separated.
     Empty (the default) means the concept is simply not in use.
     """
-    raw = os.environ.get("GENESIS_OPERATOR", "").strip()
+    from genesis_agent.paths import get_setting
+    raw = get_setting("GENESIS_OPERATOR").strip()
     if not raw:
         return ()
     return tuple(p.strip().upper() for p in raw.split(",") if p.strip())
@@ -175,7 +176,8 @@ def assert_operator_if_strict(operator_id: str | None) -> None:
     this refuses everything rather than letting anyone through — a misconfigured
     authority gate should fail closed.
     """
-    if os.environ.get("GENESIS_STRICT_AUTHORITY") == "1" and not is_sovereign_operator(operator_id):
+    from genesis_agent.paths import get_setting
+    if get_setting("GENESIS_STRICT_AUTHORITY") == "1" and not is_sovereign_operator(operator_id):
         raise GenesisDNAError("GENE-AUTHORITY: Unauthorized operator.")
 
 

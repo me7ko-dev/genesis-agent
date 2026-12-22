@@ -183,6 +183,7 @@ print("sandbox-ok")
 # от certifi, иначе всеки глас гърми на TLS; Pillow трябва реално да
 # смали картинка. Мрежа, микрофон и говорители не се пипат. Скриптът е
 # ASCII: минава като аргумент на командния ред на Windows.
+# edge-tts 7.4 преименува _SSL_CTX на SSL_CTX (билдът падаше от 2026-12-16).
 MEDIA_CHECK = """
 import io, os, sys
 from importlib.util import find_spec
@@ -204,8 +205,9 @@ if "sounddevice" in need:
 if "edge_tts" in need:
     import certifi, edge_tts.communicate as c
     assert os.path.isfile(certifi.where()), certifi.where()
-    assert c._SSL_CTX.cert_store_stats()["x509_ca"] > 100, c._SSL_CTX.cert_store_stats()
-    print("edge-tts", "ca", c._SSL_CTX.cert_store_stats()["x509_ca"])
+    ctx = getattr(c, "SSL_CTX", None) or c._SSL_CTX
+    assert ctx.cert_store_stats()["x509_ca"] > 100, ctx.cert_store_stats()
+    print("edge-tts", "ca", ctx.cert_store_stats()["x509_ca"])
 if "PIL" in need:
     from PIL import Image
     from genesis_agent import vision

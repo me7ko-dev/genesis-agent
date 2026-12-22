@@ -6,8 +6,10 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
 import re
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -400,3 +402,20 @@ def test_the_media_check_passes_with_what_is_installed(monkeypatch, capsys) -> N
     monkeypatch.setattr(sys, "argv", ["-c", ",".join(need)])
     exec(compile(build.MEDIA_CHECK, "<media-check>", "exec"), {"__name__": "__main__"})  # noqa: S102
     assert "media-ok" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["SSL_CTX", "_SSL_CTX"])
+def test_media_check_accepts_both_edge_tts_context_names(name, tmp_path) -> None:
+    """edge-tts 7.4 преименува `_SSL_CTX` на `SSL_CTX` и Windows билдът падаше на
+    самата проверка, не на глас без CA (main от 2026-12-16, PR #138)."""
+    pkg = tmp_path / "edge_tts"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "communicate.py").write_text(
+        "class C:\n    def cert_store_stats(self):\n        return {'x509_ca': 140}\n"
+        f"{name} = C()\n", encoding="utf-8")
+    (tmp_path / "certifi.py").write_text("def where():\n    return __file__\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", build.MEDIA_CHECK, "edge_tts"],
+                         capture_output=True, text=True, env=env, timeout=60, check=False)
+    assert out.returncode == 0 and "edge-tts ca 140" in out.stdout, out.stderr

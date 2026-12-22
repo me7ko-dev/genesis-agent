@@ -153,6 +153,7 @@ from genesis_agent.paths import (
     CONFIG_PATH,
     ENV_FILES,
     _strip_inline_comment,
+    get_setting,
     history_dir,
     load_config,
     workspace_dir,
@@ -2177,9 +2178,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
             # Стар text-tag режим — моделът не поддържа native tool-calling
             # (или просто избра да не вика нищо тази реплика).
             # Таговете тръгват наведнъж: телефонът/прозорецът виждат поне първия.
-            _first = re.search(r"\[([A-Z_]{3,}):\s*([^\]\n]{0,200})", response or "")
+            _first = genesis_skills.first_tool_tag(response or "")
             if _first:
-                ui.tool_start(_first.group(1), _tool_detail({"command": _first.group(2)}))
+                ui.tool_start(_first[0], _tool_detail({"command": _first[1]}))
             _text_done = []
             tool_results = parse_and_execute_tools(response, _text_done)
             _text_done = None
@@ -2762,7 +2763,7 @@ def main():
                 # Целта се задава от потребителя — не гадаем устройство и не
                 # монтираме дискове вместо него. Без GENESIS_BACKUP_DIR просто
                 # обясняваме какво липсва, вместо да пишем някъде наслуки.
-                dest = os.environ.get("GENESIS_BACKUP_DIR", "").strip()
+                dest = get_setting("GENESIS_BACKUP_DIR").strip()
                 if not dest:
                     console.print(
                         "[yellow]Задай GENESIS_BACKUP_DIR (къде да пази архива), напр.:[/]\n"

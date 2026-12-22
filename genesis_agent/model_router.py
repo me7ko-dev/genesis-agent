@@ -179,7 +179,8 @@ def is_light_turn(messages: list[dict]) -> bool:
     на цикъла с инструменти е тежка по дефиниция) и само ако предишният ход
     не е бил работа с инструменти: „а сега колко са?" след търсене на файлове
     е продължение, не нов лек въпрос. GENESIS_CHAT_ROUTING=0 изключва."""
-    if os.environ.get("GENESIS_CHAT_ROUTING", "1") == "0":
+    from genesis_agent.paths import get_setting
+    if get_setting("GENESIS_CHAT_ROUTING", "1") == "0":
         return False
     msgs = list(messages)
     if not msgs or msgs[-1].get("role") != "user":
@@ -195,7 +196,7 @@ def is_light_turn(messages: list[dict]) -> bool:
         content = str(m.get("content") or "")
         if m.get("role") == "system" and content.startswith("[Резултат]"):
             return False
-        if m.get("role") == "assistant" and _TOOL_TAG.search(content):
+        if m.get("role") == "assistant" and _asks_for_tool(content):
             return False
         if m.get("role") == "user":
             break
@@ -203,6 +204,21 @@ def is_light_turn(messages: list[dict]) -> bool:
 
 
 _TOOL_TAG = re.compile(r"\[[A-Z][A-Z_]{2,}(?::|\])")
+
+
+def _asks_for_tool(text: str) -> bool:
+    """Таг на инструмент, и в смесен регистър (2026-12-22): `[List_Dir: .]` от
+    лекия модел стигаше до оператора като отговор. С малки букви се броят само
+    нашите имена — `data[start_idx:]` и `[Note: …]` са текст."""
+    if _TOOL_TAG.search(text):
+        return True
+    from genesis_agent.tool_schemas import FULL_TOOLS
+    names = {t["function"]["name"] for t in FULL_TOOLS}
+    return any(m[1].upper() in names and (m[2] == ":" or "_" in m[1])
+               for m in _ANY_TAG.finditer(text))
+
+
+_ANY_TAG = re.compile(r"\[([A-Z][A-Z_]{2,})(:|\])", re.IGNORECASE | re.ASCII)
 
 
 def light_reply_needs_escalation(text: str, tool_calls) -> bool:
@@ -215,7 +231,7 @@ def light_reply_needs_escalation(text: str, tool_calls) -> bool:
     if tool_calls:
         return True
     t = text or ""
-    return not t.strip() or bool(_TOOL_TAG.search(t)) or t.startswith("Error:")
+    return not t.strip() or _asks_for_tool(t) or t.startswith("Error:")
 
 # ── Команда вместо модел (design note, 2026-09-24) ───────────────────────────
 # „napravi backup" минаваше през силния модел с инструменти — поне две
