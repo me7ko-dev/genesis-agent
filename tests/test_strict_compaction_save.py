@@ -26,7 +26,7 @@ def test_automatic_compaction_save_and_resume(monkeypatch, tmp_path, strict, sum
     monkeypatch.setattr(gta, "_remember", lambda *a: None)
     monkeypatch.setattr(gta, "ask_genesis", lambda *a, **k: ("Разбрах.", []))
     monkeypatch.setattr(workspace_memory, "auto_capture", lambda *a: {})
-    monkeypatch.setattr(brain, "_load_keys", lambda: {})
+    monkeypatch.setattr(brain, "_load_keys", dict)
     monkeypatch.setattr(brain.Brain, "complete", lambda *a, **k: SimpleNamespace(raw_text=summary))
     exact = "Избирам СИНЯ, не ЗЕЛЕНА папка."
     initial = [{"role": "system", "content": "synthetic"}, {"role": "user", "content": exact}]
