@@ -1160,7 +1160,8 @@ def _compact_messages(messages: "deque") -> "deque":
     защо GUI-то се нуждаеше от точно същото)."""
     from genesis_agent.brain import Brain
     return Brain.compact_chat_history(
-        messages, threshold=_COMPACT_THRESHOLD, keep_recent=_COMPACT_KEEP_RECENT
+        messages, threshold=_COMPACT_THRESHOLD, keep_recent=_COMPACT_KEEP_RECENT,
+        preserve_on_failure=os.environ.get("GENESIS_STRICT_FREE_CLOUD") == "1",
     )
 
 

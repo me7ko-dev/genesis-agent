@@ -1592,7 +1592,8 @@ class Brain:
         return messages[:2] + tail
 
     @staticmethod
-    def compact_chat_history(messages, threshold: int = 16, keep_recent: int = 10):
+    def compact_chat_history(messages, threshold: int = 16, keep_recent: int = 10,
+                             *, preserve_on_failure: bool = False):
         """
         Превантивна компресия на дълъг РАЗГОВОРЕН чат (различно от
         trim_round_history — това е многотемен чат: system + произволен брой
@@ -1680,6 +1681,9 @@ class Brain:
             if not summary or summary.startswith("Error:"):
                 raise ValueError(f"неизползваемо резюме: {summary[:80] or 'празно'}")
         except Exception:
+            if preserve_on_failure:
+                log.debug("резюмето не стана — историята остава за запис", exc_info=True)
+                return messages
             log.debug("резюмето на историята не стана — пазим последните", exc_info=True)
             # Fallback: просто пази последните, без резюме (губи старото честно,
             # не гърми разговора).
