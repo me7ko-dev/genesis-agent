@@ -24,6 +24,7 @@ import yaml
 
 from genesis_agent import dna
 from genesis_agent.config import PACKAGE_DIR, SKILLS_DIR
+from genesis_agent.paths import get_setting
 
 # `file_path` in skills.json is relative to this, not PROJECT_ROOT — see the
 # comment on skill_loader.SKILLS_ROOT for why the two are not the same thing
@@ -255,7 +256,7 @@ def save_skill(
     dna.validate_skill_payload(goal=goal, code=code)
 
     if require_verified is None:
-        require_verified = os.environ.get("GENESIS_REQUIRE_VERIFIED") == "1"
+        require_verified = get_setting("GENESIS_REQUIRE_VERIFIED") == "1"
     vres = verify_skill(code)
     if require_verified and not vres.verified:
         raise dna.GenesisDNAError(

@@ -209,9 +209,9 @@ def workspace_dir() -> Path:
     whole home directory — an agent that starts out pointed at everything is
     one bad command away from a bad day.
     """
-    env = os.environ.get("GENESIS_WORKSPACE")
+    env = get_setting("GENESIS_WORKSPACE").strip()
     if env:
-        return Path(env)
+        return Path(env).expanduser()   # `~` от .env не е минал през шел
     if FROZEN or INSTALLED:
         return _frozen_workspace(Path.cwd())
     return PROJECT_ROOT
@@ -454,6 +454,19 @@ def get_secret(key: str, default: str | None = None) -> str | None:
     if val:
         return val
     return default
+
+
+def get_setting(key: str, default: str = "") -> str:
+    """Настройка на поведението (не тайна): средата, после .env файловете.
+
+    2026-12-22: .env.example обещаваше GENESIS_STRICT_AUTHORITY, GENESIS_OPERATOR,
+    GENESIS_WORKSPACE…, а кодът гледаше само os.environ — строгият режим,
+    включен в ~/.genesis/.env, пускаше всеки, без дума (същото като
+    GENESIS_LOCAL_MODEL на 16.12). За разлика от get_secret, зададена, но
+    празна променлива на средата печели: така се изключва ред от .env."""
+    if key in os.environ:
+        return os.environ[key]
+    return read_env_files(key) or default
 
 
 def ensure_genesis_home() -> Path:

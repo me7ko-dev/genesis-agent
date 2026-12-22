@@ -42,8 +42,16 @@ question about the project in the workspace by searching and reading the code.
 # Аргументът носи скоби до две нива (`app/[id]/page.tsx`) — като _SIMPLE_RE.
 _BRACKETS = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
 _TAG = re.compile(r"\[(READ_FILE|GLOB|SEARCH_CODE|REPO_MAP|LIST_DIR)(?::\s*((?:[^\[\]]|"
-                  + _BRACKETS + r")*))?\]")
+                  + _BRACKETS + r")*))?\]", re.IGNORECASE | re.ASCII)
 _MAX_CALLS = 8
+
+
+def _tags(text: str) -> list[re.Match]:
+    """Таговете в текста, и в смесен регистър (2026-12-22, като главния парсер
+    от 16.12): `[List_Dir: src]` от малък модел ставаше „отговорът“ на EXPLORE
+    с 0 прегледа. Гола дума с малки букви (`[glob](адрес)`, `x[glob]`) е текст."""
+    return [m for m in _TAG.finditer(text)
+            if m[1].isupper() or m[2] or m[1].upper() in ("REPO_MAP", "LIST_DIR")]
 
 
 def _schemas() -> list[dict]:
@@ -142,12 +150,13 @@ def _loop(question: str, messages: list[dict], complete: Callable[..., Any],
                 messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                  "name": name, "content": _clip(result)})
             continue
-        tags = [] if final else list(_TAG.finditer(text))
+        tags = [] if final else _tags(text)
         if tags:
             outs = []
             for m in tags[:_MAX_CALLS]:
-                args = _text_args(m.group(1), (m.group(2) or "").strip())
-                outs.append(_clip(gs.dispatch_tool_call(m.group(1), args)))
+                name = m.group(1).upper()
+                args = _text_args(name, (m.group(2) or "").strip())
+                outs.append(_clip(gs.dispatch_tool_call(name, args)))
                 reads += 1
             messages.append({"role": "assistant", "content": text})
             # system „[Резултат]:“ като в agents._loop — иначе budget_history не

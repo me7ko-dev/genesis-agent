@@ -24,11 +24,11 @@ Playwright, headless Chromium (или системният Edge/Chrome, кога
 from __future__ import annotations
 
 import logging
-import os
 import re
 from typing import Any
 
 from genesis_agent import sandbox, web_fetch
+from genesis_agent.paths import get_setting
 
 log = logging.getLogger("genesis.browser")
 
@@ -149,7 +149,7 @@ def _ensure_page():
     # Headless по подразбиране (безопасно, работи и без дисплей на сървър) —
     # GENESIS_BROWSER_VISIBLE=1 показва реален прозорец, за да гледаш агента
     # докато навигира (design note, 2026-07-29, изрична заявка на оператора).
-    visible = os.environ.get("GENESIS_BROWSER_VISIBLE") == "1"
+    visible = get_setting("GENESIS_BROWSER_VISIBLE") == "1"
     # 2026-11-23: тук се пускаше само вграденият Chromium на Playwright. На
     # лаптопа той липсва (`playwright install` не е пускан) и BROWSE падаше с
     # „Executable doesn't exist“, макар Edge да е на всеки Windows. Редът на

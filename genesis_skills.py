@@ -2568,6 +2568,18 @@ _KNOWN_TAG_NAMES = frozenset(_SIMPLE_DISPATCH) | {
     "END_WRITE", "END_WRITE_FILE", "END_EDIT", "END_EDIT_FILE", "END_USE_SKILL"}
 
 
+_FIRST_TAG_RE = re.compile(r"\[([A-Z_]{3,}):\s*([^\]\n]{0,200})", re.IGNORECASE | re.ASCII)
+
+
+def first_tool_tag(text: str) -> tuple[str, str] | None:
+    """(ИМЕ, аргумент) на първия наш таг — за „започна“ на екрана. Само нашите
+    имена: `[List_Dir: .]` тръгваше без знак към телефона (2026-12-22)."""
+    for m in _FIRST_TAG_RE.finditer(text):
+        if m[1].upper() in _KNOWN_TAG_NAMES:
+            return m[1].upper(), m[2]
+    return None
+
+
 def _near_known_tag(name: str) -> bool:
     # До 1 поправка за кратките имена: с 2 `[API]` беше „близко“ до MCP.
     def limit(k: str) -> int:

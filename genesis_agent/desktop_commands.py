@@ -404,7 +404,8 @@ def cmd_load_history(arg: dict, ctx: CommandContext) -> dict:
 
 def cmd_backup(_arg: dict, _ctx: CommandContext) -> dict:
     gta = _gta()
-    dest = os.environ.get("GENESIS_BACKUP_DIR", "").strip()
+    from genesis_agent.paths import get_setting
+    dest = get_setting("GENESIS_BACKUP_DIR").strip()
     if not dest:
         return {"ok": False, "error": "Задай GENESIS_BACKUP_DIR (къде да пази архива), напр.: "
                                       'setx GENESIS_BACKUP_DIR "D:\\backup\\genesis" и рестартирай агента.'}
