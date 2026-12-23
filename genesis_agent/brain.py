@@ -1645,10 +1645,32 @@ class Brain:
                     and str(m.get("content", "")).startswith("## Резюме на по-ранния разговор:"))
         # text_of: картинката е „[картинка: име]“, не base64 в промпта (2026-10-15).
         from genesis_agent.vision import text_of
+        def _render(m: dict) -> str:
+            if _is_summary(m):
+                return f"system: {str(m.get('content', ''))[:3000]}"
+            return f"{m.get('role', '?')}: {text_of(m.get('content', ''))[:500]}"
+
+        if preserve_on_failure:
+            # Strict automatic compaction must not discard a suffix the
+            # summarizer never received (e.g. after repeated quota errors).
+            # Keep the existing input budget and whole rendered messages.
+            used = 0
+            included = 0
+            for m in old_part:
+                size = len(_render(m)) + (1 if included else 0)
+                if used + size > 8000:
+                    break
+                used += size
+                included += 1
+            while included > 0 and rest[included].get("role") == "tool":
+                included -= 1
+            if included <= 1:
+                return messages  # no safe prefix that actually reduces history
+            old_part, recent_part = rest[:included], rest[included:]
+
         transcript = "\n".join(
-            [f"system: {str(m.get('content', ''))[:3000]}" for m in old_part if _is_summary(m)]
-            + [f"{m.get('role', '?')}: {text_of(m.get('content', ''))[:500]}" for m in old_part
-               if not _is_summary(m)]
+            [_render(m) for m in old_part if _is_summary(m)]
+            + [_render(m) for m in old_part if not _is_summary(m)]
         )
         maxlen = getattr(messages, "maxlen", None)
 
