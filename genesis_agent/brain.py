@@ -1784,6 +1784,15 @@ class Brain:
             payload["tool_choice"] = "auto"
         if extra:
             payload.update(extra)
+        if (getattr(self, "strict_free_cloud", False)
+                and base_url == "https://openrouter.ai/api/v1"):
+            # Recheck advertised endpoint prices at routing time. Opt out of
+            # the legacy web plugin even if it is enabled in account defaults.
+            # Locked account settings and other auxiliary fees remain outside
+            # these request-level controls; see README before using a funded key.
+            payload["provider"] = {"max_price": {
+                "prompt": 0, "completion": 0, "image": 0, "request": 0}}
+            payload["plugins"] = [{"id": "web", "enabled": False}]
         url = f"{base_url}/chat/completions"
         write = _delta_writer()
         r = None

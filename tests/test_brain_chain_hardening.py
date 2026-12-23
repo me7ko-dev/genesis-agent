@@ -807,3 +807,49 @@ def test_strict_free_cloud_rejects_unverified_config_without_dispatch(monkeypatc
     monkeypatch.setattr(brain.Brain, "_call_local", unexpected)
     b = brain.Brain(pin_model=("openrouter", "fixture/unknown" if conflict == "unknown_pin" else pinned))
     assert b.complete([{"role": "user", "content": "synthetic"}]).raw_text.startswith("Error: безплатен облак")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("mode", ["standard", "stream", "stream_retry"])
+def test_openrouter_strict_request_cost_controls(monkeypatch, tmp_path, strict, mode):
+    from genesis_agent import free_models
+
+    model = "fixture/zero-70b:free"
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "verified.json")
+    monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+        {"id": model, "pricing": {"prompt": "0", "completion": "0"}}
+    ])
+    assert free_models.refresh()[0] == 1
+    monkeypatch.setattr(brain, "_load_chain", lambda: chain(("openrouter", model)))
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    if strict:
+        monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    else:
+        monkeypatch.delenv("GENESIS_STRICT_FREE_CLOUD", raising=False)
+    monkeypatch.setattr(brain, "_delta_writer", lambda: None if mode == "standard" else print)
+    payloads = []
+
+    def post(url, *, headers, json, timeout, **kwargs):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        payloads.append(json)
+        return ok("synthetic response")
+
+    def stream_post(url, *, headers, json, timeout, **kwargs):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        payloads.append(json)
+        return FakeResp(400, "unsupported stream") if mode == "stream_retry" else ok("synthetic response")
+
+    monkeypatch.setattr(brain, "_post_with_deadline", post)
+    monkeypatch.setattr(brain, "_post_stream_with_deadline", stream_post)
+    result = brain.Brain(use_local=False).complete([{"role": "user", "content": "synthetic"}])
+    assert result.raw_text == "synthetic response"
+    assert len(payloads) == (2 if mode == "stream_retry" else 1)
+    for payload in payloads:
+        assert payload["model"] == model
+        if strict:
+            assert payload["plugins"] == [{"id": "web", "enabled": False}]
+            assert payload["provider"] == {"max_price": {
+                "prompt": 0, "completion": 0, "image": 0, "request": 0}}
+        else:
+            assert "plugins" not in payload and "provider" not in payload
