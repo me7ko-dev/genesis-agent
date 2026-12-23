@@ -689,6 +689,37 @@ def _grep_for_errors(command: str) -> bool:
     return bool(patterns) and all(_ERRORISH_RE.search(p) for p in patterns)
 
 
+# A deliberately narrow receipt for a direct, foreground pytest invocation.
+# Shell chains, flags with quoted shell syntax, other runners and delegated
+# work can have a different exit status from the tests themselves.
+_DIRECT_PYTEST_RE = re.compile(
+    r"(?:pytest(?:\.exe)?|(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)? -m pytest)"
+    r"(?: [\w./:=+,-]+)*", re.IGNORECASE)
+
+
+def direct_pytest_receipt(name: str, result: str) -> dict[str, int | str | None] | None:
+    """Return a limited process receipt, not a verdict that tests passed.
+
+    No receipt means no supported direct invocation was observed; it does not
+    rule out tests via a wrapper, another runner, or background/delegated work.
+    Exit zero also covers skipped-only runs (and custom pytest plugins).
+    """
+    if name.upper() != "RUN_CMD":
+        return None
+    head = _HEADER_RE.match(result or "")
+    if head is None:
+        return None
+    command = head.group(1).strip()
+    if not _DIRECT_PYTEST_RE.fullmatch(command) or not is_test_run(command):
+        return None
+    raw = head.group(2)
+    if raw == "None":
+        return {"exit_code": None, "outcome": "incomplete"}
+    rc = int(raw)
+    outcome = "exit_zero" if rc == 0 else ("no_tests_collected" if rc == 5 else "nonzero_exit")
+    return {"exit_code": rc, "outcome": outcome}
+
+
 def counts_as_executed(name: str, args: str, result: str) -> tuple[str, str] | None:
     """Записът за `executed`, или None, ако резултатът не доказва изпълнение."""
     result = (result or "").lstrip()

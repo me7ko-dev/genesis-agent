@@ -369,3 +369,49 @@ def test_no_model_is_said_once_in_text_mode(ws, monkeypatch, capsys) -> None:
     err = capsys.readouterr().err
     assert err.count("цялата верига е изчерпана") == 1, err
     assert "❌ [Грешка: цялата верига е изчерпана]" in err
+
+
+@pytest.mark.parametrize(("body", "command", "runner_rc"), [
+    (None, None, None),
+    ("def test_fixture(): assert False\n", "python -m pytest -q test_fixture.py", 1),
+    ("def test_fixture(): assert True\n", "python -m pytest -q test_fixture.py", 0),
+    ("# no tests\n", "python -m pytest -q test_fixture.py", 5),
+])
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_direct_pytest_turn_status_is_not_a_test_result(ws, monkeypatch, capsys, body, command, runner_rc, fmt):
+    if body is not None:
+        (ws / "test_fixture.py").write_text(body, encoding="utf-8")
+    replies = ([("", [_call("RUN_CMD", {"command": command})])] if command else [])
+    seen = _script(monkeypatch, replies + [("Проверката приключи.", None)] * 4)
+    code = headless.run(["провери", "--output-format", fmt, "--cwd", str(ws)])
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert code == 0 and data["ok"] and not data["tests_red"], data
+    if runner_rc is None:
+        assert data["last_direct_pytest"] is None
+    else:
+        outcome = {0: "exit_zero", 1: "nonzero_exit", 5: "no_tests_collected"}[runner_rc]
+        assert data["last_direct_pytest"] == {"exit_code": runner_rc, "outcome": outcome}
+        results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
+        assert any(f"(rc={runner_rc})" in r for r in results), results
+
+@pytest.mark.parametrize(("name", "result", "expected"), [
+    ("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=None)", {"exit_code": None, "outcome": "incomplete"}),
+    ("RUN_CMD", "[RUN_CMD: pytest -q | tail]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q && echo ok]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q]\nDENIED", None),
+    ("RUN_CMD", "[RUN_BG: pytest -q]", None),
+    ("RUN_CMD", "[RUN_CMD: pytest --collect-only]  (rc=0)", None),
+    ("READ_FILE", "[RUN_CMD: pytest -q]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=0)\n4 skipped", {"exit_code": 0, "outcome": "exit_zero"}),
+])
+def test_direct_pytest_receipt_rejects_non_attributable_results(name, result, expected):
+    from genesis_agent.claim_check import direct_pytest_receipt
+    assert direct_pytest_receipt(name, result) == expected
+
+
+def test_latest_direct_pytest_receipt_ignores_ambiguous_later_commands():
+    ui = headless.HeadlessUI(quiet=True)
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=1)\n1 failed")
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=5)\nno tests ran")
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q | tail]  (rc=0)\n1 passed")
+    assert ui.last_direct_pytest == {"exit_code": 5, "outcome": "no_tests_collected"}
