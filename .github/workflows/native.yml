@@ -77,6 +77,8 @@ jobs:
           & "$dir\genesis.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "installed genesis.exe does not run" }
           if (-not (Test-Path "$dir\_internal\install.ps1")) { throw "the app does not carry its updater" }
+          & "$dir\genesis.exe" packaging\web_check.py
+          if ($LASTEXITCODE -ne 0) { throw "installed phone web check failed" }
 
           # What /update does: the updater runs from a copy in %TEMP% and
           # waits for a genesis.exe that is still running from $dir.
