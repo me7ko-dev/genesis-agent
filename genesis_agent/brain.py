@@ -47,6 +47,7 @@ import requests
 import yaml
 
 from genesis_agent import anthropic_spend
+from genesis_agent.config import _int_env
 from genesis_agent.paths import (
     CONFIG_PATH,
     ENV_FILES,
@@ -364,7 +365,7 @@ def _post_stream_with_deadline(url: str, *, headers: dict, json: dict, timeout: 
 # отхвърлят с 400). Env override-ът съществува, защото 4096 е РЕАЛНО ограничение
 # за по-дълъг скрипт: виж _is_truncated и коментара в _http за какво се случваше
 # преди, когато таванът се удари.
-MAX_OUTPUT_TOKENS = int(os.environ.get("GENESIS_MAX_TOKENS", "4096"))
+MAX_OUTPUT_TOKENS = _int_env("GENESIS_MAX_TOKENS", 4096, minimum=1)
 
 # Таван по модел (design note, 2026-09-23): `max_tokens:` на запис в config.yaml.
 # Поводът: gpt-oss мисли, и размисълът се брои в тавана — на живо отговорът

@@ -150,7 +150,20 @@ def _loop(question: str, messages: list[dict], complete: Callable[..., Any],
                 messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                  "name": name, "content": _clip(result)})
             continue
-        tags = [] if final else _tags(text)
+        from genesis_agent.tool_schemas import blank_thinking, text_tool_calls
+        native = [] if final else text_tool_calls(blank_thinking(text))
+        if native:      # `<tool_call>{…}</tool_call>` на локален модел (2026-12-23)
+            outs = []
+            for _s, _e, name, call_args in native[:_MAX_CALLS]:
+                if name in TOOLS:
+                    outs.append(_clip(gs.dispatch_tool_call(name, call_args)))
+                    reads += 1
+                else:
+                    outs.append(f"[{name}] ❌ Изследователят само чете: {', '.join(TOOLS)}.")
+            messages.append({"role": "assistant", "content": text})
+            messages.append({"role": "system", "content": "[Резултат]:\n" + "\n\n".join(outs)})
+            continue
+        tags = [] if final else _tags(blank_thinking(text))
         if tags:
             outs = []
             for m in tags[:_MAX_CALLS]:

@@ -212,7 +212,9 @@ def _asks_for_tool(text: str) -> bool:
     нашите имена — `data[start_idx:]` и `[Note: …]` са текст."""
     if _TOOL_TAG.search(text):
         return True
-    from genesis_agent.tool_schemas import FULL_TOOLS
+    from genesis_agent.tool_schemas import FULL_TOOLS, text_tool_calls
+    if "<tool_call>" in text or text_tool_calls(text):
+        return True
     names = {t["function"]["name"] for t in FULL_TOOLS}
     return any(m[1].upper() in names and (m[2] == ":" or "_" in m[1])
                for m in _ANY_TAG.finditer(text))
