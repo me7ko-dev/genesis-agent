@@ -583,7 +583,7 @@ def sent_history(provider: str, messages: Any, *, model: str = "",
     return budget_history(msgs)
 
 
-def _openai_usage(usage: Any) -> Any:
+def _openai_usage(usage: Any, *, openrouter: bool = False) -> Any:
     """usage от OpenAI-съвместим отговор + `cached_read_tokens` за budget.py.
 
     Ollama Cloud кешира префикса сам и връща колко е прочетено от кеша в
@@ -597,6 +597,17 @@ def _openai_usage(usage: Any) -> Any:
     """
     if not isinstance(usage, dict):
         return None
+    # OpenRouter's documented usage.cost is the amount charged to the
+    # account in USD-denominated credits, not the upstream cost breakdown.
+    # Only read it on the direct OpenRouter endpoint, not arbitrary gateways.
+    if openrouter:
+        cost = usage.get("cost")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            try:
+                if math.isfinite(cost) and cost >= 0:
+                    usage = {**usage, "cost_usd": cost}
+            except OverflowError:
+                pass  # malformed numeric cost, keep token accounting
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     cached = cached or usage.get("prompt_cache_hit_tokens")
@@ -1807,7 +1818,7 @@ class Brain:
             # Празният отговор също е платен (одит 2026-10-11: gpt-oss изяжда
             # тавана в размисъл — out=4096, content="" — а редът не стигаше до
             # budget_log, защото usage се записваше чак след тази проверка).
-            self._last_usage = _openai_usage(data.get("usage"))
+            self._last_usage = _openai_usage(data.get("usage"), openrouter=base_url == "https://openrouter.ai/api/v1")
             self._usage_attempt = getattr(self, "_attempt_id", None)
             raise RuntimeError(f"празен отговор (finish_reason={finish_reason or '—'}, "
                                f"prompt={usage.get('prompt_tokens', '?')}, "
@@ -1834,7 +1845,7 @@ class Brain:
         # „[WRITE_FILE: a.py]“ в тялото като отрязан (ревю на сливането 2026-10-22).
         cut_block = finish_reason == "length" and bool(open_block_tag(content or ""))
         if cut_args or cut_block or (finish_reason == "length" and _is_truncated(content or "")):
-            self._last_usage = _openai_usage(data.get("usage"))
+            self._last_usage = _openai_usage(data.get("usage"), openrouter=base_url == "https://openrouter.ai/api/v1")
             self._usage_attempt = getattr(self, "_attempt_id", None)
             # Отрязаният call се пази: ако го отреже ВСЕКИ модел, complete() го
             # връща на цикъла вместо „Error“ (ревю 2026-10-11, виж там). Също
@@ -1848,7 +1859,7 @@ class Brain:
                 f"Вдигни го с `max_tokens:` за модела в config.yaml, ако доставчикът го позволява."
             )
         # usage липсва при локален Ollama /v1 понякога — None е ОК, budget.py го обработва.
-        self._last_usage = _openai_usage(data.get("usage"))
+        self._last_usage = _openai_usage(data.get("usage"), openrouter=base_url == "https://openrouter.ai/api/v1")
         return (content or "").strip(), tool_calls
 
     # ── Anthropic native (Messages API) ──────────────────────────────────────────
