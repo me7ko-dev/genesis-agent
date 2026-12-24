@@ -76,6 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
           & "$dir\genesis.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "installed genesis.exe does not run" }
+          python packaging/quota_check.py "$dir\genesis.exe"
+          if ($LASTEXITCODE -ne 0) { throw "installed free-quota smoke failed" }
           if (-not (Test-Path "$dir\_internal\install.ps1")) { throw "the app does not carry its updater" }
 
           # What /update does: the updater runs from a copy in %TEMP% and
