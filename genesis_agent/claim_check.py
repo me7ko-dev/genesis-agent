@@ -697,6 +697,14 @@ _DIRECT_PYTEST_RE = re.compile(
     r"(?: [\w./:=+,-]+)*", re.IGNORECASE)
 
 
+# These pytest-specific CLI modes do not execute test bodies. Keep the
+# receipt exclusion separate from the broader heuristic for test runners.
+_DIRECT_PYTEST_INSPECTION_FLAGS = frozenset({
+    "--setup-plan", "--setup-only", "--fixtures", "--funcargs", "--fixtures-per-test",
+    "--markers", "-V", "-VV", "--cache-show",
+})
+
+
 def direct_pytest_receipt(name: str, result: str) -> dict[str, int | str | None] | None:
     """Return a limited process receipt, not a verdict that tests passed.
 
@@ -711,6 +719,8 @@ def direct_pytest_receipt(name: str, result: str) -> dict[str, int | str | None]
         return None
     command = head.group(1).strip()
     if not _DIRECT_PYTEST_RE.fullmatch(command) or not is_test_run(command):
+        return None
+    if any(token.split("=", 1)[0] in _DIRECT_PYTEST_INSPECTION_FLAGS for token in command.split()):
         return None
     raw = head.group(2)
     if raw == "None":

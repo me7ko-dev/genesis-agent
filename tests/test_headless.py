@@ -415,3 +415,29 @@ def test_latest_direct_pytest_receipt_ignores_ambiguous_later_commands():
     ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=5)\nno tests ran")
     ui.tool("RUN_CMD", "[RUN_CMD: pytest -q | tail]  (rc=0)\n1 passed")
     assert ui.last_direct_pytest == {"exit_code": 5, "outcome": "no_tests_collected"}
+
+
+@pytest.mark.parametrize("inspection", [
+    "--setup-plan", "--setup-only", "--fixtures", "--funcargs", "--fixtures-per-test",
+    "--markers", "-V", "-VV", "--cache-show", "--cache-show=lastfailed",
+    "--collect-only", "--setup-show",
+])
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_inspection_does_not_replace_direct_pytest_failure(ws, monkeypatch, capsys, inspection, fmt):
+    (ws / "test_fixture.py").write_text(
+        "from pathlib import Path\n"
+        "def test_fixture():\n"
+        "    with Path('ran.txt').open('a') as f: f.write('x')\n"
+        "    assert False\n", encoding="utf-8")
+    commands = ["python -m pytest -q test_fixture.py", f"python -m pytest -q {inspection} test_fixture.py"]
+    seen = _script(monkeypatch, [
+        ("", [_call("RUN_CMD", {"command": cmd}, f"c{i}")]) for i, cmd in enumerate(commands)
+    ] + [("Проверката приключи.", None)] * 4)
+    assert headless.run(["провери", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    is_run = inspection == "--setup-show"
+    results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
+    assert len(results) == 2, results
+    assert "(rc=1)" in results[0] and f"(rc={int(is_run)})" in results[1], results
+    assert (ws / "ran.txt").read_text() == ("xx" if is_run else "x")
+    assert data["last_direct_pytest"] == {"exit_code": 1, "outcome": "nonzero_exit"}
