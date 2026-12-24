@@ -135,6 +135,16 @@ whatever you have not configured.
 | NVIDIA NIM | yes | `NVIDIA_API_KEY` |
 | Ollama (local) | free | `GENESIS_LOCAL_MODEL` |
 
+To check the OpenRouter `:free` daily request counter without making a model
+completion, run `genesis models --free-quota`. It reads the configured
+`OPENROUTER_API_KEY` through the usual settings, makes one GET to the official
+[key endpoint](https://openrouter.ai/docs/api_reference/limits), and prints
+used, limit and remaining for the current UTC day. Missing or invalid data is
+reported as unknown, not zero. The counter reflects provider policy, not a
+guarantee that a request will succeed or that every account/model is subject
+to that ceiling; minute limits and other restrictions may apply. It is not
+a ChatGPT or Claude subscription quota, and never changes routing or billing.
+
 Optional paid tier, off unless you ask for it — see [MAX mode](#max-mode):
 
 | Provider | Env var |
