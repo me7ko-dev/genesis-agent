@@ -96,11 +96,11 @@ PROVIDERS: list[tuple[str, str, str, str, str]] = [
 # заявка. Ключ тук НЕ променя нищо от само себе си — моделите влизат във
 # веригата само при `GENESIS_QUALITY=max` (или `genesis fix --max`).
 PAID_PROVIDERS: list[tuple[str, str, str, str, str]] = [
-    # Пробата на ключа върви на първия модел от premium_models (2026-10-22:
-    # claude-opus-5-5) — 16 токена, част от цента.
+    # Пробата на ключа върви на първия модел от premium_models (2026-12-26:
+    # claude-opus-5-6) — 16 токена, част от цента.
     ("ANTHROPIC_API_KEY", "Anthropic (Claude)",
      "https://console.anthropic.com/settings/keys",
-     "native://anthropic", "claude-opus-5-5"),
+     "native://anthropic", "claude-opus-5-6"),
     ("OPENAI_API_KEY", "OpenAI",
      "https://platform.openai.com/api-keys",
      "https://api.openai.com/v1", "gpt-5.5"),
