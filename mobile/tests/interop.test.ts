@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ const random = (n: number) => new Uint8Array(randomBytes(n));
 
 async function startServer() {
   const python = process.env.PYTHON ?? 'python3';
-  const child = spawn(python, [new URL('./fake_genesis.py', import.meta.url).pathname], {
+  const child = spawn(python, [fileURLToPath(new URL('./fake_genesis.py', import.meta.url))], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: child.stdout! });
