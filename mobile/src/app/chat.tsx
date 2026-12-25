@@ -1,5 +1,5 @@
 import { Redirect, router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import {
   ActivityIndicator, FlatList, KeyboardAvoidingView, type NativeScrollEvent, type NativeSyntheticEvent, Platform, Pressable, StyleSheet, Text, TextInput, View,
 } from 'react-native';
@@ -37,7 +37,12 @@ function Chat({ pairing }: { pairing: Pairing }) {
   const theme = useTheme();
   const { unpair } = usePairing();
   const g = useGenesis(pairing);
-  const [draft, setDraft] = useState('');
+  const [draft, updateDraft] = useState('');
+  const draftRevision = useRef(0);
+  const setDraft = (value: SetStateAction<string>) => {
+    draftRevision.current += 1;
+    updateDraft(value);
+  };
   const list = useRef<FlatList<Row>>(null);
 
   // Ходът като едно цяло (2026-11-23, като в Desktop от 20.11): поредните
@@ -51,7 +56,11 @@ function Chat({ pairing }: { pairing: Pairing }) {
   }, [g.items, g.busy]);
 
   // ── снимки (2026-10-15) ──
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, updateAttachments] = useState<Attachment[]>([]);
+  const setAttachments = (value: SetStateAction<Attachment[]>) => {
+    draftRevision.current += 1;
+    updateAttachments(value);
+  };
   const [attachOpen, setAttachOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const left = imagesLeft(attachments.length, g.limits);
@@ -178,10 +187,14 @@ function Chat({ pairing }: { pairing: Pairing }) {
     const text = trimDraft(draft);
     if ((!text && !attachments.length) || g.busy || g.sending || preparing || recorder.recording || transcribing) return;
     atBottom.current = true;
-    if (await g.send(text, attachments)) {
+    const revision = draftRevision.current;
+    await g.send(text, attachments, () => {
+      // The exact receipt can arrive before or after a lost HTTP response.
+      // Never erase later typing, dictation or attachment edits.
+      if (draftRevision.current !== revision) return;
       setDraft('');
       setAttachments([]);
-    }
+    });
   };
   const canSend = (!!trimDraft(draft) || attachments.length > 0) && !g.sending && g.connection === 'online'
     && !preparing && !recorder.recording && !transcribing;

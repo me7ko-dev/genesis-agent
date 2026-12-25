@@ -378,3 +378,48 @@ test('a fast turn that ended before the send reply does not stay "busy"', () => 
   const chat = readFileSync(new URL('../src/app/chat.tsx', import.meta.url), 'utf8');
   assert.match(chat, /if \(g\.busy \|\| g\.sending\) \{\s*sawBusy\.current = true;/);
 });
+
+test('exact receipt callback works before and after a lost response, not by text', async () => {
+  let n = 0;
+  let clock = 0;
+  let receipts = 0;
+  const box = new Outbox(() => `mid-${++n}`, () => clock);
+  const accept = () => { receipts += 1; };
+  const lost = async () => { throw new Error('lost'); };
+  let fail!: (e: Error) => void;
+  const held = box.send('same', () => new Promise((_r, reject) => { fail = reject; }), '', accept);
+  box.seen([{ type: 'user', text: 'same' }], ['unrelated']);
+  assert.equal(receipts, 0);
+  box.seen([], ['mid-1']);
+  assert.equal(receipts, 1);
+  box.seen([], ['mid-1']);
+  fail(new Error('lost'));
+  await assert.rejects(held);
+  assert.equal(receipts, 1);
+
+  await assert.rejects(box.send('same', lost, '', accept));
+  box.seen([{ type: 'user', text: 'same' }]);
+  assert.equal(receipts, 1);
+  box.seen([], ['mid-2']);
+  assert.equal(receipts, 2);
+  assert.equal(n, 2);
+
+  await assert.rejects(box.send('new', lost, 'photo-a', accept));
+  await assert.rejects(box.send('new', lost, 'photo-b', accept));
+  box.seen([], ['mid-3']);
+  assert.equal(receipts, 2, 'superseded attempt cannot clear new draft');
+  clock += RETRY_WINDOW_MS;
+  box.seen([], ['mid-4']);
+  assert.equal(receipts, 2, 'expired receipt cannot clear draft');
+});
+
+test('direct response and refused response retire receipt callback', async () => {
+  let n = 0;
+  let count = 0;
+  const box = new Outbox(() => `mid-${++n}`);
+  for (const ok of [true, false]) {
+    assert.deepEqual(await box.send('text', async () => ({ ok }), '', () => { count += 1; }), { ok });
+    box.seen([], [`mid-${n}`]);
+  }
+  assert.equal(count, 0, 'direct reply is for caller, not poll callback');
+});

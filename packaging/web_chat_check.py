@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 
 # Only synthetic messages in this disposable fixture can trigger the fault.
 _LOST = "Проверка при изгубен отговор"
+_LATE = "Проверка с късно потвърждение"
+_EDIT = "Проверка с редакция"
+_SUCCESS_EDIT = "Проверка на успешен отговор с редакция"
 _RELOAD = "Проверка при прекъсване и презареждане"
 
 
@@ -48,7 +51,11 @@ def loss_server_type():
                 self.events_waiting.set()
                 if not self.release_events.wait(15):
                     raise TimeoutError("fixture event gate timed out")
-            if op == "send" and text in (_LOST, _RELOAD) and reply.get("ok"):
+            if op == "send" and text == _SUCCESS_EDIT and reply.get("ok"):
+                self.accepted.set()
+                if not self.release_send.wait(15):
+                    raise TimeoutError("fixture successful send gate timed out")
+            if op == "send" and text in (_LOST, _LATE, _EDIT, _RELOAD) and reply.get("ok"):
                 with self.fault_lock:
                     drop = text not in self.dropped
                     if drop:
@@ -144,18 +151,80 @@ def check_chat(root: Path) -> None:
                     if not server.accepted.wait(5):
                         raise RuntimeError("fixture did not accept first lost send")
                     expect(page.get_by_text(f"Тестов отговор: {_LOST}", exact=True)).to_be_visible(timeout=10_000)
+                    expect(composer).to_have_value("")
                 finally:
                     server.release_send.set()
-                expect(page.get_by_text("Няма връзка с компютъра. В една Wi-Fi мрежа ли сте? Опитай пак.",
-                                        exact=True)).to_be_visible(timeout=10_000)
                 expect(page.get_by_text("на линия", exact=True)).to_be_visible(timeout=30_000)
-                stale = composer.input_value() == _LOST
-                enabled = send.is_enabled()
+                expect(composer).to_have_value("")
+                expect(send).to_be_disabled()
+                connection_error = page.get_by_text(
+                    "Няма връзка с компютъра. В една Wi-Fi мрежа ли сте? Опитай пак.", exact=True)
+                expect(connection_error).not_to_be_visible()
                 if messages != [first, second, _LOST]:
                     raise RuntimeError("lost response replayed the accepted turn automatically")
-                # Diagnostic, not a claim that the stale draft is safe. Once
-                # reproduced, replace this observation with an assertion.
-                print(f"weak-link-stale-draft={stale}; resend-enabled={enabled}", flush=True)
+
+                # Case A2: see transport failure first, then the exact receipt.
+                server.arm(gate_events=True)
+                composer.fill(_LATE)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                try:
+                    if not server.accepted.wait(5):
+                        raise RuntimeError("fixture did not accept late send")
+                    server.release_send.set()
+                    expect(connection_error).to_be_visible(timeout=10_000)
+                    expect(composer).to_have_value(_LATE)
+                finally:
+                    server.release_send.set()
+                    server.release_events.set()
+                expect(page.get_by_text(f"Тестов отговор: {_LATE}", exact=True)).to_be_visible(timeout=20_000)
+                expect(composer).to_have_value("")
+                expect(connection_error).not_to_be_visible()
+                expect(page.get_by_text("на линия", exact=True)).to_be_visible(timeout=30_000)
+
+                # Case A3: edited-and-restored text is a new revision, even if
+                # its final contents equal the accepted message.
+                server.arm(gate_events=True)
+                composer.fill(_EDIT)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                try:
+                    if not server.accepted.wait(5):
+                        raise RuntimeError("fixture did not accept edited send")
+                    composer.fill("Нова чернова")
+                    composer.fill(_EDIT)
+                    server.release_send.set()
+                    expect(connection_error).to_be_visible(timeout=10_000)
+                finally:
+                    server.release_send.set()
+                    server.release_events.set()
+                expect(page.get_by_text(f"Тестов отговор: {_EDIT}", exact=True)).to_be_visible(timeout=20_000)
+                expect(connection_error).not_to_be_visible()
+                expect(composer).to_have_value(_EDIT)
+                expect(page.get_by_text("на линия", exact=True)).to_be_visible(timeout=30_000)
+                if messages != [first, second, _LOST, _LATE, _EDIT]:
+                    raise RuntimeError("receipt unexpectedly replayed a turn")
+                print("weak-link-draft-receipts-ok (early, late, edited)", flush=True)
+
+                # Case A4: a normal successful send reply must not erase a
+                # newer draft either. Hold events so the direct reply settles first.
+                server.arm(gate_events=True)
+                composer.fill(_SUCCESS_EDIT)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                try:
+                    if not server.accepted.wait(5):
+                        raise RuntimeError("fixture did not accept successful edited send")
+                    composer.fill("Следваща задача")
+                    server.release_send.set()
+                    expect(send).to_be_enabled(timeout=10_000)
+                    expect(composer).to_have_value("Следваща задача")
+                finally:
+                    server.release_send.set()
+                    server.release_events.set()
+                expect(page.get_by_text(f"Тестов отговор: {_SUCCESS_EDIT}", exact=True)).to_be_visible(timeout=20_000)
+                expect(composer).to_have_value("Следваща задача")
+                print("direct-reply-edited-draft-ok", flush=True)
 
                 # Case B: hold event responses, send, then reload before the
                 # accepted turn can be seen. Reopen with saved pairing.
@@ -174,7 +243,7 @@ def check_chat(root: Path) -> None:
                     server.release_events.set()
                 expect(page.get_by_text(f"Тестов отговор: {_RELOAD}", exact=True)).to_be_visible(timeout=20_000)
                 expect(composer).to_have_value("")
-                if messages != [first, second, _LOST, _RELOAD]:
+                if messages != [first, second, _LOST, _LATE, _EDIT, _SUCCESS_EDIT, _RELOAD]:
                     raise RuntimeError("reload replayed the accepted turn automatically")
                 # A deliberate identical new message after visible receipt
                 # must still start a new turn, not be suppressed as a retry.
@@ -185,10 +254,10 @@ def check_chat(root: Path) -> None:
                 expect(composer).to_have_value("", timeout=20_000)
                 if not responded.wait(5):
                     raise RuntimeError("deliberate repeated text did not reach the dummy runner")
-                if messages != [first, second, _LOST, _RELOAD, _RELOAD]:
+                if messages != [first, second, _LOST, _LATE, _EDIT, _SUCCESS_EDIT, _RELOAD, _RELOAD]:
                     raise RuntimeError("deliberate repeated text did not execute exactly once")
-                if server.dropped != {_LOST, _RELOAD}:
-                    raise RuntimeError("fixture did not drop exactly the two intended responses")
+                if server.dropped != {_LOST, _LATE, _EDIT, _RELOAD}:
+                    raise RuntimeError("fixture did not drop exactly the intended responses")
                 print("weak-link-recovery-ok (no automatic replay, deliberate repeat accepted)", flush=True)
                 if errors:
                     raise RuntimeError("browser raised an uncaught page error")

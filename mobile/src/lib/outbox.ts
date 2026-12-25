@@ -22,6 +22,8 @@ type Unsent = { text: string; attachments: string; mid: string; at: number };
 export class Outbox {
   private inFlight = false;
   private unsent: Unsent | null = null;
+  // Exact receipts are distinct from the legacy text-based retry heuristic.
+  private receipt: { mid: string; at: number; accept: () => void } | null = null;
   private readonly newMid: () => string;
   private readonly now: () => number;
 
@@ -43,7 +45,7 @@ export class Outbox {
    *  снимки. Иначе празен текст със снимка А, изгубен отговор, после празен
    *  текст със снимка Б получаваше стария `mid` и сървърът отговаряше с хода
    *  на А, без да види Б. */
-  async send<T>(text: string, deliver: (text: string, mid: string) => Promise<T>, attachments = ''): Promise<T | null> {
+  async send<T>(text: string, deliver: (text: string, mid: string) => Promise<T>, attachments = '', onAccepted?: () => void): Promise<T | null> {
     if (this.inFlight) return null;
     this.inFlight = true;
     const last = this.unsent;
@@ -55,10 +57,12 @@ export class Outbox {
     // Прозорецът тече от последния опит: оператор, който натиска пак и пак
     // без връзка, не получава нов `mid` насред повторенията.
     this.unsent = { text, attachments, mid, at: this.now() };
+    this.receipt = onAccepted ? { mid, at: this.unsent.at, accept: onAccepted } : null;
     try {
       const reply = await deliver(text, mid);
       // Отговор има — сървърът е решил (прието, „busy“, „too_long“…).
       this.unsent = null;
+      this.receipt = null;
       return reply;
     } finally {
       this.inFlight = false;
@@ -73,6 +77,16 @@ export class Outbox {
    *  ход, докато телефонът е офлайн) и „/clear“ (няма балонче) оставяха
    *  стария `mid`, а нарочното повторение в прозореца се поглъщаше. */
   seen(events: readonly { type: string; text?: string }[], accepted?: readonly string[]): void {
+    const receipt = this.receipt;
+    if (receipt) {
+      const age = this.now() - receipt.at;
+      if (age < 0 || age >= RETRY_WINDOW_MS) {
+        this.receipt = null;
+      } else if (accepted?.includes(receipt.mid)) {
+        this.receipt = null;
+        receipt.accept();
+      }
+    }
     const pending = this.unsent;
     if (pending === null) return;
     if (accepted?.includes(pending.mid)) {
