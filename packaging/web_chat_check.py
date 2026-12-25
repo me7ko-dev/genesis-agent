@@ -217,7 +217,10 @@ def check_chat(root: Path) -> None:
                         raise RuntimeError("fixture did not accept successful edited send")
                     composer.fill("Следваща задача")
                     server.release_send.set()
-                    expect(send).to_be_enabled(timeout=10_000)
+                    # With polling held, a direct successful reply may
+                    # switch the composer to Stop until the next event poll.
+                    stop = page.get_by_role("button", name="Спри", exact=True)
+                    expect(send.or_(stop)).to_be_enabled(timeout=10_000)
                     expect(composer).to_have_value("Следваща задача")
                 finally:
                     server.release_send.set()
