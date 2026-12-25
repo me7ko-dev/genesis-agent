@@ -10,8 +10,59 @@ import secrets
 import sys
 import tempfile
 from pathlib import Path
-from threading import Thread
+from threading import Event, Lock, Thread
 from urllib.parse import urlsplit
+
+# Only synthetic messages in this disposable fixture can trigger the fault.
+_LOST = "Проверка при изгубен отговор"
+_RELOAD = "Проверка при прекъсване и презареждане"
+
+
+def loss_server_type():
+    from genesis_agent import remote_server as rs
+
+    class LossServer(rs.RemoteServer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.accepted = Event()
+            self.release_send = Event()
+            self.release_events = Event()
+            self.events_waiting = Event()
+            self.release_events.set()
+            self.dropped: set[str] = set()
+            self.fault_lock = Lock()
+
+        def arm(self, *, gate_events: bool = False) -> None:
+            self.accepted.clear()
+            self.events_waiting.clear()
+            self.release_send.clear()
+            if gate_events:
+                self.release_events.clear()
+            else:
+                self.release_events.set()
+
+        def _dispatch(self, payload):
+            reply = super()._dispatch(payload)
+            op, text = payload.get("op"), payload.get("text")
+            if op == "events" and not self.release_events.is_set():
+                self.events_waiting.set()
+                if not self.release_events.wait(15):
+                    raise TimeoutError("fixture event gate timed out")
+            if op == "send" and text in (_LOST, _RELOAD) and reply.get("ok"):
+                with self.fault_lock:
+                    drop = text not in self.dropped
+                    if drop:
+                        self.dropped.add(text)
+                if drop:
+                    # The normal dispatch has already accepted the turn and
+                    # recorded its mid; interrupt ONLY this HTTP response.
+                    self.accepted.set()
+                    if not self.release_send.wait(15):
+                        raise TimeoutError("fixture send gate timed out")
+                    raise ConnectionResetError("synthetic accepted response lost")
+            return reply
+
+    return LossServer
 
 
 def check_chat(root: Path) -> None:
@@ -22,14 +73,16 @@ def check_chat(root: Path) -> None:
     if not (root / "index.html").is_file():
         raise RuntimeError("installed web entry is missing")
     messages: list[str] = []
+    responded = Event()
 
     def respond(text, ui):
         messages.append(text)
         ui.assistant(f"Тестов отговор: {text}")
+        responded.set()
 
     key = secrets.token_bytes(32)
     session = rs.RemoteSession(respond)
-    server = rs.RemoteServer(key, session, name="Browser smoke", web_root=root)
+    server = loss_server_type()(key, session, name="Browser smoke", web_root=root)
     httpd = server.make_http("127.0.0.1", 0)
     thread = Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -79,13 +132,72 @@ def check_chat(root: Path) -> None:
                 page.reload(wait_until="domcontentloaded")
                 roundtrip(second)
                 if messages != [first, second]:
-                    raise RuntimeError("browser did not deliver exactly two turns")
+                    raise RuntimeError("browser did not deliver exactly two healthy turns")
+
+                # Case A: let the event poll observe the accepted turn and
+                # answer before the send HTTP response is dropped.
+                server.arm()
+                composer.fill(_LOST)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                try:
+                    if not server.accepted.wait(5):
+                        raise RuntimeError("fixture did not accept first lost send")
+                    expect(page.get_by_text(f"Тестов отговор: {_LOST}", exact=True)).to_be_visible(timeout=10_000)
+                finally:
+                    server.release_send.set()
+                expect(page.get_by_text("Няма връзка с компютъра. В една Wi-Fi мрежа ли сте? Опитай пак.",
+                                        exact=True)).to_be_visible(timeout=10_000)
+                expect(page.get_by_text("на линия", exact=True)).to_be_visible(timeout=30_000)
+                stale = composer.input_value() == _LOST
+                enabled = send.is_enabled()
+                if messages != [first, second, _LOST]:
+                    raise RuntimeError("lost response replayed the accepted turn automatically")
+                # Diagnostic, not a claim that the stale draft is safe. Once
+                # reproduced, replace this observation with an assertion.
+                print(f"weak-link-stale-draft={stale}; resend-enabled={enabled}", flush=True)
+
+                # Case B: hold event responses, send, then reload before the
+                # accepted turn can be seen. Reopen with saved pairing.
+                server.arm(gate_events=True)
+                composer.fill(_RELOAD)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                try:
+                    if not server.accepted.wait(5):
+                        raise RuntimeError("fixture did not accept reload send")
+                    if page.get_by_text(f"Тестов отговор: {_RELOAD}", exact=True).count():
+                        raise RuntimeError("fixture leaked a receipt before reload")
+                    page.reload(wait_until="domcontentloaded")
+                finally:
+                    server.release_send.set()
+                    server.release_events.set()
+                expect(page.get_by_text(f"Тестов отговор: {_RELOAD}", exact=True)).to_be_visible(timeout=20_000)
+                expect(composer).to_have_value("")
+                if messages != [first, second, _LOST, _RELOAD]:
+                    raise RuntimeError("reload replayed the accepted turn automatically")
+                # A deliberate identical new message after visible receipt
+                # must still start a new turn, not be suppressed as a retry.
+                responded.clear()
+                composer.fill(_RELOAD)
+                expect(send).to_be_enabled(timeout=10_000)
+                send.click()
+                expect(composer).to_have_value("", timeout=20_000)
+                if not responded.wait(5):
+                    raise RuntimeError("deliberate repeated text did not reach the dummy runner")
+                if messages != [first, second, _LOST, _RELOAD, _RELOAD]:
+                    raise RuntimeError("deliberate repeated text did not execute exactly once")
+                if server.dropped != {_LOST, _RELOAD}:
+                    raise RuntimeError("fixture did not drop exactly the two intended responses")
+                print("weak-link-recovery-ok (no automatic replay, deliberate repeat accepted)", flush=True)
                 if errors:
                     raise RuntimeError("browser raised an uncaught page error")
                 context.close()
             finally:
                 browser.close()
     finally:
+        server.release_send.set()
+        server.release_events.set()
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
@@ -97,7 +209,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as home:
         os.environ["GENESIS_HOME"] = home
         check_chat(Path(sys.argv[1]).resolve())
-    print("phone-web-chat-ok (dummy runner, two turns)")
+    print("phone-web-chat-ok (dummy runner, healthy and lost-response checks)")
 
 
 if __name__ == "__main__":
