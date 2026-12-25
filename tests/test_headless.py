@@ -235,6 +235,40 @@ def test_json_cost_is_the_sum_the_provider_reported(ws, monkeypatch, capsys) -> 
     assert json.loads(capsys.readouterr().out)["cost_usd"] == 0.02
 
 
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+@pytest.mark.parametrize(("prices", "subtotal", "priced"), [
+    ([0, None], 0, 1),
+    ([0.0125, None], 0.0125, 1),
+    ([0, 0.0125], 0.0125, 2),
+    ([None, None], None, 0),
+    ([float("nan"), 0], 0, 1),
+    ([float("inf"), 0.0125], 0.0125, 1),
+    ([-1, None], None, 0),
+    ([1e308, 1e308], None, 2),
+])
+def test_cost_coverage_reports_recorded_rows_not_total_bill(ws, monkeypatch, capsys, fmt, prices, subtotal, priced):
+    from genesis_agent import budget
+    monkeypatch.setattr(budget, "LOG_PATH", ws / "usage.jsonl")
+    usage = iter([("openrouter", "fixture", 100, 5,
+                   {} if price is None else {"cost_usd": price}) for price in prices])
+    _script_with_usage(monkeypatch, [("", [_call("READ_FILE", {"path": "app.py"})]), ("hi", None)], usage)
+    assert headless.run(["x", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert data["cost_usd"] == subtotal
+    assert data["cost_coverage"] == {"recorded_entries": 2, "with_cost": priced,
+                                     "without_cost": 2 - priced}
+
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_cost_coverage_no_records_is_not_free(ws, monkeypatch, capsys, fmt):
+    _script(monkeypatch, [("hi", None)])
+    assert headless.run(["x", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert data["cost_usd"] is None
+    assert data["cost_coverage"] == {"recorded_entries": 0, "with_cost": 0, "without_cost": 0}
+
+
 def test_json_without_provider_usage_says_the_tokens_are_estimated(ws, monkeypatch, capsys) -> None:
     def fake(messages, tools=None):
         gta.count_usage(None, messages, "отговор " * 40)   # както ask_genesis без usage
