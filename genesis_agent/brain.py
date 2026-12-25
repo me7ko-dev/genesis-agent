@@ -422,7 +422,10 @@ _ANTHROPIC_CUT_PLACEHOLDER = ("[по-ранната част от разгово
 # досега по префикса на 5, но Haiku 5.5 (наследникът на haiku-4-5 в менюто, 10×
 # по-евтин) нямаше ред и тръгваше без effort. Opus 5.5 и Sonnet 5.5 отказват
 # изключен thinking и budget_tokens с 400 — adaptive е единственият им вид.
+# 2026-12-26: и 5.6. Там thinking блок, върнат след промяна в историята, е 400, но
+# _to_anthropic_messages не връща нито един — позволено е да липсват всички.
 _ADAPTIVE_EFFORT_MODELS = (
+    "claude-opus-5-6", "claude-sonnet-5-6",
     "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1",
     "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
     "claude-sonnet-5", "claude-sonnet-4-6",
@@ -1351,10 +1354,15 @@ class Brain:
                 # минаваше на текстови тагове. Пинът е изричен избор на
                 # оператора, затова не чака quality="max".
                 if not existing and p_prov in _NATIVE_PROVIDERS:
-                    existing = next((dict(c) for c in _load_premium_chain()
-                                     if c["provider"] == p_prov and c["model"] == p_model),
-                                    {"provider": p_prov, "model": p_model, "size_b": 0,
-                                     "supports_tools": True})
+                    listed = [c for c in _load_premium_chain() if c["provider"] == p_prov]
+                    # По-стар модел от същия клас (закачен Sonnet 5.5, а записът вече е
+                    # 5.6) пази effort-а на класа — иначе тръгваше с xhigh (2026-12-26).
+                    family = p_model.split("-")[:2]
+                    existing = next(
+                        (dict(c) for c in listed if c["model"] == p_model),
+                        {"provider": p_prov, "model": p_model, "size_b": 0, "supports_tools": True,
+                         "effort": next((c["effort"] for c in listed
+                                         if c["model"].split("-")[:2] == family), "")})
                     self._premium_meta.setdefault((p_prov, p_model), existing)
                 self._pinned = existing or {"provider": p_prov, "model": p_model,
                                             "size_b": 0, "supports_tools": False}

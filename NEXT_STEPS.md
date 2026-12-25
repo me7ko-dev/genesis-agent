@@ -1,4 +1,4 @@
-# Следващи стъпки (обновено 2026-12-25)
+# Следващи стъпки (обновено 2026-12-26)
 
 > **Тази бележка е, за да се пестят токени, не за да се харчат повече.**
 > Тук вече е записано какво е проверено и решено. Вярвай ѝ и започни директно
@@ -6,6 +6,12 @@
 > Провери с grep само файловете, които ще пипаш. Отговаряй кратко. Когато
 > нещо се свърши, обнови бележката накратко: зачеркни или изтрий готовото,
 > не трупай нов текст.
+
+## 2026-12-26 — Claude Opus 5.6 и Sonnet 5.6
+
+- ~~5.6 беше в `/model` без цена~~ — с таван се отказваше, без таван разходът не се броеше.
+  Сега са отпред в `premium_models`, менюто и README, на цената на 5.5; `test_anthropic_credit.py`
+  държи цена за всеки предлаган модел. Не е пробвано с истински ключ (харчи кредит).
 
 ## 2026-12-25 — преглед на PR #144 (строг безплатен режим, Щабът 2)
 
@@ -343,8 +349,8 @@
    „3 expected 4“ + „All tests passed!“) и картинките на безплатната верига.
 4. Claude с кредита: genesis budget срещу console.anthropic.com → Usage (ще ти кажа
    сумата). Разлика над 5% → провери цените в genesis_agent/anthropic_spend.py.
-5. Sonnet 5.5 на effort medium срещу high: scripts/bench_projects.py --runs 2 с
-   всяко от двете (`effort:` на claude-sonnet-5-5 в models.premium_models — в
+5. Sonnet 5.6 на effort medium срещу high: scripts/bench_projects.py --runs 2 с
+   всяко от двете (`effort:` на claude-sonnet-5-6 в models.premium_models — в
    genesis_agent/config.yaml на пакета, в ~/.genesis/config.yaml го няма; върни го
    после); брой минали, токени и $. Препоръчай едното. Харчи кредит.
 6. Един истински OAuth MCP сървър (Linear или Sentry) през /mcp login.
@@ -684,8 +690,8 @@ cloud_web,agent_core,code_checks,desktop}.py` и `desktop/tests/safeurl.test.ts`
   в `genesis setup` без ехо.
 - fix/export/умения: GENESIS_REPORT.md минава през _scrub; отслабен тест не е
   „✅ Поправено“; целият файл се сканира (не първите 256 KB); glpat-/npm_/SG.
-**Claude с предплатен кредит ($100, ~20 дни):** premium_models = claude-opus-5-5
-(xhigh) и claude-sonnet-5-5 (high); `genesis_agent/anthropic_spend.py` смята $ по
+**Claude с предплатен кредит ($100, ~20 дни):** premium_models = claude-opus-5-6
+(xhigh) и claude-sonnet-5-6 (high); `genesis_agent/anthropic_spend.py` смята $ по
 ценоразписа (5m запис 1.25×, 1h 2×, четене), сбор в `~/.genesis/anthropic_spend.json`;
 `GENESIS_ANTHROPIC_MAX_USD` спира платения път с един ред; 402 / „credit balance is too
 low“ → безплатната верига до края на сесията; ред в `/doctor`, $ в `genesis budget`;

@@ -52,6 +52,10 @@ CAP_ENV = "GENESIS_ANTHROPIC_MAX_USD"
 # име: claude-opus-5 и claude-opus-5-5 са различни модели с различна цена, и
 # сравнение по префикс би ги смесило.
 PRICES: dict[str, tuple[float, float, float]] = {
+    # Opus/Sonnet 5.6 (2026-12-26): на цената на 5.5. Идваха от живия списък на
+    # /model без ред тук — с таван се отказваха, без таван не се брояха.
+    "claude-opus-5-6": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 0.10),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     # Sonnet 5.5: четенето от кеша е $0.10, не $0.20 като при Sonnet 5 (одит
     # 2026-11-10). С $0.20 Genesis броеше $4.86 срещу $4.61 в конзолата (+5.6%).
@@ -407,7 +411,7 @@ def blocked(model: str = "") -> str | None:
         if model not in _session["unpriced"]:
             _session["unpriced"].add(model)
             print(f"  [Brain] 💳 Anthropic: няма цена за {model} — с таван не го викам "
-                  "(избери claude-opus-5-5 или claude-sonnet-5-5)")
+                  "(избери claude-opus-5-6 или claude-sonnet-5-6)")
         return f"няма цена за {model} при таван"
     spent = total_usd()
     if spent < cap:

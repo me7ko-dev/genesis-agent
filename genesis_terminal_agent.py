@@ -504,7 +504,7 @@ FALLBACKS = {
     # Редът е като premium_models в config.yaml; живият списък идва от ключа.
     # 2026-10-22: текущото поколение — наследниците на същата или по-ниска цена
     # (haiku-5-5 е 10× по-евтин от haiku-4-5).
-    "anthropic":    ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    "anthropic":    ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
 }
 
 MODELS_CACHE: dict[str, list[str]] = {}

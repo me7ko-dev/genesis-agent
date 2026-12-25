@@ -188,16 +188,16 @@ plan's limits; when the limit is hit, Genesis moves on to the next model.
    `genesis.exe` вече го съдържа.
 3. Изборът: в чата `/model` → „Anthropic (API ключ, платен)“, или от старта:
    ```bash
-   export GENESIS_START_PROVIDER=anthropic GENESIS_START_MODEL=claude-sonnet-5-5
-   # PowerShell: $env:GENESIS_START_PROVIDER="anthropic"; $env:GENESIS_START_MODEL="claude-sonnet-5-5"
+   export GENESIS_START_PROVIDER=anthropic GENESIS_START_MODEL=claude-sonnet-5-6
+   # PowerShell: $env:GENESIS_START_PROVIDER="anthropic"; $env:GENESIS_START_MODEL="claude-sonnet-5-6"
    genesis
    ```
-   `claude-opus-5-5` е по-силният и 2× по-скъп; `--max` слага и двата отпред.
+   `claude-opus-5-6` е по-силният и 2× по-скъп; `--max` слага и двата отпред.
 4. Проверка: `/doctor` (или `genesis doctor`) показва похарченото и тавана —
    никога ключа; `genesis budget` — разхода по дни, в долари.
 
 Цената на всеки отговор (и на отказан или отрязан — и те се плащат) се смята
-по ценоразписа (Opus 5.5 $4/$20 за милион токена вход/изход, Sonnet 5.5
+по ценоразписа (Opus 5.6 $4/$20 за милион токена вход/изход, Sonnet 5.6
 $2/$10, четене от кеша $0.20 и $0.10) и се трупа в `~/.genesis/anthropic_spend.json`.
 Стигне ли сборът тавана — един ред „Anthropic: похарчени $X от $Y — минавам на
 безплатните модели“. Свърши ли кредитът (402 или „credit balance is too low“) —
@@ -208,8 +208,8 @@ $2/$10, четене от кеша $0.20 и $0.10) и се трупа в `~/.gen
 се казва с един ред и не важи, докато не стане число.
 
 За ориентир: bench egn-check с Opus 5 при xhigh и кеширане — $0.78 за 24
-заявки (около 120 такива задачи за $95). Opus 5.5 е с 20% по-евтин на токен,
-Sonnet 5.5 — с 60%; с тях bench още не е пускан.
+заявки (около 120 такива задачи за $95). Opus 5.6 е с 20% по-евтин на токен,
+Sonnet 5.6 — с 60%; с тях bench още не е пускан.
 
 **One key per provider.** Genesis does not rotate multiple accounts of the same
 provider to multiply a quota — that violates most providers' terms of service.
