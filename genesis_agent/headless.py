@@ -36,7 +36,10 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from genesis_agent.shtab import Radar
 
 log = logging.getLogger("genesis.headless")
 
@@ -52,6 +55,7 @@ USAGE = """Употреба: genesis -p "задача" [--output-format text|jso
                        накрая същият обект с "type": "result"
   cost_coverage        брои записите с/без цена; cost_usd е известният сбор, не сметка
   --plan               режим план: само чете и планира, нищо не променя
+  --shtab              изпраща име на проект и обобщени показатели до Щабът 2
   --cwd ПАПКА          работната папка (по подразбиране текущата)
   --dangerously-allow  рисковите действия се изпълняват без питане (иначе се отказват)"""
 
@@ -80,6 +84,8 @@ def _parse(argv: list[str]) -> dict[str, Any] | str:
             opts["format"] = value
         elif a == "--plan":
             opts["plan"] = True
+        elif a == "--shtab":
+            opts["shtab"] = True
         elif a == "--dangerously-allow":
             opts["allow"] = True
         elif a == "--cwd":
@@ -106,6 +112,7 @@ class HeadlessUI:
         self.stream = stream
         self.answer = ""
         self.tools: list[dict[str, str]] = []
+        self.radar: Radar | None = None
         self.last_direct_pytest: dict[str, int | str | None] | None = None
         self.warnings: list[str] = []
         self.question = ""
@@ -138,6 +145,8 @@ class HeadlessUI:
         if receipt is not None:
             self.last_direct_pytest = receipt
         self.tools.append({"name": name, "result": result[:2000]})
+        if self.radar:
+            self.radar.steps = len(self.tools)
         first = (result.strip().splitlines() or [""])[0][:160]
         self._err(f"· {name}: {first}")
         self.event("tool", name=name, result=result[:2000])
@@ -322,6 +331,11 @@ def run(argv: list[str]) -> int:
     turns_before = edit_history.recorded()
     entries: list[dict] = []
     try:
+        if opts.get("shtab"):
+            from genesis_agent.shtab import connect
+            ui.radar = connect(cwd, bool(opts["plan"]))
+            if ui.radar:
+                ui.radar.start()
         # Веригата от модели и инструментите печатат на stdout ([Brain] …) — по
         # време на хода stdout е stderr, за да остане истинският чист за отговора.
         with contextlib.redirect_stdout(sys.stderr), budget.collect() as entries:
@@ -365,26 +379,21 @@ def run(argv: list[str]) -> int:
         answer.lstrip().startswith(("[Грешка", "Error:"))
     code = 130 if error.startswith("прекъснато") else (3 if ui.question and not failed else
                                                         1 if failed else 0)
+    if fmt == "text" and not ui.radar:
+        return _print_answer(error, chain_errors, ui, answer, out, code)
+    models, usage, cost, coverage = _models_and_usage(
+        entries, (gta.total_input_tokens - tokens_before[0], gta.total_output_tokens - tokens_before[1]))
+    changes = edit_history.last_changes() if edit_history.recorded() > turns_before else \
+        {"created": [], "edited": [], "deleted": []}
+    seconds = time.monotonic() - started
+    if ui.radar:
+        ui.radar.finish(code, ui.last_direct_pytest, changes, cost, coverage, seconds)
     if fmt == "text":
-        if error and not (error in chain_errors and not ui.quiet):   # вече казана в warn()
-            print(f"❌ {error}", file=sys.stderr)
-        # В терминал — без ESC последователности от отговора (terminal_text,
-        # 2026-11-05); в pipe/файл текстът остава какъвто е, за скриптовете.
-        if getattr(out, "isatty", lambda: False)():
-            from genesis_agent.terminal_text import safe
-            answer = safe(answer)
-        print(answer, file=out)
-        return code
+        return _print_answer(error, chain_errors, ui, answer, out, code)
 
     errors = list(dict.fromkeys(x for x in (error, cut, red, crashed, *chain_errors) if x))
     if failed and not errors:
         errors = ["няма отговор" if not answer.strip() else answer.strip().splitlines()[0][:300]]
-    models, usage, cost, coverage = _models_and_usage(
-        entries, (gta.total_input_tokens - tokens_before[0], gta.total_output_tokens - tokens_before[1]))
-    # Само ако ТОЗИ ход е записал промени: иначе last_changes е на предишен ход.
-    changes = edit_history.last_changes() if edit_history.recorded() > turns_before else \
-        {"created": [], "edited": [], "deleted": []}
-    seconds = time.monotonic() - started
     result = {"type": "result", "ok": code == 0, "is_error": code in (1, 130), "exit_code": code,
               "result": answer, "question": ui.question or None,
               "error": error or cut or red or crashed or None, "errors": errors, "tests_red": bool(red),
@@ -399,4 +408,14 @@ def run(argv: list[str]) -> int:
     # UnicodeEncodeError, а CLI (errors=replace) печаташе `?.txt`; escape-нат
     # (\udcff) е валиден JSON и json.loads го връща същия (одит 2026-10-21).
     print(json.dumps(result, ensure_ascii=True), file=out, flush=True)
+    return code
+
+
+def _print_answer(error: str, chain_errors: list[str], ui: HeadlessUI, answer: str, out: Any, code: int) -> int:
+    if error and not (error in chain_errors and not ui.quiet):
+        print(f"❌ {error}", file=sys.stderr)
+    if getattr(out, "isatty", lambda: False)():
+        from genesis_agent.terminal_text import safe
+        answer = safe(answer)
+    print(answer, file=out)
     return code
