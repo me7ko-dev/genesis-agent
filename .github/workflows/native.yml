@@ -60,6 +60,10 @@ jobs:
       - name: Build and smoke-test genesis.exe
         run: python packaging/build.py
 
+      # Host-only dependency: install after PyInstaller has built the zip.
+      - name: Install browser smoke dependency
+        run: python -m pip install playwright==1.62.0
+
       - name: Installer self-test (Windows PowerShell 5.1)
         shell: powershell
         run: .\scripts\install.ps1 -SelfTest
@@ -77,6 +81,10 @@ jobs:
           & "$dir\genesis.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "installed genesis.exe does not run" }
           if (-not (Test-Path "$dir\_internal\install.ps1")) { throw "the app does not carry its updater" }
+          & "$dir\genesis.exe" packaging\web_check.py
+          if ($LASTEXITCODE -ne 0) { throw "installed phone web check failed" }
+          python packaging\web_chat_check.py "$dir\_internal\genesis_agent\web"
+          if ($LASTEXITCODE -ne 0) { throw "installed web chat smoke failed" }
 
           # What /update does: the updater runs from a copy in %TEMP% and
           # waits for a genesis.exe that is still running from $dir.
