@@ -12,7 +12,11 @@ the answer goes to stdout, so it can be piped. `--output-format json` (alias
 `--json`) prints one JSON object instead: the answer, ok/is_error/exit_code,
 the models that answered with their tokens (as the provider counted them),
 cost when the provider reports it, rounds, the files the turn changed and the
-errors. `stream-json` prints one JSON line per event while the turn runs and
+errors. `last_direct_pytest` is the latest observed direct pytest process
+receipt, or null if none was observed (not proof that no tests ran).
+Exit zero alone does not assert that any test passed.
+`tests_red` remains a claim-check warning, and `ok` describes the turn.
+`stream-json` prints one JSON line per event while the turn runs and
 the same result object last.
 Nobody is there to say yes: anything the sandbox would ask about is REFUSED
 unless --dangerously-allow is given. --plan runs in plan mode (nothing changes).
@@ -40,7 +44,8 @@ USAGE = """Употреба: genesis -p "задача" [--output-format text|jso
   stdin, ако е подаден (`cat лог | genesis -p "обясни"`), се добавя към задачата.
   `@път` в задачата прикача файла (или списъка на папката).
   --output-format json  един JSON обект на stdout (и при грешка): result, is_error,
-                       exit_code, models, usage, cost_usd, rounds, files, errors;
+                       exit_code, models, usage, cost_usd, rounds, files, errors,
+                       last_direct_pytest (последен директен pytest; не е присъда за тестовете);
                        напредъкът не се печата. --json е същото.
   --output-format stream-json  по един JSON ред на събитие (tool, warning, …),
                        накрая същият обект с "type": "result"
@@ -99,6 +104,7 @@ class HeadlessUI:
         self.stream = stream
         self.answer = ""
         self.tools: list[dict[str, str]] = []
+        self.last_direct_pytest: dict[str, int | str | None] | None = None
         self.warnings: list[str] = []
         self.question = ""
         self.spun = False
@@ -125,6 +131,10 @@ class HeadlessUI:
             self.event("assistant", text=text)
 
     def tool(self, name: str, result: str) -> None:
+        from genesis_agent.claim_check import direct_pytest_receipt
+        receipt = direct_pytest_receipt(name, result)
+        if receipt is not None:
+            self.last_direct_pytest = receipt
         self.tools.append({"name": name, "result": result[:2000]})
         first = (result.strip().splitlines() or [""])[0][:160]
         self._err(f"· {name}: {first}")
@@ -361,6 +371,7 @@ def run(argv: list[str]) -> int:
     result = {"type": "result", "ok": code == 0, "is_error": code in (1, 130), "exit_code": code,
               "result": answer, "question": ui.question or None,
               "error": error or cut or red or crashed or None, "errors": errors, "tests_red": bool(red),
+              "last_direct_pytest": ui.last_direct_pytest,
               "tools": [t["name"] for t in ui.tools], "warnings": ui.warnings,
               "models": models, "usage": usage, "cost_usd": cost, "rounds": rounds,
               "files": {k: [_shown(p, cwd) for p in v] for k, v in changes.items()},
