@@ -302,9 +302,12 @@ def multi_search(query: str, max_results: int = 8, *, region: str = "bg-bg",
     t_end = time.monotonic() + timeout
     weights: dict[str, float] = {}
     tier1: list[tuple[str, Engine, float]] = []
-    for name, f, key, w in API_ENGINES:
-        if _key(key) and not cooling(name):
-            tier1.append((name, f, w))
+    # Configured search services have their own terms, independent of Brain.
+    from genesis_agent.paths import strict_free_cloud
+    if not strict_free_cloud():
+        for name, f, key, w in API_ENGINES:
+            if _key(key) and not cooling(name):
+                tier1.append((name, f, w))
     tier1 += [(name, f, w) for name, f, w in FREE_ENGINES if not cooling(name)]
     for name, _f, w in tier1:
         weights[name] = w

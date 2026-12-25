@@ -729,3 +729,127 @@ def test_a_light_model_that_calls_a_tool_escalates_instead_of_the_next_light_mod
     from genesis_agent.model_router import light_reply_needs_escalation
     assert light_reply_needs_escalation(r.raw_text, r.tool_calls)
     assert [m for m, _ in seen] == ["small"]
+
+
+@pytest.mark.parametrize("fallback_kind", ["unverified", "catalogue_zero"])
+@pytest.mark.parametrize("light", [False, True])
+def test_strict_free_pin_429_fallback(monkeypatch, tmp_path, fallback_kind, light):
+    from genesis_agent import free_models
+
+    pinned = "fixture/zero-70b:free"
+    zero = "fixture/zero-32b:free"
+    unknown = "fixture/unverified-32b"
+    fallback = unknown if fallback_kind == "unverified" else zero
+    def row(model):
+        return {"id": model, "pricing": {"prompt": "0", "completion": "0", "image": "0"}}
+
+    catalogue = [row(pinned)]
+    if fallback_kind == "catalogue_zero":
+        catalogue.append(row(zero))
+    else:
+        catalogue.append({"id": unknown, "pricing": {"prompt": "0.001", "completion": "0"}})
+
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "verified.json")
+    monkeypatch.setattr(free_models, "_fetch_catalog", lambda: catalogue)
+    assert free_models.refresh()[0] == (1 if fallback_kind == "unverified" else 2)
+    assert {m["model"] for m in free_models.cached()} == {r["id"] for r in catalogue if free_models._is_free(r)}
+
+    models = {"fallback_models": chain(("openrouter", unknown)) if fallback == unknown else []}
+    monkeypatch.setattr(brain, "load_config", lambda *a, **k: {"models": models})
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    seen = _route(monkeypatch, lambda p: (
+        FakeResp(429, {"error": {"message": "Synthetic rate limit"}}, {"retry-after": "5"})
+        if p["model"] == pinned else ok("mock fallback response")
+    ))
+    def unexpected(*args, **kwargs):
+        pytest.fail("strict mode must not initialize a local or non-catalogue chain")
+    monkeypatch.setattr(brain, "_ollama_installed", unexpected)
+    monkeypatch.setattr(brain, "_load_chain", unexpected)
+    monkeypatch.setattr(brain, "_load_light_chain", unexpected)
+    monkeypatch.setattr(brain, "_load_premium_chain", unexpected)
+    monkeypatch.setenv("OPENROUTER_API_KEY_2", "must-not-be-used")
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    b = brain.Brain(pin_model=("openrouter", pinned), use_local=True, light=light, quality="max")
+    assert b.local is None
+    r = b.complete([{"role": "user", "content": "synthetic only"}])
+    if fallback_kind == "catalogue_zero":
+        assert seen == [(pinned, "ly"), (fallback, "ly")]
+        assert r.raw_text == "mock fallback response"
+    else:
+        assert seen == [(pinned, "ly")]
+        assert r.raw_text.startswith("Error: безплатен облак временно недостъпен")
+        assert "HTTP_429" in r.raw_text
+
+
+@pytest.mark.parametrize("conflict", ["legacy_cache", "unknown_pin", "gateway", "local_only"])
+def test_strict_free_cloud_rejects_unverified_config_without_dispatch(monkeypatch, tmp_path, conflict):
+    from genesis_agent import free_models
+
+    pinned = "fixture/zero-70b:free"
+    cache = tmp_path / "cache.json"
+    monkeypatch.setattr(free_models, "CACHE_PATH", cache)
+    if conflict == "legacy_cache":
+        cache.write_text(json.dumps({"models": chain(("openrouter", pinned))}), encoding="utf-8")
+    else:
+        monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+            {"id": pinned, "pricing": {"prompt": "0", "completion": "0"}},
+        ])
+        assert free_models.refresh()[0] == 1
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    if conflict == "gateway":
+        monkeypatch.setenv("GENESIS_MODEL_GATEWAY", "https://example.invalid")
+    elif conflict == "local_only":
+        monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    def unexpected(*args, **kwargs):
+        pytest.fail("strict mode must not dispatch")
+    monkeypatch.setattr(brain, "_post_with_deadline", unexpected)
+    monkeypatch.setattr(brain.Brain, "_call_local", unexpected)
+    b = brain.Brain(pin_model=("openrouter", "fixture/unknown" if conflict == "unknown_pin" else pinned))
+    assert b.complete([{"role": "user", "content": "synthetic"}]).raw_text.startswith("Error: безплатен облак")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("mode", ["standard", "stream", "stream_retry"])
+def test_openrouter_strict_request_cost_controls(monkeypatch, tmp_path, strict, mode):
+    from genesis_agent import free_models
+
+    model = "fixture/zero-70b:free"
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "verified.json")
+    monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+        {"id": model, "pricing": {"prompt": "0", "completion": "0"}}
+    ])
+    assert free_models.refresh()[0] == 1
+    monkeypatch.setattr(brain, "_load_chain", lambda: chain(("openrouter", model)))
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    if strict:
+        monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    else:
+        monkeypatch.delenv("GENESIS_STRICT_FREE_CLOUD", raising=False)
+    monkeypatch.setattr(brain, "_delta_writer", lambda: None if mode == "standard" else print)
+    payloads = []
+
+    def post(url, *, headers, json, timeout, **kwargs):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        payloads.append(json)
+        return ok("synthetic response")
+
+    def stream_post(url, *, headers, json, timeout, **kwargs):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        payloads.append(json)
+        return FakeResp(400, "unsupported stream") if mode == "stream_retry" else ok("synthetic response")
+
+    monkeypatch.setattr(brain, "_post_with_deadline", post)
+    monkeypatch.setattr(brain, "_post_stream_with_deadline", stream_post)
+    result = brain.Brain(use_local=False).complete([{"role": "user", "content": "synthetic"}])
+    assert result.raw_text == "synthetic response"
+    assert len(payloads) == (2 if mode == "stream_retry" else 1)
+    for payload in payloads:
+        assert payload["model"] == model
+        if strict:
+            assert payload["plugins"] == [{"id": "web", "enabled": False}]
+            assert payload["provider"] == {"max_price": {
+                "prompt": 0, "completion": 0, "image": 0, "request": 0}}
+        else:
+            assert "plugins" not in payload and "provider" not in payload

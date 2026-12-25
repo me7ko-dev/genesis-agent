@@ -1017,10 +1017,17 @@ def _ask_genesis(messages, tools=None):
 
     # Кодинг режимът (/maxcoding) нарочно бие ръчния пин: ако избраният в
     # `/model` модел остане пръв, режимът не прави нищо, а изглежда включен.
+    pinned = (current_provider, current_model_id)
+    # Строгият безплатен режим допуска само OpenRouter, а стартовият модел е на
+    # Groq: с пин към него всяка задача свършваше с „не е потвърден безплатен
+    # вариант“ без заявка (преглед на #144, 2026-12-25). Чужд доставчик не се
+    # закача — отговаря потвърден безплатен модел и редът „Отговорено от“ го
+    # казва. Избран в OpenRouter непотвърден модел пак се отказва.
+    from genesis_agent.paths import strict_free_cloud
+    unpinned = _CODING_MODE or (strict_free_cloud() and current_provider != "openrouter")
     brain = Brain(min_size_b=_TERMINAL_MIN_SIZE_B,
                   quality="coding" if _CODING_MODE else None,
-                  pin_model=None if _CODING_MODE else (current_provider, current_model_id))
-    pinned = (current_provider, current_model_id)
+                  pin_model=None if unpinned else pinned)
 
     reply = brain.complete(list(messages), tools=tools)
     text = reply.raw_text or ""
@@ -1151,6 +1158,16 @@ def _memory_note(saved: dict) -> str:
                      for k, one, many in words if saved.get(k))
 
 
+def _renew_outdated_free_list() -> None:
+    """Списък с безплатни модели от преди проверката на всички цени се подминава
+    и веригата остава без тази резерва, докато някой не пусне `--refresh`
+    (преглед на #144, 2026-12-25). Обновява се сам, на заден план; каталогът е
+    публичен и без ключ. Който никога не е сканирал, не се пита."""
+    from genesis_agent import free_models
+    if free_models.outdated_format():
+        threading.Thread(target=free_models.refresh, daemon=True, name="free-models").start()
+
+
 def _compact_messages(messages: "deque") -> "deque":
     """Ако историята е пораснала над прага, обобщава по-старата част с евтин
     модел и я заменя с едно system резюме. Безопасно — при грешка просто
@@ -1160,8 +1177,10 @@ def _compact_messages(messages: "deque") -> "deque":
     2026-07-27, за да го ползва и genesis_agent/gui/genesis_gui.py — виж коментара там за
     защо GUI-то се нуждаеше от точно същото)."""
     from genesis_agent.brain import Brain
+    from genesis_agent.paths import strict_free_cloud
     return Brain.compact_chat_history(
-        messages, threshold=_COMPACT_THRESHOLD, keep_recent=_COMPACT_KEEP_RECENT
+        messages, threshold=_COMPACT_THRESHOLD, keep_recent=_COMPACT_KEEP_RECENT,
+        preserve_on_failure=strict_free_cloud(),
     )
 
 
@@ -2616,6 +2635,10 @@ def main():
                              name="model-check").start()
     except Exception:
         log.debug("седмичната проверка на моделите не тръгна", exc_info=True)
+    try:
+        _renew_outdated_free_list()
+    except Exception:
+        log.debug("списъкът с безплатни модели не се обнови", exc_info=True)
     SYSTEM_PROMPT, briefing_text = build_system_prompt()
     try:
         from genesis_agent import mcp_client as _mcp_client

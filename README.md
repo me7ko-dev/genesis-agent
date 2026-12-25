@@ -135,6 +135,16 @@ whatever you have not configured.
 | NVIDIA NIM | yes | `NVIDIA_API_KEY` |
 | Ollama (local) | free | `GENESIS_LOCAL_MODEL` |
 
+To check the OpenRouter `:free` daily request counter without making a model
+completion, run `genesis models --free-quota`. It reads the configured
+`OPENROUTER_API_KEY` through the usual settings, makes one GET to the official
+[key endpoint](https://openrouter.ai/docs/api_reference/limits), and prints
+used, limit and remaining for the current UTC day. Missing or invalid data is
+reported as unknown, not zero. The counter reflects provider policy, not a
+guarantee that a request will succeed or that every account/model is subject
+to that ceiling; minute limits and other restrictions may apply. It is not
+a ChatGPT or Claude subscription quota, and never changes routing or billing.
+
 Optional paid tier, off unless you ask for it — see [MAX mode](#max-mode):
 
 | Provider | Env var |
@@ -205,6 +215,14 @@ Sonnet 5.5 — с 60%; с тях bench още не е пускан.
 provider to multiply a quota — that violates most providers' terms of service.
 Resilience comes from breadth instead. See [SECURITY.md](SECURITY.md).
 
+### Optional cloud-only free routing
+
+Refresh the catalogue with `genesis models --refresh`, then opt in before launching Genesis: set `GENESIS_STRICT_FREE_CLOUD=1` (in PowerShell: `$env:GENESIS_STRICT_FREE_CLOUD = "1"`). A `GENESIS_STRICT_FREE_CLOUD=1` line in `~/.genesis/.env` works too; the real environment wins. A chat model from another provider is not used in this mode: a verified free one answers instead, and the chat says which. Configure your own OpenRouter key through the usual setup.
+
+This mode restricts Brain completions, including light completions, to OpenRouter `:free` variants whose advertised fee fields passed the current catalogue validation. It does not use a model gateway, key rotation, paid fallback, or a local model. An unavailable route returns an error so you can retry later; this mode does not add a background queue or bypass limits. It does not govern separate tools or services that make their own requests outside Brain.
+
+Strict requests also set OpenRouter's [provider price ceilings](https://openrouter.ai/docs/guides/routing/provider-selection#max-price) to zero and request that the legacy web-search plugin be disabled. These controls are not a total-spend guarantee: [locked account/workspace plugin settings](https://openrouter.ai/docs/guides/features/plugins/overview) can override the opt-out, and auxiliary services may have separate fees. Check the selected workspace's plugin defaults and billing configuration before making live requests with a funded key.
+
 ## Commands
 
 Genesis is terminal-only. Every command runs on the same engine
@@ -238,7 +256,7 @@ The habits that make Claude Code pleasant to work with, in the Genesis chat:
 | background | `RUN_CMD` with `background: true` (`[RUN_BG: …]`) keeps a dev server running while it works; `BG_OUTPUT` / `BG_KILL`, `/bg` in the chat. |
 | `/compact` | Summarise the history now instead of waiting for the threshold. |
 | MCP | Tools from any MCP server (GitHub, databases, Slack, …), local (`command`) or hosted (`"type": "http", "url": …, "headers": {"Authorization": "Bearer ${TOKEN}"}`): `~/.genesis/mcp.json` in Claude Code's `.mcp.json` format (a project's `.mcp.json` only after `/mcp trust`). Read-only tools run at once; any other asks first, like a risky command (or list it in `autoApprove`). A hosted server that wants a login (OAuth): `/mcp login <name>` opens the browser, the token is kept in `~/.genesis/mcp_tokens.json` and refreshed by itself; `/mcp logout <name>` forgets it. Over SSH (no browser here) it asks you to paste the address the browser ended on (`--paste` forces that). `/mcp` shows servers and tools. |
-| `genesis -p "…"` | One turn without the chat, for scripts and CI: the answer alone on stdout (`--output-format json` for one JSON object: the answer, `is_error`/`exit_code`, the models with their tokens, `cost_usd` when the provider reports it, rounds, the files it changed, errors — `| jq` works; `stream-json` for one line per event), piped stdin added to the task (`git diff \| genesis -p "review"`), `--plan` to change nothing, `--cwd` for the folder. Nobody can say yes, so anything risky is refused unless `--dangerously-allow`. |
+| `genesis -p "…"` | One turn without the chat, for scripts and CI: the answer alone on stdout (`--output-format json` for one JSON object: the answer, `is_error`/`exit_code`, the models with their tokens, `cost_usd` known subtotal and `cost_coverage` for recorded usage entries, rounds, the files it changed, errors — `| jq` works; `stream-json` for one line per event), piped stdin added to the task (`git diff \| genesis -p "review"`), `--plan` to change nothing, `--cwd` for the folder. Nobody can say yes, so anything risky is refused unless `--dangerously-allow`. |
 | `genesis doctor` | Is everything around the agent in place: Python, git, Node/npm, ruff and pytest for the project's Python, which API keys are set (names only), the MCP servers (started briefly), hooks trust, disk space, Playwright/Chromium, the `claude` login. One fix line under each ✗, every probe with a timeout, no network unless `--models` (one tiny request per model). `/doctor` in the chat, the phone and the desktop app. |
 | `WEB_FETCH` | Reads one page by its address as text (headings, lists, links, code) without a browser. Internal-network addresses are refused, also after a redirect; localhost is allowed for your dev server. |
 | parallel reads | Several independent reads in one round (READ_FILE, SEARCH_CODE, GLOB, WEB_FETCH…) run at once. |
@@ -250,6 +268,8 @@ The habits that make Claude Code pleasant to work with, in the Genesis chat:
 | `/context` | What fills the context: the system prompt by section, the tool schemas (built-in, MCP, AGENT), the conversation and the biggest tool output, and how much is left. |
 | `/review [branch]` | Reviews your changes for bugs: the uncommitted ones (or the last commit), or everything against a branch from where you branched off. The diff goes in ready-made; a `review.md` of your own in `~/.genesis/commands/` still wins (a project's does not). |
 | `EXPLORE` | A read-only sub-agent: "where is the price computed and who calls it?" is searched and read in its own conversation, and only the answer (with `path:line`) comes back — the main conversation stays small. |
+
+For headless JSON and the final stream-JSON result, `cost_coverage` counts usage records (`recorded_entries`, `with_cost`, `without_cost`). A reported zero counts as known; missing or invalid values do not. `cost_usd` remains the known subtotal (null if none or not representable). These are not a complete bill: unrecorded requests and separate fees may be absent, and Claude CLI subscription cost is an API-equivalent estimate. Even all recorded entries priced at zero does not establish that the account incurred no charges.
 
 ```json
 {"hooks": {
@@ -335,6 +355,33 @@ test suite **run right then** with its result, the assumptions (the README's
 still open. `.env`, `*.pem` and other secrets stay out of the archive and the
 report names them, so the recipient knows to supply their own. Exit code 1 when
 the tests fail.
+
+## Reporting to Щабът 2 (optional)
+
+Off unless you pass `--shtab`: status and counters of a turn go to your own
+Щабът 2 dashboard, never commands, files or answers. Details in Bulgarian:
+
+От папката на проекта пусни `genesis -p "Провери къде е проблемът" --plan --shtab`.
+За разрешени промени махни `--plan`. Обичайните ограничения на Genesis остават в сила.
+Отвори „Агенти“ в Щабът 2. Съществуващият файл `~/.shtab-2/config.json` трябва да
+съдържа `url` (HTTPS адрес на Worker-а) и `token` (ключ само за отчети). Не слагай
+ключ в проекта. Без `--shtab` няма докладване. При `"off": true` отчетите са изключени.
+
+За задачите от Genesis Remote използвай `genesis serve --shtab` в доверена мрежа
+и сдвои приложението както обикновено. При работа от изходен код задай
+`GENESIS_WORKSPACE` към избрания проект. Само за този компютър добави
+`--bind 127.0.0.1`. Щабът получава отчети, а командите и потвържденията продължават
+да минават през сдвоения клиент. Не споделяй QR кода или адреса за сдвояване.
+
+Към `/api/agent/event` отиват името на папката, случаен номер и статус в началото,
+броят действия на 30 секунди и краен отчет. При включени известия Щабът може да
+препрати статуса и името на проекта към Telegram. Команди, файлове, въпроси и отговори
+не се изпращат от този канал. При липса на връзка провери терминала.
+
+„Файлове“ брои създадени / редактирани / изтрити според историята на Genesis.
+Показва се кодът само на последния пряко наблюдаван pytest. Нула не доказва брой
+минали тестове. Цената е известната сума в USD, в скоби са записите с цена / всички
+записи. Въпроси и грешки остават за преглед на компютъра.
 
 ## What it can do
 
