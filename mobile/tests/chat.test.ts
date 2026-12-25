@@ -423,3 +423,20 @@ test('direct response and refused response retire receipt callback', async () =>
   }
   assert.equal(count, 0, 'direct reply is for caller, not poll callback');
 });
+
+test('modern empty or unrelated receipt list is not proof even with matching text', async () => {
+  for (const mids of [[], ['another-id'], Array.from({ length: 16 }, (_, n) => `other-${n}`),
+                      'prefix-mid-1-suffix' as unknown as string[], null as unknown as string[]]) {
+    let n = 0;
+    const box = new Outbox(() => `mid-${++n}`);
+    const lost = async () => { throw new Error('lost'); };
+    let receipts = 0;
+    await assert.rejects(box.send('повтори', lost, '', () => { receipts += 1; }));
+    box.seen([{ type: 'user', text: 'повтори' }], mids);
+    assert.equal(receipts, 0);
+    await box.send('повтори', async (_t, mid) => {
+      assert.equal(mid, 'mid-1', 'receipt absent; preserve the id');
+      return { ok: true };
+    });
+  }
+});

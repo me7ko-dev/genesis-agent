@@ -12,8 +12,9 @@
  * Преглед 2026-10-11: `mid` се пазеше без край — по-късно, нарочно изпратено
  * „продължи“ или второ /plan (менюто вече предлага „Изпълни плана“) идваше
  * със стария `mid` и сървърът го поглъщаше: 1 ход вместо 2. Сега `mid` се
- * забравя, щом собственото балонче с този текст дойде в събитията (сървърът
- * го е приел), и най-късно RETRY_WINDOW_MS след последния опит.
+ * забравя при потвърден от сървъра mid, а за стари сървъри без mids —
+ * по балончето със същия текст. Най-късно RETRY_WINDOW_MS след последния
+ * опит следващото изпращане получава нов mid.
  */
 export const RETRY_WINDOW_MS = 2 * 60 * 1000;
 
@@ -69,28 +70,33 @@ export class Outbox {
     }
   }
 
-  /** Новите събития от сървъра: собственото балонче с неизпратения текст
-   *  или `mid`-ът в списъка с приетите (`mids` на `events`) значи, че
-   *  сървърът го е приел — следващото изпращане е нов ход.
+  /** Новите събития от сървъра: `mid`-ът в списъка с приетите
+   *  (`mids` на `events`) значи, че сървърът го е приел — следващото
+   *  изпращане е нов ход. Само за стари сървъри без `mids` остава
+   *  евристиката по балончето със същия текст.
    *
    *  Вълна 5, 2026-10-11: само по балончето reset страница без него (дълъг
    *  ход, докато телефонът е офлайн) и „/clear“ (няма балонче) оставяха
    *  стария `mid`, а нарочното повторение в прозореца се поглъщаше. */
   seen(events: readonly { type: string; text?: string }[], accepted?: readonly string[]): void {
+    const mids = Array.isArray(accepted) ? accepted : [];
     const receipt = this.receipt;
     if (receipt) {
       const age = this.now() - receipt.at;
       if (age < 0 || age >= RETRY_WINDOW_MS) {
         this.receipt = null;
-      } else if (accepted?.includes(receipt.mid)) {
+      } else if (mids.includes(receipt.mid)) {
         this.receipt = null;
         receipt.accept();
       }
     }
     const pending = this.unsent;
     if (pending === null) return;
-    if (accepted?.includes(pending.mid)) {
-      this.unsent = null;
+    if (accepted !== undefined) {
+      // A delayed poll can contain the same text from a different phone or
+      // earlier turn. On a server with mids, absence of our ID is unknown,
+      // not acceptance; keep the retry ID even if the matching text appears.
+      if (mids.includes(pending.mid)) this.unsent = null;
       return;
     }
     const text = pending.text.trim();
