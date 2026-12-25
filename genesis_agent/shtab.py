@@ -58,7 +58,8 @@ class Radar:
         try:
             with requests.Session() as session:
                 session.trust_env = False
-                with session.post(self.url, json=payload, headers={"Authorization": "Bearer " + self._token},
+                headers = {"Authorization": "Bearer " + self._token, "Content-Type": "application/json"}
+                with session.post(self.url, data=json.dumps(payload).encode("utf-8"), headers=headers,
                                   timeout=(2, 3), allow_redirects=False, stream=True) as response:
                     return response.status_code == 200 and response.json().get("ok") is True
         except (requests.RequestException, ValueError, AttributeError, OSError):

@@ -59,7 +59,8 @@ def test_radar_turn(tmp_path, monkeypatch, capsys, fmt, network):
     def post(session, url, **kw):
         assert not session.trust_env and kw["allow_redirects"] is False
         assert kw["headers"]["Authorization"] == "Bearer private-token"
-        calls.append(kw["json"])
+        assert kw["headers"]["Content-Type"] == "application/json"
+        calls.append(json.loads(kw["data"]))
         if network == "timeout":
             raise requests.Timeout("private-token")
         res = requests.Response()
