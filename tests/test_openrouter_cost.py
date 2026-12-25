@@ -69,6 +69,8 @@ def test_provider_cost_reaches_budget_and_headless(monkeypatch, tmp_path, stream
     assert entries[0]["prompt_tokens"] == 12 and entries[0]["cached_read_tokens"] == 3
     assert entries[0].get("cost_usd") == expected
     assert ("cost_usd" in entries[0]) == (expected is not None)
-    _, totals, amount = headless._models_and_usage(entries, (0, 0))
+    _, totals, amount, coverage = headless._models_and_usage(entries, (0, 0))
     assert totals["input_tokens"] == 12 and totals["output_tokens"] == 7
     assert amount == expected
+    assert coverage == {"recorded_entries": 1, "with_cost": int(expected is not None),
+                        "without_cost": int(expected is None)}
