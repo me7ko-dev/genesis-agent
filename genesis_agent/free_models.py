@@ -177,6 +177,11 @@ def _validated_cache() -> dict[str, Any] | None:
     return payload
 
 
+def outdated_format() -> bool:
+    """Има списък, но от преди текущите правила за цените — cached() го подминава."""
+    return CACHE_PATH.is_file() and _validated_cache() is None
+
+
 def cached() -> list[dict[str, Any]]:
     """Кешираните безплатни модели. Празен списък, ако няма кеш или е повреден.
 

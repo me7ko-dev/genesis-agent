@@ -53,6 +53,7 @@ from genesis_agent.paths import (
     env_value,
     load_config,
     read_env_files,
+    strict_free_cloud,
 )
 from genesis_agent.tool_schemas import (
     load_tool_arguments,
@@ -1176,7 +1177,7 @@ class Brain:
     def __init__(self, prefer_provider: str | None = None, use_local: bool = True,
                  min_size_b: float = 0, pin_model: tuple[str, str] | None = None,
                  quality: str | None = None, light: bool = False):
-        self.strict_free_cloud = os.environ.get("GENESIS_STRICT_FREE_CLOUD") == "1"
+        self.strict_free_cloud = strict_free_cloud()
         self.keys = _load_keys()
         self.chain = [] if self.strict_free_cloud else _load_chain()
         self.timeout = CLOUD_TIMEOUT

@@ -325,7 +325,8 @@ def _groq_web_answer(question: str) -> str:
     import urllib.request
 
     # This direct model call is outside the verified free Brain route.
-    if os.environ.get("GENESIS_STRICT_FREE_CLOUD") == "1":
+    from genesis_agent.paths import strict_free_cloud
+    if strict_free_cloud():
         return ""
 
     from genesis_agent.search_engines import _key, cool_down, cooling

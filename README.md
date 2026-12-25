@@ -1,29 +1,5 @@
 # Genesis Agent
 
-### Genesis One · Щабът 2
-
-От папката на проекта пусни `genesis -p "Провери къде е проблемът" --plan --shtab`.
-За разрешени промени махни `--plan`. Обичайните ограничения на Genesis остават в сила.
-Отвори „Агенти“ в Щабът 2. Съществуващият файл `~/.shtab-2/config.json` трябва да
-съдържа `url` (HTTPS адрес на Worker-а) и `token` (ключ само за отчети). Не слагай
-ключ в проекта. Без `--shtab` няма докладване. При `"off": true` отчетите са изключени.
-
-За задачите от Genesis Remote използвай `genesis serve --shtab` в доверена мрежа
-и сдвои приложението както обикновено. При работа от изходен код задай
-`GENESIS_WORKSPACE` към избрания проект. Само за този компютър добави
-`--bind 127.0.0.1`. Щабът получава отчети, а командите и потвържденията продължават
-да минават през сдвоения клиент. Не споделяй QR кода или адреса за сдвояване.
-
-Към `/api/agent/event` отиват името на папката, случаен номер и статус в началото,
-броят действия на 30 секунди и краен отчет. При включени известия Щабът може да
-препрати статуса и името на проекта към Telegram. Команди, файлове, въпроси и отговори
-не се изпращат от този канал. При липса на връзка провери терминала.
-
-„Файлове“ брои създадени / редактирани / изтрити според историята на Genesis.
-Показва се кодът само на последния пряко наблюдаван pytest. Нула не доказва брой
-минали тестове. Цената е известната сума в USD, в скоби са записите с цена / всички
-записи. Въпроси и грешки остават за преглед на компютъра.
-
 **A self-hosted autonomous coding agent that actually runs things — and
 remembers what it was doing.**
 
@@ -241,7 +217,7 @@ Resilience comes from breadth instead. See [SECURITY.md](SECURITY.md).
 
 ### Optional cloud-only free routing
 
-Refresh the catalogue with `genesis models --refresh`, then opt in before launching Genesis: set `GENESIS_STRICT_FREE_CLOUD=1` (in PowerShell: `$env:GENESIS_STRICT_FREE_CLOUD = "1"`). Configure your own OpenRouter key through the usual setup.
+Refresh the catalogue with `genesis models --refresh`, then opt in before launching Genesis: set `GENESIS_STRICT_FREE_CLOUD=1` (in PowerShell: `$env:GENESIS_STRICT_FREE_CLOUD = "1"`). A `GENESIS_STRICT_FREE_CLOUD=1` line in `~/.genesis/.env` works too; the real environment wins. A chat model from another provider is not used in this mode: a verified free one answers instead, and the chat says which. Configure your own OpenRouter key through the usual setup.
 
 This mode restricts Brain completions, including light completions, to OpenRouter `:free` variants whose advertised fee fields passed the current catalogue validation. It does not use a model gateway, key rotation, paid fallback, or a local model. An unavailable route returns an error so you can retry later; this mode does not add a background queue or bypass limits. It does not govern separate tools or services that make their own requests outside Brain.
 
@@ -379,6 +355,33 @@ test suite **run right then** with its result, the assumptions (the README's
 still open. `.env`, `*.pem` and other secrets stay out of the archive and the
 report names them, so the recipient knows to supply their own. Exit code 1 when
 the tests fail.
+
+## Reporting to Щабът 2 (optional)
+
+Off unless you pass `--shtab`: status and counters of a turn go to your own
+Щабът 2 dashboard, never commands, files or answers. Details in Bulgarian:
+
+От папката на проекта пусни `genesis -p "Провери къде е проблемът" --plan --shtab`.
+За разрешени промени махни `--plan`. Обичайните ограничения на Genesis остават в сила.
+Отвори „Агенти“ в Щабът 2. Съществуващият файл `~/.shtab-2/config.json` трябва да
+съдържа `url` (HTTPS адрес на Worker-а) и `token` (ключ само за отчети). Не слагай
+ключ в проекта. Без `--shtab` няма докладване. При `"off": true` отчетите са изключени.
+
+За задачите от Genesis Remote използвай `genesis serve --shtab` в доверена мрежа
+и сдвои приложението както обикновено. При работа от изходен код задай
+`GENESIS_WORKSPACE` към избрания проект. Само за този компютър добави
+`--bind 127.0.0.1`. Щабът получава отчети, а командите и потвържденията продължават
+да минават през сдвоения клиент. Не споделяй QR кода или адреса за сдвояване.
+
+Към `/api/agent/event` отиват името на папката, случаен номер и статус в началото,
+броят действия на 30 секунди и краен отчет. При включени известия Щабът може да
+препрати статуса и името на проекта към Telegram. Команди, файлове, въпроси и отговори
+не се изпращат от този канал. При липса на връзка провери терминала.
+
+„Файлове“ брои създадени / редактирани / изтрити според историята на Genesis.
+Показва се кодът само на последния пряко наблюдаван pytest. Нула не доказва брой
+минали тестове. Цената е известната сума в USD, в скоби са записите с цена / всички
+записи. Въпроси и грешки остават за преглед на компютъра.
 
 ## What it can do
 

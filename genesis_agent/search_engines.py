@@ -303,7 +303,8 @@ def multi_search(query: str, max_results: int = 8, *, region: str = "bg-bg",
     weights: dict[str, float] = {}
     tier1: list[tuple[str, Engine, float]] = []
     # Configured search services have their own terms, independent of Brain.
-    if os.environ.get("GENESIS_STRICT_FREE_CLOUD") != "1":
+    from genesis_agent.paths import strict_free_cloud
+    if not strict_free_cloud():
         for name, f, key, w in API_ENGINES:
             if _key(key) and not cooling(name):
                 tier1.append((name, f, w))
