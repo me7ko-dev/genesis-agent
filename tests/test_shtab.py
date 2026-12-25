@@ -88,3 +88,38 @@ def test_radar_turn(tmp_path, monkeypatch, capsys, fmt, network):
         assert out.strip() == "private-answer"
     else:
         assert json.loads(out.splitlines()[-1])["result"] == "private-answer"
+
+
+@pytest.mark.parametrize("event", ["answer", "ask", "red", "crash", "stop", "empty", "limit"])
+def test_phone_report_keeps_messages_local(tmp_path, monkeypatch, event):
+    from genesis_agent import remote_server as rs
+    assert not rs.parse_serve_args([]).shtab
+    assert rs.parse_serve_args(["--shtab"]).shtab
+    calls = []
+    radar = shtab.Radar("https://x", "private-token", "demo", False)
+    monkeypatch.setattr(shtab, "connect", lambda *_: radar)
+    monkeypatch.setattr(radar, "_send", lambda *args: calls.append(args) or True)
+    session = rs.RemoteSession(lambda *_: None)
+    ui = rs.RemoteTurnUI(session)
+    try:
+        with shtab.remote_turn(ui, tmp_path):
+            ui.tool("READ_FILE", "private-data")
+            if event == "crash":
+                raise RuntimeError("private-error")
+            if event == "ask":
+                ui.asked("private-question")
+            elif event != "empty":
+                if event == "stop":
+                    session.request_stop()
+                if event == "red":
+                    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=1)")
+                if event == "limit":
+                    ui.warn("таван")
+                ui.assistant("private-answer")
+    except RuntimeError as exc:
+        assert event == "crash" and str(exc) == "private-error"
+    assert ui.report is None
+    assert [c[0] for c in calls] == ["working", "done" if event == "answer" else "waiting"]
+    assert "private" not in str(calls) and not radar._thread.is_alive()
+    if event == "red":
+        assert "pytest код 1" in calls[-1][1]

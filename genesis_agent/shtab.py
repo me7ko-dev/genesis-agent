@@ -1,14 +1,21 @@
-"""Opt-in, outbound-only Agent Radar reports for a single print-mode turn."""
+"""Opt-in, outbound-only Agent Radar reports for print mode and Genesis Remote."""
 from __future__ import annotations
 
 import json
 import sys
 import threading
+import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import requests
+
+if TYPE_CHECKING:
+    from genesis_agent.remote_server import RemoteTurnUI
 
 
 def _endpoint(base: str) -> str:
@@ -85,10 +92,10 @@ class Radar:
         rc = receipt["exit_code"] if receipt else None
         pytest = "няма данни" if not receipt else "незавършен" if rc is None else (
             "няма тестове" if rc == 5 else f"код {rc}")
-        reason = {3: "Genesis има въпрос. Виж терминала.", 130: "Задачата е прекъсната."}.get(
-            code, "Грешка при изпълнение. Виж терминала." if code else "")
+        reason = {3: "Genesis чака отговор.", 130: "Задачата е прекъсната."}.get(
+            code, "Провери задачата в Genesis." if code else "")
         if not reason and receipt and rc != 0:
-            reason = "Провери последния pytest в терминала."
+            reason = "Провери последния pytest в Genesis."
         files = "/".join(str(len(changes[k])) for k in ("created", "edited", "deleted"))
         amount = "неизвестно" if cost is None else f"${cost:.6g}"
         summary = (f"{self.mode} {round(seconds)} сек · Действия {self.steps} · Файлове {files} · "
@@ -96,3 +103,51 @@ class Radar:
         if not self._send("waiting" if reason else "done", summary, reason):
             print("Щабът 2 не потвърди крайния отчет.", file=sys.stderr)
         print("Genesis One · " + summary, file=sys.stderr)
+
+
+class TurnReport:
+    def __init__(self, radar: Radar):
+        self.radar = radar
+        self.failed = self.question = self.answered = False
+        self.receipt: dict[str, int | str | None] | None = None
+
+    def tool(self, name: str, result: str) -> None:
+        from genesis_agent.claim_check import direct_pytest_receipt
+        self.radar.steps += 1
+        self.receipt = direct_pytest_receipt(name, result) or self.receipt
+
+    def warning(self, text: str) -> None:
+        from genesis_agent.claim_check import RED_RUN_WARNING, RED_TESTS_WARNING
+        if "таван" in text or text.lstrip().startswith(("[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING)):
+            self.failed = True
+
+
+@contextmanager
+def remote_turn(ui: RemoteTurnUI, cwd: Path) -> Iterator[None]:
+    from genesis_agent import budget, edit_history, plan_mode
+    from genesis_agent.headless import _models_and_usage
+
+    radar = connect(cwd, plan_mode.active())
+    if not radar:
+        ui.info("Щабът 2 не е настроен. Продължавам без отчет.")
+        yield
+        return
+    report = TurnReport(radar)
+    ui.report = report
+    before = edit_history.recorded()
+    start = time.monotonic()
+    code = 1
+    radar.start()
+    with budget.collect() as entries:
+        try:
+            yield
+            if ui.cancelled():
+                code = 130
+            elif not report.failed:
+                code = 3 if report.question else 0 if report.answered else 1
+        finally:
+            ui.report = None
+            _, _, cost, coverage = _models_and_usage(entries, (0, 0))
+            changes = edit_history.last_changes() if edit_history.recorded() > before else {
+                "created": [], "edited": [], "deleted": []}
+            radar.finish(code, report.receipt, changes, cost, coverage, time.monotonic() - start)

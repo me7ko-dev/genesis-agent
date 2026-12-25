@@ -92,6 +92,7 @@ tool_calls): показаното се маха. Частите идват СА�
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -107,7 +108,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from genesis_agent.shtab import TurnReport
 
 from genesis_agent import file_lock
 
@@ -683,6 +687,7 @@ class RemoteTurnUI:
 
     def __init__(self, session: RemoteSession) -> None:
         self._s = session
+        self.report: TurnReport | None = None
         from genesis_agent.brain import DeltaBatcher
         self._deltas = DeltaBatcher(session.delta)
 
@@ -706,9 +711,15 @@ class RemoteTurnUI:
 
     def assistant(self, text: str) -> None:
         if text.strip():
+            if self.report:
+                self.report.answered = True
+                if text.lstrip().startswith(("[Грешка", "Error:")):
+                    self.report.failed = True
             self._s.emit("assistant", text=text)
 
     def tool(self, name: str, result: str) -> None:
+        if self.report:
+            self.report.tool(name, result)
         clipped = len(result) > _TOOL_PREVIEW
         self._s.emit("tool", name=name, result=result[:_TOOL_PREVIEW], clipped=clipped)
 
@@ -717,12 +728,18 @@ class RemoteTurnUI:
         self._s.emit("thinking", label=f"{name}: {detail}" if detail else name)
 
     def asked(self, question: str) -> None:
+        if self.report:
+            self.report.question = True
         self._s.emit("asked", text=question)
 
     def spinning(self, note: str) -> None:
+        if self.report:
+            self.report.failed = True
         self._s.emit("warn", text=note)
 
     def warn(self, text: str) -> None:
+        if self.report:
+            self.report.warning(text)
         self._s.emit("warn", text=text)
 
     def info(self, text: str) -> None:
@@ -1597,6 +1614,7 @@ class ServeOptions:
     host: str = ""          # адресът в QR кода; празно — първият LAN адрес
     bind: str = "0.0.0.0"   # къде слуша сървърът
     reset: bool = False
+    shtab: bool = False
     web: bool = False       # QR код за уеб версията (iPhone без приложението)
 
 
@@ -1623,6 +1641,8 @@ def parse_serve_args(args: list[str]) -> ServeOptions | int:
             opts.reset = True
         elif a == "--web":
             opts.web = True
+        elif a == "--shtab":
+            opts.shtab = True
         elif a in ("-h", "--help"):
             print(SERVE_USAGE)
             return 0
@@ -1684,8 +1704,13 @@ def serve(args: list[str]) -> int:
         state["messages"] = messages
         if prompt is not None:
             try:
-                state["messages"] = gta.run_turn(state["messages"], prompt, ui,
-                                                 **({"images": pictures} if pictures else {}))
+                report: contextlib.AbstractContextManager = contextlib.nullcontext()
+                if opts.shtab:
+                    from genesis_agent.shtab import remote_turn
+                    report = remote_turn(ui, Path(gta.WORKSPACE))
+                with report:
+                    state["messages"] = gta.run_turn(state["messages"], prompt, ui,
+                                                     **({"images": pictures} if pictures else {}))
             except Exception as e:
                 # Свършеното до грешката остава в разговора (одит 2026-10-11).
                 state["messages"] = gta.history_after_error(e, state["messages"])
@@ -1811,7 +1836,7 @@ def serve(args: list[str]) -> int:
     return 0
 
 
-SERVE_USAGE = """Употреба: genesis serve [--port N] [--host IP] [--bind IP] [--reset] [--web]
+SERVE_USAGE = """Употреба: genesis serve [--port N] [--host IP] [--bind IP] [--reset] [--web] [--shtab]
 
 Пуска Genesis за телефона (приложението Genesis Remote за Android и iOS):
 показва QR код, който сдвоява телефона с тази машина.
@@ -1821,4 +1846,5 @@ SERVE_USAGE = """Употреба: genesis serve [--port N] [--host IP] [--bind 
   --bind IP   на кой адрес да слуша (по подразбиране 0.0.0.0; 127.0.0.1 —
               само тази машина, както го пуска Genesis Desktop)
   --reset     нов ключ; всички сдвоени телефони губят достъп
+  --shtab     изпраща име на проект и обобщени показатели до Щабът 2 за всяка задача
   --web       QR код за уеб версията (iPhone без приложението) — по HTTP, само вкъщи"""
