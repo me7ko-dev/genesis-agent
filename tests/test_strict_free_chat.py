@@ -110,3 +110,65 @@ def test_only_an_outdated_free_list_is_renewed_in_the_background(tmp_path, monke
     monkeypatch.setattr(gta.threading, "Thread", lambda target, **kw: SimpleNamespace(start=target))
     gta._renew_outdated_free_list()
     assert bool(ran) is expected
+
+
+@pytest.mark.parametrize("provider, model", [
+    ("github", "gpt-4o"), ("llmstudio", "example-model"), ("ollama", "example-model"),
+])
+@pytest.mark.parametrize("setting", ["process", "file"])
+@pytest.mark.parametrize("available", [True, False])
+def test_strict_chat_never_dispatches_legacy_provider(
+    env_file, sent, monkeypatch, provider, model, setting, available
+):
+    if setting == "file":
+        env_file("GENESIS_STRICT_FREE_CLOUD=1\n")
+    else:
+        monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    if not available:
+        monkeypatch.setattr(free_models, "cached", list)
+    monkeypatch.setattr(gta, "current_provider", provider)
+    monkeypatch.setattr(gta, "current_model_id", model)
+    legacy_calls = []
+
+    def legacy(prov, model_id, *args, **kwargs):
+        legacy_calls.append((prov, model_id))
+        return "legacy reply", None
+
+    monkeypatch.setattr(gta, "_call_provider", legacy)
+    text, _ = gta.ask_genesis(TASK)
+    assert legacy_calls == []
+    if available:
+        assert text == "готово"
+        assert sent == [("https://openrouter.ai/api/v1", FREE)]
+    else:
+        assert text.startswith("[Грешка: безплатен облак")
+        assert sent == []
+
+
+@pytest.mark.parametrize("provider", ["github", "llmstudio", "ollama"])
+def test_ordinary_manual_legacy_route_is_unchanged(env_file, sent, monkeypatch, provider):
+    env_file("GENESIS_STRICT_FREE_CLOUD=0\n")
+    monkeypatch.setattr(gta, "current_provider", provider)
+    monkeypatch.setattr(gta, "current_model_id", "example-model")
+    legacy_calls = []
+
+    def legacy(prov, model_id, *args, **kwargs):
+        legacy_calls.append((prov, model_id))
+        return "legacy reply", None
+
+    monkeypatch.setattr(gta, "_call_provider", legacy)
+    assert gta.ask_genesis(TASK) == ("legacy reply", None)
+    assert legacy_calls == [(provider, "example-model")]
+    assert sent == []
+
+
+@pytest.mark.parametrize("provider", ["groq", "claude_cli"])
+def test_strict_preflight_leaves_the_decision_to_strict_brain(env_file, monkeypatch, provider):
+    env_file("GENESIS_STRICT_FREE_CLOUD=1\n")
+    monkeypatch.setattr(gta, "current_provider", provider)
+    probes = []
+    monkeypatch.setattr(brain, "any_model_reachable", lambda: probes.append("ordinary") or True)
+    from genesis_agent import claude_cli
+    monkeypatch.setattr(claude_cli, "available", lambda: probes.append("claude") or True)
+    assert gta._no_model_guard() is False
+    assert probes == []
