@@ -314,6 +314,7 @@ export function App() {
           draft={draft}
           images={!!state.images}
           voice={!!state.voice}
+          dictation={ready && !!state.dictation}
           limits={state.limits ?? DEFAULT_LIMITS}
           speak={!!settings.speak}
           onSpeak={setSpeak}

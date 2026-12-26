@@ -221,6 +221,8 @@ Refresh the catalogue with `genesis models --refresh`, then opt in before launch
 
 This mode restricts Brain completions, including light completions, to OpenRouter `:free` variants whose advertised fee fields passed the current catalogue validation. It does not use a model gateway, key rotation, paid fallback, or a local model. An unavailable route returns an error so you can retry later; this mode does not add a background queue or bypass limits. It does not govern separate tools or services that make their own requests outside Brain.
 
+Built-in speech-to-text (terminal and Remote dictation) is unavailable in this mode until there is a verified zero-price cloud transcription route; use text input instead. Text-to-speech is unchanged.
+
 Strict requests also set OpenRouter's [provider price ceilings](https://openrouter.ai/docs/guides/routing/provider-selection#max-price) to zero and request that the legacy web-search plugin be disabled. These controls are not a total-spend guarantee: [locked account/workspace plugin settings](https://openrouter.ai/docs/guides/features/plugins/overview) can override the opt-out, and auxiliary services may have separate fees. Check the selected workspace's plugin defaults and billing configuration before making live requests with a funded key.
 
 ## Commands

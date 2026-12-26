@@ -1009,10 +1009,12 @@ class RemoteServer:
     # -- заявки --
     def hello(self) -> dict:
         from genesis_agent import __version__
+        from genesis_agent.paths import strict_free_cloud
         return {"app": "genesis", "v": PROTOCOL, "key_id": key_id(self.key),
                 "name": self.name, "version": __version__,
                 "features": (["commands"] if self.commands else [])
                 + (["voice"] if self.stt is not None and self.tts is not None else [])
+                + (["dictation_disabled"] if self.stt is not None and strict_free_cloud() else [])
                 + ["images"],
                 # Колко картинки приема `send` (2026-10-15) и над какъв плик
                 # заявката е „голяма“ (по един наведнъж, до large_body).

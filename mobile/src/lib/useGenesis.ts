@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 
 import { BusyAfterSend, losesConnection } from './busy';
 import { mergeEvents, reuseItems, thinkingLabel, toChatItems, type ChatItem } from './chat';
-import { checkImages, hasFeature, limitsFrom } from './media';
+import { canDictate, checkImages, hasFeature, limitsFrom } from './media';
 import { errorText, MAX_MESSAGE, messageLength, replyErrorText, sendErrorText, voiceErrorText } from './messages';
 import { Outbox } from './outbox';
 import {
@@ -140,6 +140,7 @@ export function useGenesis(pairing: Pairing) {
 
   const features = useMemo(() => ({
     voice: hasFeature(status, 'voice'),
+    dictation: canDictate(status),
     images: hasFeature(status, 'images'),
   }), [status]);
   const limits = useMemo(() => limitsFrom(status), [status]);
@@ -194,6 +195,19 @@ export function useGenesis(pairing: Pairing) {
   // Гласът (2026-10-15): говор → текст за полето (НЕ се праща сам) и
   // отговор → mp3. null — грешката вече е на екрана.
   const transcribe = useCallback(async (mime: string, data: string): Promise<string | null> => {
+    // Refresh the tiny status reply before sending a recording: a reconnect
+    // or a changed strict-mode setting may have disabled dictation since capture.
+    const current = await act(() => client.status());
+    if (!current) return null;
+    if (current.key_id !== client.keyId()) {
+      setError('Друг компютър — сдвои отново.');
+      return null;
+    }
+    setStatus(current);
+    if (!canDictate(current)) {
+      setError('Диктовката е недостъпна. Напиши съобщението като текст.');
+      return null;
+    }
     const reply = await act(() => client.transcribe(mime, data));
     if (!reply) return null;
     if (!reply.ok || typeof reply.text !== 'string') {
@@ -205,7 +219,7 @@ export function useGenesis(pairing: Pairing) {
       return null;
     }
     return reply.text;
-  }, [act, client]);
+  }, [act, client, setError]);
 
   const speak = useCallback(async (text: string): Promise<{ mime: string; data: string } | null> => {
     const reply = await act(() => client.speak(text));

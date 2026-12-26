@@ -67,6 +67,7 @@ type Props = {
   /** Агентът приема картинки / говор ("features" на `status`, 2026-10-15). */
   images?: boolean;
   voice?: boolean;
+  dictation?: boolean;
   limits?: MediaLimits;
   /** „Чети отговорите на глас“ — пази се в settings.json. */
   speak?: boolean;
@@ -94,7 +95,7 @@ function hasFiles(e: DragEvent): boolean {
 }
 
 export function Composer({ busy, disabled, placeholder, onSend, onStop, onCommand, focusKey, draft,
-                           images: imagesOn = false, voice = false, limits = DEFAULT_LIMITS,
+                           images: imagesOn = false, voice = false, dictation = voice, limits = DEFAULT_LIMITS,
                            speak = false, onSpeak, onFlash }: Props) {
   const [text, setText] = useState('');
   const [menuIndex, setMenuIndex] = useState(0);
@@ -107,6 +108,8 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const recorder = useRef<MicRecorder | null>(null);
+  const canDictateRef = useRef(dictation);
+  canDictateRef.current = dictation;
   // Колко са вече прикачени и колко се четат — за тавана при бързи поставяния.
   const taken = useRef(0);
   taken.current = attached.length + reading;
@@ -218,7 +221,10 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
     try {
       const got = await rec.stop();
       if (!got || got.ms < 400) { onFlash('Записът е твърде кратък.'); return; }
-      const r = await window.genesis.transcribe(baseMime(got.mime), await blobToBase64(got.blob));
+      if (!canDictateRef.current) return;
+      const data = await blobToBase64(got.blob);
+      if (!canDictateRef.current) return;
+      const r = await window.genesis.transcribe(baseMime(got.mime), data);
       const heard = r.ok ? (r.text ?? '').trim() : '';
       if (!r.ok) { onFlash(voiceErrorText('transcribe', r)); return; }
       if (!heard) { onFlash('Не се чу нищо.'); return; }
@@ -234,11 +240,15 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
   }, [onFlash]);
 
   const startRecording = useCallback(async () => {
-    if (recorder.current) return;
+    if (recorder.current || !canDictateRef.current) return;
     const rec = new MicRecorder();
     recorder.current = rec;
     try {
       await rec.start(() => { onFlash('2 минути — спрях записа.'); void finishRecording(); });
+      if (!canDictateRef.current || recorder.current !== rec) {
+        rec.cancel();
+        return;
+      }
       setMic({ phase: 'recording', ms: 0 });
     } catch (e) {
       recorder.current = null;
@@ -252,6 +262,10 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
     recorder.current = null;
     setMic({ phase: 'idle' });
   }, []);
+
+  useEffect(() => {
+    if (!dictation && recorder.current) cancelRecording();
+  }, [dictation, cancelRecording]);
 
   useEffect(() => {
     if (mic.phase !== 'recording') return;
@@ -394,10 +408,10 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
           onChange={(e) => { setText(e.target.value); setMenuIndex(0); }}
           onKeyDown={onKey}
         />
-        {voice && recording && (
+        {dictation && recording && (
           <button className="composer-tool" title="Откажи записа" onClick={cancelRecording}><X size={17} /></button>
         )}
-        {voice && (
+        {dictation && (
           <button className={`composer-tool mic ${mic.phase}`} disabled={disabled || mic.phase === 'transcribing'}
                   title={recording ? 'Спри и разпознай' : mic.phase === 'transcribing' ? 'Разпознавам…' : 'Диктувай (до 2 минути)'}
                   onClick={() => void (recording ? finishRecording() : startRecording())}>
@@ -423,6 +437,7 @@ export function Composer({ busy, disabled, placeholder, onSend, onStop, onComman
           {imagesOn && <> · <kbd>Ctrl</kbd>+<kbd>V</kbd> снимка</>}
         </span>
         {hint && <span className={`length-hint ${messageLength(sent) > MAX_MESSAGE ? 'over' : ''}`}>{hint}</span>}
+        {voice && !dictation && <span>Диктовката е недостъпна. Използвай текст.</span>}
         {voice && onSpeak && (
           <button className={`foot-toggle ${speak ? 'on' : ''}`} onClick={() => onSpeak(!speak)}
                   title="Всеки завършен отговор се чете на глас">

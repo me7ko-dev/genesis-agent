@@ -423,9 +423,21 @@ def _record_budget(provider: str, model: str, seconds: float, kind: str) -> None
                         context=f"voice:{kind}", audio_seconds=round(seconds, 2))
 
 
+STRICT_DICTATION_UNAVAILABLE = (
+    "Диктовката е временно недостъпна в строгия безплатен режим: "
+    "няма потвърден безплатен облачен маршрут за говор → текст. "
+    "Напиши съобщението като текст."
+)
+
+
 def transcribe_detail(audio: bytes, mime: str = "audio/wav", language: str = "bg", *,
                       cfg: Settings | None = None) -> Transcript:
     """Като `transcribe`, но казва и кой доставчик/модел и колко секунди."""
+    from genesis_agent.paths import strict_free_cloud
+    # STT has its own billing and fallback chain, outside verified Brain routes.
+    # No STT backend here has a verified zero-price cloud route.
+    if strict_free_cloud():
+        raise VoiceError(STRICT_DICTATION_UNAVAILABLE)
     cfg = cfg or settings()
     mime = normalize_mime(mime)
     if not audio:
@@ -1116,6 +1128,10 @@ def listen_flow(*, out: Callable[[str], None], key: Callable[[float | None], str
 
     Никога не праща сам: зле чута команда може да пусне инструменти, затова
     операторът вижда „Чух: …“ и решава — Enter, поправка или отказ."""
+    from genesis_agent.paths import strict_free_cloud
+    if strict_free_cloud():
+        out(f"⚠ {STRICT_DICTATION_UNAVAILABLE}")
+        return None
     cfg = cfg or settings()
     capture = capture or record
     stt = stt or transcribe

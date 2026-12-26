@@ -83,13 +83,18 @@ function Chat({ pairing }: { pairing: Pairing }) {
   // Диктовката става текст в полето — операторът го чете, поправя и праща сам.
   const [transcribing, setTranscribing] = useState(false);
   const onFull = useRef<() => void>(() => undefined);
-  const recorder = useRecorder(() => onFull.current());
-  const canRecord = g.features.voice && micAvailable();
+  const canRecord = g.features.dictation && g.connection === 'online' && micAvailable();
+  const canRecordRef = useRef(canRecord);
+  canRecordRef.current = canRecord;
+  const recorder = useRecorder(() => onFull.current(), canRecord);
+  useEffect(() => {
+    if (!canRecord && recorder.recording) void recorder.cancel();
+  }, [canRecord, recorder.recording, recorder.cancel]);
   const stopAndTranscribe = async () => {
     setTranscribing(true);
     try {
       const recording = await recorder.stop();
-      if (!recording) return;
+      if (!recording || !canRecordRef.current) return;
       const heard = await g.transcribe(recording.mime, recording.data);
       if (heard) setDraft((d) => appendDictation(d, heard));
     } catch (e) {
@@ -101,7 +106,7 @@ function Chat({ pairing }: { pairing: Pairing }) {
   };
   onFull.current = stopAndTranscribe;
   const toggleMic = async () => {
-    if (transcribing) return;
+    if (transcribing || !canRecordRef.current) return;
     if (recorder.recording) {
       await stopAndTranscribe();
       return;
@@ -325,6 +330,9 @@ function Chat({ pairing }: { pairing: Pairing }) {
           }
         />
 
+        {g.features.voice && !g.features.dictation ? (
+          <Text style={[styles.counter, { color: theme.muted }]}>Диктовката е недостъпна. Използвай текст.</Text>
+        ) : null}
         {g.error ? <Text style={[styles.error, { color: theme.danger }]}>{g.error}</Text> : null}
 
         <TodoPanel todos={g.todos} />
