@@ -111,18 +111,27 @@ def _capture(b: brain.Brain, monkeypatch) -> list[dict]:
 
 def test_a_pinned_anthropic_model_answers_with_tools_and_the_config_effort(with_key, monkeypatch) -> None:
     """Същото като --max за този модел: native tools и effort от premium_models."""
-    # 2026-10-22: Sonnet 5.5 е записът в premium_models (наследникът на Sonnet 5).
-    b = brain.Brain(pin_model=("anthropic", "claude-sonnet-5-5"), use_local=False)
+    # 2026-12-26: Sonnet 5.6 е записът в premium_models (наследникът на Sonnet 5.5).
+    b = brain.Brain(pin_model=("anthropic", "claude-sonnet-5-6"), use_local=False)
     calls = _capture(b, monkeypatch)
     tools = [{"type": "function", "function": {"name": "READ_FILE", "parameters": {}}}]
     reply = b.complete([{"role": "user", "content": "здравей"}], tools=tools)
     assert reply.raw_text == "готово"
     assert b.current["provider"] == "anthropic"
-    assert calls[0]["model"] == "claude-sonnet-5-5"
+    assert calls[0]["model"] == "claude-sonnet-5-6"
     assert calls[0]["tools"]                      # не текстови тагове
     effort = next(c["effort"] for c in brain._load_premium_chain()
-                  if c["model"] == "claude-sonnet-5-5")
+                  if c["model"] == "claude-sonnet-5-6")
     assert calls[0]["effort"] == effort
+
+
+def test_a_pinned_older_sonnet_keeps_the_sonnet_effort(with_key, monkeypatch) -> None:
+    """2026-12-26: при смяната на Sonnet 5.5 с 5.6 в config.yaml закаченият 5.5
+    оставаше без запис и тръгваше с подразбиращото се xhigh, не с high — по-скъпо."""
+    b = brain.Brain(pin_model=("anthropic", "claude-sonnet-5-5"), use_local=False)
+    calls = _capture(b, monkeypatch)
+    b.complete([{"role": "user", "content": "x"}])
+    assert (calls[0]["model"], calls[0]["effort"]) == ("claude-sonnet-5-5", "high")
 
 
 def test_a_pinned_model_outside_the_config_still_gets_tools(with_key, monkeypatch) -> None:

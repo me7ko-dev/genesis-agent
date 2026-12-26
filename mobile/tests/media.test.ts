@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -284,7 +285,7 @@ test('app.json: Bulgarian permission texts, the mic is no longer blocked, no bac
 
 async function startServer(args: string[] = []) {
   const python = process.env.PYTHON ?? 'python3';
-  const child = spawn(python, [new URL('./fake_genesis.py', import.meta.url).pathname, ...args], {
+  const child = spawn(python, [fileURLToPath(new URL('./fake_genesis.py', import.meta.url)), ...args], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: child.stdout! });

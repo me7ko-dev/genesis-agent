@@ -469,6 +469,14 @@ def get_setting(key: str, default: str = "") -> str:
     return read_env_files(key) or default
 
 
+def strict_free_cloud() -> bool:
+    """Строгият безплатен режим — едно място за всички, които го питат.
+
+    2026-12-25 (преглед на #144): четеше се само os.environ, та ред в
+    ~/.genesis/.env не правеше нищо, а човекът мислеше, че е защитен от разход."""
+    return get_setting("GENESIS_STRICT_FREE_CLOUD").strip() == "1"
+
+
 def ensure_genesis_home() -> Path:
     """Create ~/.genesis with owner-only permissions (it holds API keys)."""
     GENESIS_HOME.mkdir(mode=0o700, parents=True, exist_ok=True)

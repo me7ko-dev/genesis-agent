@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ const random = (n: number) => new Uint8Array(randomBytes(n));
 
 async function startServer() {
   const python = process.env.PYTHON ?? 'python3';
-  const child = spawn(python, [new URL('./fake_genesis.py', import.meta.url).pathname], {
+  const child = spawn(python, [fileURLToPath(new URL('./fake_genesis.py', import.meta.url))], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: child.stdout! });
@@ -307,6 +308,55 @@ test('a double tap or a retry after a lost reply runs the command once', async (
     stop();
   }
 });
+
+// Two phones with the same paired computer. The old poll reply can be delayed
+// until after a newer send was accepted and its HTTP response was lost.
+for (const timing of ['before failure', 'after failure'] as const) {
+  test(`an unrelated same-text event preserves the retry id (${timing})`, async () => {
+    const { info, stop } = await startServer();
+    try {
+      const pairing = parsePairingUrl(info.url)!;
+      const a = new GenesisClient(pairing, random);
+      const b = new GenesisClient(pairing, random);
+      const text = 'проверка';
+      const otherMid = 'other-phone-0001';
+      assert.deepEqual(await b.send(text, otherMid), { ok: true });
+      await idle(b);
+      const stale = await a.events(0, 0);
+      assert.deepEqual(stale.mids, [otherMid]);
+      assert.equal(stale.events.filter((e) => e.type === 'user' && e.text === text).length, 1);
+
+      let n = 0;
+      let receipts = 0;
+      const outbox = new Outbox(() => `phone-a-mid-${++n}`);
+      const lost: FetchLike = async (url, init) => {
+        await fetch(url, init); // real server accepted the request
+        if (timing === 'before failure') outbox.seen(stale.events, stale.mids);
+        throw new Error('LAN dropped');
+      };
+      const lossy = new GenesisClient(pairing, random, lost);
+      await assert.rejects(outbox.send(text, (t, mid) => lossy.send(t, mid), '', () => { receipts += 1; }),
+        (e: unknown) => e instanceof ProtocolError && e.kind === 'network');
+      if (timing === 'after failure') outbox.seen(stale.events, stale.mids);
+      await idle(a);
+      assert.equal(receipts, 0, 'other phone is not a receipt for this send');
+      assert.deepEqual(await outbox.send(text, (t, mid) => a.send(t, mid)), { ok: true });
+      await idle(a);
+      const recovered = await a.events(0, 0);
+      assert.equal(recovered.events.filter((e) => e.type === 'user' && e.text === text).length,
+        2, 'one turn per phone, not an extra turn from the retry');
+      assert.deepEqual(recovered.mids, [otherMid, 'phone-a-mid-1']);
+      // Once the direct response is received a deliberate new send is new.
+      await outbox.send(text, (t, mid) => a.send(t, mid));
+      await idle(a);
+      const final = await a.events(0, 0);
+      assert.equal(final.events.filter((e) => e.type === 'user' && e.text === text).length, 3);
+      assert.deepEqual(final.mids, [otherMid, 'phone-a-mid-1', 'phone-a-mid-2']);
+    } finally {
+      stop();
+    }
+  });
+}
 
 test('a request error with the right key is not "re-pair", and does not lock the phone out', async () => {
   const { info, stop } = await startServer();

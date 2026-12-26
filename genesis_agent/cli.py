@@ -13,6 +13,7 @@ genesis_agent.cli — the `genesis` command.
     genesis export [PATH]   zip the project + a hand-over report (tests run now)
     genesis skills          library status
     genesis models          the model chain; `--refresh` re-scans, `--check` probes each
+    genesis models --free-quota  read OpenRouter's daily free counter (no inference)
     genesis update          is there a newer commit on the installed branch
     genesis budget [N]      token usage today + last N days (default 7)
     genesis serve           use Genesis from your phone (Android / iOS app)
@@ -71,6 +72,13 @@ _FIX_USAGE = """Употреба:
 
 def _models(args: list[str]) -> int:
     """`genesis models [--refresh] [--check]` — какво реално ще бъде извикано и в какъв ред."""
+    if "--free-quota" in args:
+        if args != ["--free-quota"]:
+            print("--free-quota се пуска самостоятелно, без --refresh или --check.")
+            return 2
+        from genesis_agent.free_quota import run
+        return run()
+
     from genesis_agent import free_models, model_check
     from genesis_agent.paths import CONFIG_PATH, config_problem
 
@@ -239,7 +247,7 @@ def _fix(args: list[str]) -> int:
 _CHAT_COMMANDS = ("chat", "-c", "--continue", "-r", "--resume")
 _SUB_OPTIONS: dict[str, tuple[str, ...]] = {
     "setup": (), "skills": (), "update": (),
-    "models": ("--refresh", "--check"),
+    "models": ("--refresh", "--check", "--free-quota"),
     "chat": ("-c", "--continue", "-r", "--resume"),
 }
 _SUB_USAGE = {
@@ -248,10 +256,11 @@ _SUB_USAGE = {
     "skills": "Употреба: genesis skills\n  състоянието на библиотеката с умения",
     "update": "Употреба: genesis update\n  има ли по-нов комит на инсталирания клон (само пита, "
               "не обновява — командата за обновяване се печата)",
-    "models": "Употреба: genesis models [--refresh] [--check]\n"
+    "models": "Употреба: genesis models [--refresh] [--check] | genesis models --free-quota\n"
               "  без опции   веригата от модели — какво ще бъде извикано и в какъв ред\n"
               "  --refresh   сканира наново безплатните модели на доставчиците\n"
-              "  --check     по една малка заявка до всеки модел от config.yaml",
+              "  --check     по една малка заявка до всеки модел от config.yaml\n"
+              "  --free-quota  само дневният брояч на OpenRouter :free, без заявка към модел",
     "chat": "Употреба: genesis [-c | --continue] [-r | --resume [N]]\n"
             "  -c, --continue   продължава последния разговор в тази папка\n"
             "  -r, --resume     избор на по-ранен разговор в тази папка (N — направо номерът му)",

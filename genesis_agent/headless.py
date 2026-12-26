@@ -12,7 +12,11 @@ the answer goes to stdout, so it can be piped. `--output-format json` (alias
 `--json`) prints one JSON object instead: the answer, ok/is_error/exit_code,
 the models that answered with their tokens (as the provider counted them),
 cost when the provider reports it, rounds, the files the turn changed and the
-errors. `stream-json` prints one JSON line per event while the turn runs and
+errors. `last_direct_pytest` is the latest observed direct pytest process
+receipt, or null if none was observed (not proof that no tests ran).
+Exit zero alone does not assert that any test passed.
+`tests_red` remains a claim-check warning, and `ok` describes the turn.
+`stream-json` prints one JSON line per event while the turn runs and
 the same result object last.
 Nobody is there to say yes: anything the sandbox would ask about is REFUSED
 unless --dangerously-allow is given. --plan runs in plan mode (nothing changes).
@@ -26,12 +30,16 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import sys
 import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from genesis_agent.shtab import Radar
 
 log = logging.getLogger("genesis.headless")
 
@@ -40,11 +48,14 @@ USAGE = """Употреба: genesis -p "задача" [--output-format text|jso
   stdin, ако е подаден (`cat лог | genesis -p "обясни"`), се добавя към задачата.
   `@път` в задачата прикача файла (или списъка на папката).
   --output-format json  един JSON обект на stdout (и при грешка): result, is_error,
-                       exit_code, models, usage, cost_usd, rounds, files, errors;
+                       exit_code, models, usage, cost_usd, rounds, files, errors,
+                       last_direct_pytest (последен директен pytest; не е присъда за тестовете);
                        напредъкът не се печата. --json е същото.
   --output-format stream-json  по един JSON ред на събитие (tool, warning, …),
                        накрая същият обект с "type": "result"
+  cost_coverage        брои записите с/без цена; cost_usd е известният сбор, не сметка
   --plan               режим план: само чете и планира, нищо не променя
+  --shtab              изпраща име на проект и обобщени показатели до Щабът 2
   --cwd ПАПКА          работната папка (по подразбиране текущата)
   --dangerously-allow  рисковите действия се изпълняват без питане (иначе се отказват)"""
 
@@ -73,6 +84,8 @@ def _parse(argv: list[str]) -> dict[str, Any] | str:
             opts["format"] = value
         elif a == "--plan":
             opts["plan"] = True
+        elif a == "--shtab":
+            opts["shtab"] = True
         elif a == "--dangerously-allow":
             opts["allow"] = True
         elif a == "--cwd":
@@ -99,6 +112,8 @@ class HeadlessUI:
         self.stream = stream
         self.answer = ""
         self.tools: list[dict[str, str]] = []
+        self.radar: Radar | None = None
+        self.last_direct_pytest: dict[str, int | str | None] | None = None
         self.warnings: list[str] = []
         self.question = ""
         self.spun = False
@@ -125,7 +140,13 @@ class HeadlessUI:
             self.event("assistant", text=text)
 
     def tool(self, name: str, result: str) -> None:
+        from genesis_agent.claim_check import direct_pytest_receipt
+        receipt = direct_pytest_receipt(name, result)
+        if receipt is not None:
+            self.last_direct_pytest = receipt
         self.tools.append({"name": name, "result": result[:2000]})
+        if self.radar:
+            self.radar.steps = len(self.tools)
         first = (result.strip().splitlines() or [""])[0][:160]
         self._err(f"· {name}: {first}")
         self.event("tool", name=name, result=result[:2000])
@@ -191,16 +212,21 @@ def _read_stdin() -> str:
     return text
 
 
-def _models_and_usage(entries: list[dict], estimated: tuple[int, int]) -> tuple[list[dict], dict, float | None]:
+def _models_and_usage(
+    entries: list[dict], estimated: tuple[int, int],
+) -> tuple[list[dict], dict, float | None, dict[str, int]]:
     """Моделите, токените и цената на хода от записите на budget.record_usage.
 
     Без нито един запис (доставчик без `usage` в отговора) токените са
     оценката на чата (count_usage, ~4 знака на токен) и `estimated` е true —
-    иначе скрипт, който сумира разхода, би видял нула."""
+    иначе скрипт, който сумира разхода, би видял нула.
+    Цената е само сбор на известните стойности; coverage брои записите,
+    не всички заявки, и не доказва реална сметка или безплатен ход."""
     by_model: dict[tuple[str, str], dict[str, Any]] = {}
     usage = {"input_tokens": 0, "output_tokens": 0, "cached_read_tokens": 0,
              "cached_write_tokens": 0, "estimated": False}
     cost: float | None = None
+    priced = 0
     for e in entries:
         key = (str(e.get("provider") or "?"), str(e.get("model") or "?"))
         row = by_model.setdefault(key, {"provider": key[0], "model": key[1], "calls": 0,
@@ -213,11 +239,21 @@ def _models_and_usage(entries: list[dict], estimated: tuple[int, int]) -> tuple[
         usage["output_tokens"] += completion
         usage["cached_read_tokens"] += int(e.get("cached_read_tokens") or 0)
         usage["cached_write_tokens"] += int(e.get("cached_write_tokens") or 0)
-        if isinstance(e.get("cost_usd"), (int, float)):
-            cost = (cost or 0.0) + float(e["cost_usd"])
+        amount = e.get("cost_usd")
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            try:
+                value = float(amount)
+            except OverflowError:
+                continue
+            if math.isfinite(value) and value >= 0:
+                cost = (cost or 0.0) + value
+                priced += 1
     if not entries and any(estimated):
         usage.update(input_tokens=estimated[0], output_tokens=estimated[1], estimated=True)
-    return list(by_model.values()), usage, (round(cost, 6) if cost is not None else None)
+    coverage = {"recorded_entries": len(entries), "with_cost": priced,
+                "without_cost": len(entries) - priced}
+    subtotal = round(cost, 6) if cost is not None and math.isfinite(cost) else None
+    return list(by_model.values()), usage, subtotal, coverage
 
 
 def _shown(path: str, cwd: Path) -> str:
@@ -295,6 +331,11 @@ def run(argv: list[str]) -> int:
     turns_before = edit_history.recorded()
     entries: list[dict] = []
     try:
+        if opts.get("shtab"):
+            from genesis_agent.shtab import connect
+            ui.radar = connect(cwd, bool(opts["plan"]))
+            if ui.radar:
+                ui.radar.start()
         # Веригата от модели и инструментите печатат на stdout ([Brain] …) — по
         # време на хода stdout е stderr, за да остане истинският чист за отговора.
         with contextlib.redirect_stdout(sys.stderr), budget.collect() as entries:
@@ -338,31 +379,27 @@ def run(argv: list[str]) -> int:
         answer.lstrip().startswith(("[Грешка", "Error:"))
     code = 130 if error.startswith("прекъснато") else (3 if ui.question and not failed else
                                                         1 if failed else 0)
+    if fmt == "text" and not ui.radar:
+        return _print_answer(error, chain_errors, ui, answer, out, code)
+    models, usage, cost, coverage = _models_and_usage(
+        entries, (gta.total_input_tokens - tokens_before[0], gta.total_output_tokens - tokens_before[1]))
+    changes = edit_history.last_changes() if edit_history.recorded() > turns_before else \
+        {"created": [], "edited": [], "deleted": []}
+    seconds = time.monotonic() - started
+    if ui.radar:
+        ui.radar.finish(code, ui.last_direct_pytest, changes, cost, coverage, seconds)
     if fmt == "text":
-        if error and not (error in chain_errors and not ui.quiet):   # вече казана в warn()
-            print(f"❌ {error}", file=sys.stderr)
-        # В терминал — без ESC последователности от отговора (terminal_text,
-        # 2026-11-05); в pipe/файл текстът остава какъвто е, за скриптовете.
-        if getattr(out, "isatty", lambda: False)():
-            from genesis_agent.terminal_text import safe
-            answer = safe(answer)
-        print(answer, file=out)
-        return code
+        return _print_answer(error, chain_errors, ui, answer, out, code)
 
     errors = list(dict.fromkeys(x for x in (error, cut, red, crashed, *chain_errors) if x))
     if failed and not errors:
         errors = ["няма отговор" if not answer.strip() else answer.strip().splitlines()[0][:300]]
-    models, usage, cost = _models_and_usage(
-        entries, (gta.total_input_tokens - tokens_before[0], gta.total_output_tokens - tokens_before[1]))
-    # Само ако ТОЗИ ход е записал промени: иначе last_changes е на предишен ход.
-    changes = edit_history.last_changes() if edit_history.recorded() > turns_before else \
-        {"created": [], "edited": [], "deleted": []}
-    seconds = time.monotonic() - started
     result = {"type": "result", "ok": code == 0, "is_error": code in (1, 130), "exit_code": code,
               "result": answer, "question": ui.question or None,
               "error": error or cut or red or crashed or None, "errors": errors, "tests_red": bool(red),
+              "last_direct_pytest": ui.last_direct_pytest,
               "tools": [t["name"] for t in ui.tools], "warnings": ui.warnings,
-              "models": models, "usage": usage, "cost_usd": cost, "rounds": rounds,
+              "models": models, "usage": usage, "cost_usd": cost, "cost_coverage": coverage, "rounds": rounds,
               "files": {k: [_shown(p, cwd) for p in v] for k, v in changes.items()},
               "workspace": str(cwd), "plan": bool(opts["plan"]),
               "seconds": round(seconds, 1), "duration_ms": int(seconds * 1000)}
@@ -371,4 +408,14 @@ def run(argv: list[str]) -> int:
     # UnicodeEncodeError, а CLI (errors=replace) печаташе `?.txt`; escape-нат
     # (\udcff) е валиден JSON и json.loads го връща същия (одит 2026-10-21).
     print(json.dumps(result, ensure_ascii=True), file=out, flush=True)
+    return code
+
+
+def _print_answer(error: str, chain_errors: list[str], ui: HeadlessUI, answer: str, out: Any, code: int) -> int:
+    if error and not (error in chain_errors and not ui.quiet):
+        print(f"❌ {error}", file=sys.stderr)
+    if getattr(out, "isatty", lambda: False)():
+        from genesis_agent.terminal_text import safe
+        answer = safe(answer)
+    print(answer, file=out)
     return code

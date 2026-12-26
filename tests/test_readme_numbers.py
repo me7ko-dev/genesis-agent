@@ -26,9 +26,9 @@ def test_the_skill_count_in_the_readme_is_the_real_one() -> None:
 def test_the_claude_prices_in_the_readme_are_the_ones_charged() -> None:
     from genesis_agent.anthropic_spend import PRICES
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    opus, sonnet = PRICES["claude-opus-5-5"], PRICES["claude-sonnet-5-5"]
-    assert f"Opus 5.5 ${opus[0]:g}/${opus[1]:g}" in readme
-    assert f"Sonnet 5.5\n${sonnet[0]:g}/${sonnet[1]:g}" in readme.replace("Sonnet 5.5 $", "Sonnet 5.5\n$")
+    opus, sonnet = PRICES["claude-opus-5-6"], PRICES["claude-sonnet-5-6"]
+    assert f"Opus 5.6 ${opus[0]:g}/${opus[1]:g}" in readme
+    assert f"Sonnet 5.6\n${sonnet[0]:g}/${sonnet[1]:g}" in readme.replace("Sonnet 5.6 $", "Sonnet 5.6\n$")
     # Одит 2026-11-10: Sonnet 5.5 чете от кеша за $0.10, не колкото Opus 5.5.
     assert f"четене от кеша ${opus[2]:.2f} и ${sonnet[2]:.2f}" in readme
 

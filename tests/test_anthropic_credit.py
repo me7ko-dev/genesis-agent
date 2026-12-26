@@ -215,29 +215,43 @@ HI = [{"role": "user", "content": "здравей"}]
 
 # ── 1. моделите ──────────────────────────────────────────────────────────────
 
-def test_premium_models_are_opus_5_5_xhigh_and_sonnet_5_5_high() -> None:
+def test_premium_models_are_opus_5_6_xhigh_and_sonnet_5_6_high() -> None:
     paid = [(c["model"], c["effort"]) for c in brain._load_premium_chain()
             if c["provider"] == "anthropic"]
-    assert paid == [("claude-opus-5-5", "xhigh"), ("claude-sonnet-5-5", "high")]
+    assert paid == [("claude-opus-5-6", "xhigh"), ("claude-sonnet-5-6", "high")]
 
 
 def test_without_the_live_list_the_menu_and_the_key_check_offer_the_current_models() -> None:
     import genesis_terminal_agent as gta
     from genesis_agent import setup_wizard
-    assert gta.FALLBACKS["anthropic"][:2] == ["claude-opus-5-5", "claude-sonnet-5-5"]
-    assert not {"claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"} & set(gta.FALLBACKS["anthropic"])
+    assert gta.FALLBACKS["anthropic"][:2] == ["claude-opus-5-6", "claude-sonnet-5-6"]
+    assert not {"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"} & set(gta.FALLBACKS["anthropic"])
     probe = next(p for p in setup_wizard.PAID_PROVIDERS if p[0] == "ANTHROPIC_API_KEY")
     assert probe[-1] in gta.FALLBACKS["anthropic"]
 
 
-@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+def test_every_claude_model_genesis_offers_has_a_price() -> None:
+    """2026-12-26: Opus 5.6 и Sonnet 5.6 идваха от живия списък на /model без ред в
+    PRICES — с таван се отказваха, без таван разходът им не се записваше."""
+    import genesis_terminal_agent as gta
+    from genesis_agent import anthropic_spend, setup_wizard
+    offered = {c["model"] for c in brain._load_premium_chain() if c["provider"] == "anthropic"}
+    offered |= set(gta.FALLBACKS["anthropic"])
+    offered |= {p[-1] for p in setup_wizard.PAID_PROVIDERS if p[0] == "ANTHROPIC_API_KEY"}
+    offered |= {m for m in brain._ADAPTIVE_EFFORT_MODELS if m.startswith("claude-")}
+    assert {m for m in offered if anthropic_spend.price_of(m) is None} == set()
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
+                                   "claude-opus-5-5", "claude-sonnet-5-5"])
 def test_the_current_models_get_adaptive_thinking_and_effort(model) -> None:
     assert brain._supports_adaptive_effort(model)
 
 
-@pytest.mark.parametrize("model,effort", [("claude-opus-5-5", "xhigh"), ("claude-sonnet-5-5", "high")])
+@pytest.mark.parametrize("model,effort", [("claude-opus-5-6", "xhigh"), ("claude-sonnet-5-6", "high"),
+                                          ("claude-opus-5-5", "xhigh"), ("claude-sonnet-5-5", "high")])
 def test_the_request_carries_nothing_the_new_models_reject(sdk, monkeypatch, model, effort) -> None:
-    """Opus 5.5 и Sonnet 5.5: thinking не се изключва (400), budget_tokens — 400,
+    """Opus и Sonnet 5.5/5.6: thinking не се изключва (400), budget_tokens — 400,
     принудителен tool_choice — 400, prefill (последен ход assistant) — 400, а от
     2026-10-21 temperature/top_p/top_k — 400 на всеки модел."""
     monkeypatch.delenv("GENESIS_EFFORT", raising=False)
@@ -278,6 +292,10 @@ def test_the_cost_of_one_response_follows_the_price_table() -> None:
     want = (1000 * 4 + 2000 * 20 + 10_000 * 0.20 + 1000 * 4 * 1.25 + 3000 * 4 * 2) / 1e6
     assert s.usage_cost("claude-opus-5-5", usage) == pytest.approx(want)
     assert s.usage_cost("claude-sonnet-5-5", Usage(inp=1_000_000)) == pytest.approx(2.0)
+    # 5.6 е на цената на 5.5, вкл. кеша (ценоразписът, 2026-12-26).
+    assert s.usage_cost("claude-opus-5-6", usage) == pytest.approx(want)
+    assert s.usage_cost("claude-sonnet-5-6", Usage(
+        inp=1_000_000, out=1_000_000, read=1_000_000)) == pytest.approx(2.0 + 10.0 + 0.10)
     assert s.usage_cost("claude-opus-5", Usage(read=1_000_000)) == pytest.approx(0.50)
     assert s.usage_cost("claude-fable-5-1", Usage(out=1_000_000)) == pytest.approx(50.0)
     assert s.usage_cost("claude-haiku-5-5", Usage(inp=10_000, out=1000)) == pytest.approx(
@@ -701,13 +719,13 @@ def test_the_budget_report_skips_a_damaged_cost() -> None:
 
 
 def test_the_max_quality_chain_stops_at_the_cap_too(chain, sdk, monkeypatch) -> None:
-    """`genesis fix --max` / GENESIS_QUALITY=max: Opus 5.5 и Sonnet 5.5 отпред —
+    """`genesis fix --max` / GENESIS_QUALITY=max: Opus 5.6 и Sonnet 5.6 отпред —
     същата проверка в Brain._call, без нито една платена заявка."""
     monkeypatch.setenv("GENESIS_ANTHROPIC_MAX_USD", "1")
     spend().add(1.0, "claude-opus-5-5")
     b = brain.Brain(quality="max", use_local=False)
     assert [c["model"] for c in b.premium if c["provider"] == "anthropic"] == [
-        "claude-opus-5-5", "claude-sonnet-5-5"]
+        "claude-opus-5-6", "claude-sonnet-5-6"]
     assert b.complete(HI).raw_text == "от безплатния"
     assert sdk.calls == []
 
@@ -719,6 +737,6 @@ def test_the_readme_explains_the_prepaid_key() -> None:
     assert "Claude с API ключ (предплатен кредит)" in text
     section = text.split("Claude с API ключ (предплатен кредит)", 1)[1][:3000]
     for needle in ("~/.genesis/.env", "pipx inject genesis-agent anthropic",
-                   "GENESIS_START_PROVIDER=anthropic", "GENESIS_START_MODEL=claude-sonnet-5-5",
+                   "GENESIS_START_PROVIDER=anthropic", "GENESIS_START_MODEL=claude-sonnet-5-6",
                    "GENESIS_ANTHROPIC_MAX_USD=95", "/doctor", "$0.78"):
         assert needle in section, needle

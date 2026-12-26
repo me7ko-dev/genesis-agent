@@ -35,7 +35,9 @@ export function useGenesis(pairing: Pairing) {
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [phone, setPhone] = useState<PhoneState>(NO_STATE);
-  const [error, setError] = useState('');
+  const [errorState, setErrorState] = useState<{ text: string; owner?: object }>({ text: '' });
+  const error = errorState.text;
+  const setError = useCallback((text: string) => setErrorState({ text }), []);
   const [active, setActive] = useState(AppState.currentState === 'active');
   const lastSeq = useRef(0);
   const epoch = useRef('');
@@ -116,7 +118,7 @@ export function useGenesis(pairing: Pairing) {
     };
   }, [client, outbox, busyGate, active, fail]);
 
-  const act = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+  const act = useCallback(async <T,>(fn: () => Promise<T>, onError: (text: string) => void = setError): Promise<T | null> => {
     setError('');
     const noPoll = busyGate.since();
     try {
@@ -131,10 +133,10 @@ export function useGenesis(pairing: Pairing) {
       // 2026-10-11: „cannot reach http://…“ и „server error 413“ стигаха
       // до оператора дословно).
       console.warn('genesis:', e instanceof Error ? e.message : String(e));
-      setError(errorText(e));
+      onError(errorText(e));
       return null;
     }
-  }, [fail, busyGate]);
+  }, [fail, busyGate, setError]);
 
   const features = useMemo(() => ({
     voice: hasFeature(status, 'voice'),
@@ -145,7 +147,7 @@ export function useGenesis(pairing: Pairing) {
   // `images` — снимките над полето (2026-10-15). Проверката на сървъра се прави
   // и тук: 10 MiB не пътуват, за да чуем „не“. Повторният опит носи същия `mid`
   // само със същите снимки (outbox, `attachments`).
-  const send = useCallback(async (text: string, images: readonly OutgoingImage[] = []) => {
+  const send = useCallback(async (text: string, images: readonly OutgoingImage[] = [], onAccepted?: () => void) => {
     if (outbox.sending) return false;
     if (messageLength(text) > MAX_MESSAGE) {
       setError(replyErrorText('too_long'));
@@ -160,21 +162,34 @@ export function useGenesis(pairing: Pairing) {
     }
     setSending(true);
     const allowBusy = busyGate.sending();
+    const owner = {};
+    let accepted = false;
+    const accept = () => {
+      if (accepted) return;
+      accepted = true;
+      // Do not remove an unrelated error which appeared while awaiting receipt.
+      setErrorState((cur) => cur.owner === owner ? { text: '' } : cur);
+      onAccepted?.();
+    };
     try {
       const reply = await act(() => outbox.send(text, (t, mid) => client.send(t, mid, images),
-                                                images.map((i) => i.id).join(',')));
-      if (reply && !reply.ok) {
+                                                images.map((i) => i.id).join(','), accept),
+                              (message) => {
+                                if (!accepted) setErrorState({ text: message, owner });
+                              });
+      if (reply && !reply.ok && !accepted) {
         setError(sendErrorText(reply));
         return false;
       }
       // Бърз ход (/todos, /plan) може да е свършил преди този отговор — тогава
       // допитването вече е казало busy = false и то важи (одит 2026-10-27).
       if (reply && allowBusy()) setBusy(true);
-      return !!reply;
+      if (reply?.ok) accept();
+      return accepted;
     } finally {
       setSending(false);
     }
-  }, [act, client, outbox, busyGate, features.images, limits]);
+  }, [act, client, outbox, busyGate, features.images, limits, setError]);
 
   // Гласът (2026-10-15): говор → текст за полето (НЕ се праща сам) и
   // отговор → mp3. null — грешката вече е на екрана.

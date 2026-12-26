@@ -235,6 +235,40 @@ def test_json_cost_is_the_sum_the_provider_reported(ws, monkeypatch, capsys) -> 
     assert json.loads(capsys.readouterr().out)["cost_usd"] == 0.02
 
 
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+@pytest.mark.parametrize(("prices", "subtotal", "priced"), [
+    ([0, None], 0, 1),
+    ([0.0125, None], 0.0125, 1),
+    ([0, 0.0125], 0.0125, 2),
+    ([None, None], None, 0),
+    ([float("nan"), 0], 0, 1),
+    ([float("inf"), 0.0125], 0.0125, 1),
+    ([-1, None], None, 0),
+    ([1e308, 1e308], None, 2),
+])
+def test_cost_coverage_reports_recorded_rows_not_total_bill(ws, monkeypatch, capsys, fmt, prices, subtotal, priced):
+    from genesis_agent import budget
+    monkeypatch.setattr(budget, "LOG_PATH", ws / "usage.jsonl")
+    usage = iter([("openrouter", "fixture", 100, 5,
+                   {} if price is None else {"cost_usd": price}) for price in prices])
+    _script_with_usage(monkeypatch, [("", [_call("READ_FILE", {"path": "app.py"})]), ("hi", None)], usage)
+    assert headless.run(["x", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert data["cost_usd"] == subtotal
+    assert data["cost_coverage"] == {"recorded_entries": 2, "with_cost": priced,
+                                     "without_cost": 2 - priced}
+
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_cost_coverage_no_records_is_not_free(ws, monkeypatch, capsys, fmt):
+    _script(monkeypatch, [("hi", None)])
+    assert headless.run(["x", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert data["cost_usd"] is None
+    assert data["cost_coverage"] == {"recorded_entries": 0, "with_cost": 0, "without_cost": 0}
+
+
 def test_json_without_provider_usage_says_the_tokens_are_estimated(ws, monkeypatch, capsys) -> None:
     def fake(messages, tools=None):
         gta.count_usage(None, messages, "отговор " * 40)   # както ask_genesis без usage
@@ -369,3 +403,75 @@ def test_no_model_is_said_once_in_text_mode(ws, monkeypatch, capsys) -> None:
     err = capsys.readouterr().err
     assert err.count("цялата верига е изчерпана") == 1, err
     assert "❌ [Грешка: цялата верига е изчерпана]" in err
+
+
+@pytest.mark.parametrize(("body", "command", "runner_rc"), [
+    (None, None, None),
+    ("def test_fixture(): assert False\n", "python -m pytest -q test_fixture.py", 1),
+    ("def test_fixture(): assert True\n", "python -m pytest -q test_fixture.py", 0),
+    ("# no tests\n", "python -m pytest -q test_fixture.py", 5),
+])
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_direct_pytest_turn_status_is_not_a_test_result(ws, monkeypatch, capsys, body, command, runner_rc, fmt):
+    if body is not None:
+        (ws / "test_fixture.py").write_text(body, encoding="utf-8")
+    replies = ([("", [_call("RUN_CMD", {"command": command})])] if command else [])
+    seen = _script(monkeypatch, replies + [("Проверката приключи.", None)] * 4)
+    code = headless.run(["провери", "--output-format", fmt, "--cwd", str(ws)])
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert code == 0 and data["ok"] and not data["tests_red"], data
+    if runner_rc is None:
+        assert data["last_direct_pytest"] is None
+    else:
+        outcome = {0: "exit_zero", 1: "nonzero_exit", 5: "no_tests_collected"}[runner_rc]
+        assert data["last_direct_pytest"] == {"exit_code": runner_rc, "outcome": outcome}
+        results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
+        assert any(f"(rc={runner_rc})" in r for r in results), results
+
+@pytest.mark.parametrize(("name", "result", "expected"), [
+    ("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=None)", {"exit_code": None, "outcome": "incomplete"}),
+    ("RUN_CMD", "[RUN_CMD: pytest -q | tail]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q && echo ok]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q]\nDENIED", None),
+    ("RUN_CMD", "[RUN_BG: pytest -q]", None),
+    ("RUN_CMD", "[RUN_CMD: pytest --collect-only]  (rc=0)", None),
+    ("READ_FILE", "[RUN_CMD: pytest -q]  (rc=0)", None),
+    ("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=0)\n4 skipped", {"exit_code": 0, "outcome": "exit_zero"}),
+])
+def test_direct_pytest_receipt_rejects_non_attributable_results(name, result, expected):
+    from genesis_agent.claim_check import direct_pytest_receipt
+    assert direct_pytest_receipt(name, result) == expected
+
+
+def test_latest_direct_pytest_receipt_ignores_ambiguous_later_commands():
+    ui = headless.HeadlessUI(quiet=True)
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=1)\n1 failed")
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q]  (rc=5)\nno tests ran")
+    ui.tool("RUN_CMD", "[RUN_CMD: pytest -q | tail]  (rc=0)\n1 passed")
+    assert ui.last_direct_pytest == {"exit_code": 5, "outcome": "no_tests_collected"}
+
+
+@pytest.mark.parametrize("inspection", [
+    "--setup-plan", "--setup-only", "--fixtures", "--funcargs", "--fixtures-per-test",
+    "--markers", "-V", "-VV", "--cache-show", "--cache-show=lastfailed",
+    "--collect-only", "--setup-show",
+])
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_inspection_does_not_replace_direct_pytest_failure(ws, monkeypatch, capsys, inspection, fmt):
+    (ws / "test_fixture.py").write_text(
+        "from pathlib import Path\n"
+        "def test_fixture():\n"
+        "    with Path('ran.txt').open('a') as f: f.write('x')\n"
+        "    assert False\n", encoding="utf-8")
+    commands = ["python -m pytest -q test_fixture.py", f"python -m pytest -q {inspection} test_fixture.py"]
+    seen = _script(monkeypatch, [
+        ("", [_call("RUN_CMD", {"command": cmd}, f"c{i}")]) for i, cmd in enumerate(commands)
+    ] + [("Проверката приключи.", None)] * 4)
+    assert headless.run(["провери", "--output-format", fmt, "--cwd", str(ws)]) == 0
+    data = json.loads(capsys.readouterr().out.splitlines()[-1])
+    is_run = inspection == "--setup-show"
+    results = [m["content"] for m in seen[-1] if m.get("role") == "tool"]
+    assert len(results) == 2, results
+    assert "(rc=1)" in results[0] and f"(rc={int(is_run)})" in results[1], results
+    assert (ws / "ran.txt").read_text() == ("xx" if is_run else "x")
+    assert data["last_direct_pytest"] == {"exit_code": 1, "outcome": "nonzero_exit"}

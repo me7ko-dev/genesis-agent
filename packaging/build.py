@@ -267,6 +267,8 @@ def smoke(exe: Path) -> None:
         run("-c", SANDBOX_CHECK, expect="sandbox-ok")
         run("-c", "import genesis_terminal_agent", expect="")
         run("-c", SERVE_CHECK, expect="serve-ok web" if WEB.joinpath("index.html").is_file() else "serve-ok")
+        if WEB.joinpath("index.html").is_file():
+            run(str(ROOT / "packaging" / "web_check.py"), expect="phone-web-ok")
         run("serve", "--help", expect="genesis serve")
         media = media_packages()
         if media:
