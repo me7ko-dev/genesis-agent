@@ -9,12 +9,17 @@ import type { OutgoingImage, ServerLimits, StatusReply } from './protocol';
 
 // ── какво поддържа компютърът ───────────────────────────────────────────────
 
-export type Feature = 'voice' | 'images';
+export type Feature = 'voice' | 'images' | 'dictation_disabled';
 
 /** Всеки бутон за снимка или глас е зад флага от `status`: приложението
  *  работи и срещу по-стар `genesis serve`, който не ги знае (2026-10-15). */
 export function hasFeature(status: Pick<StatusReply, 'features'> | null | undefined, feature: Feature): boolean {
   return Array.isArray(status?.features) && status.features.includes(feature);
+}
+
+/** Old servers with voice and no new flag retain dictation. Playback is separate. */
+export function canDictate(status: Pick<StatusReply, 'features'> | null | undefined): boolean {
+  return hasFeature(status, 'voice') && !hasFeature(status, 'dictation_disabled');
 }
 
 /** Колкото казва remote_server.hello (2026-10-15). */

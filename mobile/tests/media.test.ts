@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline';
 
 import { toChatItems } from '../src/lib/chat.ts';
 import {
-  appendDictation, base64Bytes, checkImages, DEFAULT_LIMITS, envelopeBytes, fitSize, formatClock, hasFeature, imageName,
+  canDictate, appendDictation, base64Bytes, checkImages, DEFAULT_LIMITS, envelopeBytes, fitSize, formatClock, hasFeature, imageName,
   imagesLeft, lastSeqOf, limitsFrom, MAX_RECORDING_MS, MAX_SIDE, nextQuality, recordingMime, replyToRead, stripDataUrl,
   TARGET_IMAGE_BYTES, webMicAvailable,
 } from '../src/lib/media.ts';
@@ -422,4 +422,24 @@ test('a long recording goes as a large envelope', async () => {
   } finally {
     stop();
   }
+});
+
+
+test('dictation availability is separate from playback and compatible with older servers', () => {
+  assert.equal(canDictate(null), false);
+  assert.equal(canDictate({ features: ['voice'] }), true);
+  assert.equal(canDictate({ features: ['voice', 'dictation_disabled'] }), false);
+  assert.equal(hasFeature({ features: ['voice', 'dictation_disabled'] }, 'voice'), true);
+  assert.equal(canDictate({ features: ['images'] }), false);
+});
+
+test('live strict status disables dictation while playback still works', async () => {
+  const strict = await startServer(['--strict-dictation']);
+  try {
+    const client = new GenesisClient(parsePairingUrl(strict.info.url)!, random);
+    const status = await client.status();
+    assert.equal(hasFeature(status, 'voice'), true);
+    assert.equal(canDictate(status), false);
+    assert.equal((await client.speak('Готово.')).ok, true);
+  } finally { strict.stop(); }
 });

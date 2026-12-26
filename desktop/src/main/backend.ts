@@ -13,7 +13,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { checkImages, limitsFrom, TRANSCRIBE_TIMEOUT_MS, VOICE_TIMEOUT_MS, type ImageAttachment } from '../shared/media';
+import { canDictate, checkImages, limitsFrom, TRANSCRIBE_TIMEOUT_MS, VOICE_TIMEOUT_MS, type ImageAttachment } from '../shared/media';
 import { compactDeltas } from '../shared/stream';
 import type { BackendState, CommandResult, EventsBatch, GenesisEvent, SendResult, SpeakResult, TranscribeResult } from '../shared/types';
 import { guardedFolder } from '../shared/workspace';
@@ -301,6 +301,7 @@ export class Backend extends EventEmitter {
                  workspaceGuard: guardedFolder(this.state.workspace, homedir()),
                  commands: !!s.features?.includes('commands'),
                  images: !!s.features?.includes('images'), voice: !!s.features?.includes('voice'),
+                 dictation: canDictate(s.features),
                  limits: limitsFrom(s.limits) });
     } catch {
       /* the next poll will tell */
@@ -346,6 +347,17 @@ export class Backend extends EventEmitter {
    *  оператора (GENESIS_VOICE_LANGUAGE, по подразбиране bg). */
   async transcribe(mime: string, data: string): Promise<TranscribeResult> {
     if (!this.state.voice) return { ok: false, error: 'unknown_op' };
+    const client = this.client;
+    if (!client) return { ok: false, error: 'not_ready' };
+    // Do not upload audio based on a stale capability from a prior session.
+    try {
+      const current = await client.call<{ features?: string[] }>('status');
+      if (client !== this.client || !canDictate(current.features)) {
+        return { ok: false, error: 'stt_failed', detail: 'Диктовката е недостъпна. Използвай текст.' };
+      }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
     return this.voiceOp<TranscribeResult>('transcribe', { mime, data }, TRANSCRIBE_TIMEOUT_MS);
   }
 

@@ -6,6 +6,10 @@
  * Тук няма DOM и Electron — само чисти функции, за `npm test`.
  */
 
+export function canDictate(features: unknown): boolean {
+  return Array.isArray(features) && features.includes('voice') && !features.includes('dictation_disabled');
+}
+
 /** Какво казва `hello`/`status` в "limits"; по-старият агент не казва нищо. */
 export type MediaLimits = { images: number; images_bytes: number; body: number; large_body: number };
 

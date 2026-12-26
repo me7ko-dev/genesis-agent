@@ -14,7 +14,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { GenesisClient, ProtocolError } from '../src/main/protocol.ts';
 import { allowPermission } from '../src/main/permissions.ts';
 import {
-  base64Bytes, baseMime, checkImages, clock, DEFAULT_LIMITS, fitSize, imageErrorText, imageMimeOf, limitsFrom,
+  canDictate, base64Bytes, baseMime, checkImages, clock, DEFAULT_LIMITS, fitSize, imageErrorText, imageMimeOf, limitsFrom,
   lengthHint, MAX_MESSAGE, messageLength, micErrorText, pastedName, recorderMime, replyToSpeak, sanitizeImages,
   sendErrorText, speechText, takeImages, voiceErrorText, MAX_SPEAK_CHARS,
 } from '../src/shared/media.ts';
@@ -266,4 +266,13 @@ test('Desktop sends pictures, dictation and speech through the real server', asy
   } finally {
     stop();
   }
+});
+
+
+test('dictation availability is separate from playback and compatible with older servers', () => {
+  assert.equal(canDictate(undefined), false);
+  assert.equal(canDictate(['voice']), true);
+  assert.equal(canDictate(['voice', 'dictation_disabled']), false);
+  assert.equal(canDictate(['images']), false);
+  assert.equal(canDictate('voice'), false);
 });

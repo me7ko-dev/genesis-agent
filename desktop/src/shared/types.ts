@@ -77,6 +77,7 @@ export type BackendState = {
   /** "features" of `status` (2026-10-15): `send` takes "images"; `transcribe`/`speak` work. */
   images?: boolean;
   voice?: boolean;
+  dictation?: boolean;
   limits?: MediaLimits;
 };
 

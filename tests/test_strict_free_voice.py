@@ -78,3 +78,23 @@ def test_transcription_respects_strict_free(entry, setting, backends, tmp_path, 
         else:
             assert calls[0].endswith("/audio/transcriptions")
             assert keys == [True]
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_dictation_capability_does_not_remove_playback(strict, monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1" if strict else "0")
+    session, _ = _session()
+    server = rs.RemoteServer(KEY, session, name="fixture", voice=True)
+    assert "voice" in server.hello()["features"]
+    assert ("dictation_disabled" in server.hello()["features"]) is strict
+
+
+def test_strict_listen_does_not_start_capture(monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    lines = []
+    captures = []
+    def capture(*args, **kwargs):
+        captures.append(True)
+        return b""
+    assert voice.listen_flow(out=lines.append, cfg=voice.Settings(), capture=capture) is None
+    assert captures == []
+    assert any("строгия безплатен режим" in line for line in lines)

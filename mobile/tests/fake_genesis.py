@@ -6,6 +6,7 @@ Prints one JSON line {"port": N, "url": pairing URL} and serves until killed.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -20,6 +21,8 @@ KEY = bytes(range(32))
 
 
 def main() -> None:
+    if "--strict-dictation" in sys.argv:
+        os.environ["GENESIS_STRICT_FREE_CLOUD"] = "1"
     session: rs.RemoteSession
     workspace = Path(tempfile.mkdtemp(prefix="genesis-fake-"))
     # One saved conversation of this folder, for /resume (2026-10-15).

@@ -43,7 +43,9 @@ export type Recording = { mime: string; data: string };
  * Спира сам на 2 минути (таванът на сървъра). Докато записва, възпроизвеждането
  * е спряно (stopPlayback), иначе микрофонът чува собствения отговор.
  */
-export function useRecorder(onFull: () => void) {
+export function useRecorder(onFull: () => void, allowed = true) {
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
   const recorder = useAudioRecorder(SPEECH);
   const state = useAudioRecorderState(recorder, 250);
   const [recording, setRecording] = useState(false);
@@ -59,16 +61,26 @@ export function useRecorder(onFull: () => void) {
   }, [full]);
 
   const start = useCallback(async (): Promise<string | null> => {
-    if (busy.current || recording) return null;
+    if (busy.current || recording || !allowedRef.current) return null;
     busy.current = true;
     try {
       stopPlayback();
       const permission = await requestRecordingPermissionsAsync();
+      if (!allowedRef.current) return null;
       if (!permission.granted) return 'Няма достъп до микрофона — разреши го в настройките на телефона.';
       // iOS: allowsRecording превключва сесията в PlayAndRecord — само докато
       // записваме, иначе отговорите вървят тихо през слушалката.
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      if (!allowedRef.current) {
+        await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+        return null;
+      }
       await recorder.prepareToRecordAsync();
+      if (!allowedRef.current) {
+        await recorder.stop().catch(() => undefined);
+        await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+        return null;
+      }
       recorder.record();
       setRecording(true);
       return null;
