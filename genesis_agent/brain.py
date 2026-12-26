@@ -59,6 +59,7 @@ from genesis_agent.paths import (
 from genesis_agent.tool_schemas import (
     blank_thinking,
     load_tool_arguments,
+    name_offered_tools,
     open_block_tag,
 )
 
@@ -3087,7 +3088,8 @@ class Brain:
                             code = raw_text
                         self._log_usage()
                         return type("Obj", (object,), {"raw_text": raw_text, "code": code,
-                                                       "usage": self._last_usage, "tool_calls": tool_calls})
+                                                       "usage": self._last_usage,
+                                                       "tool_calls": name_offered_tools(tool_calls, tools)})
                     except requests.exceptions.RequestException as e:
                         only_unconfigured = False
                         sent_any = True
@@ -3210,7 +3212,8 @@ class Brain:
             (raw_text, tool_calls), usage, self.current = cut_hit
             print("  [Brain] ✂ всеки модел отряза tool_call на тавана → към цикъла")
             return type("Obj", (object,), {"raw_text": raw_text, "code": "",
-                                           "usage": usage, "tool_calls": tool_calls})
+                                           "usage": usage,
+                                           "tool_calls": name_offered_tools(tool_calls, tools)})
 
         # ПОСЛЕДНА РЕЗЕРВА: локалният собствен мозък — само ако облакът напълно
         # отказа (или изобщо няма конфигурирани облачни модели).

@@ -2829,7 +2829,8 @@ def _dispatch(name: str, arguments: dict) -> str:
                                         arguments.get("status", ""),
                                         arguments.get("next_step", ""))
             return _tool_task_list(arguments.get("status", "open"))
-        return f"[{name}] Непознат tool."
+        return (f"[{name}] Непознат tool. Наличните са: "
+                + ", ".join(t["function"]["name"] for t in FULL_TOOLS) + ".")
     except Exception as e:
         log.debug("инструментът %s гръмна", name, exc_info=True)
         return f"[{name}] Грешка при изпълнение: {e}"

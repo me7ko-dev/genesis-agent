@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from typing import Any
 
 FULL_TOOLS: list[dict] = [
     {
@@ -668,6 +669,19 @@ ARGUMENT_ALIASES = {
 
 def canonical_tool(name: str) -> str:
     return TOOL_ALIASES.get(name.lower(), name.upper())
+
+
+def name_offered_tools(calls: Any, offered: list[dict] | None) -> Any:
+    """Native извикванията с нашите имена (`bash` → RUN_CMD), но само към
+    предложен в заявката инструмент: explore няма RUN_CMD, а чужд MCP
+    инструмент `write` си остава той."""
+    names = {(t.get("function") or {}).get("name") for t in offered or []}
+    for call in calls or []:
+        fn = call.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name not in names and canonical_tool(name) in names:
+            fn["name"] = canonical_tool(name)
+    return calls
 
 
 def _tool_parameters(name: str) -> dict | None:

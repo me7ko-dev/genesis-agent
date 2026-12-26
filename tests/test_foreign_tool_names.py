@@ -111,3 +111,34 @@ def test_no_temporary_note_when_the_operator_chose_local(monkeypatch, capsys, lo
     monkeypatch.setattr(brain, "Brain", Fake)
     assert gta._ask_genesis([{"role": "user", "content": "направи файл"}])[0] == "да"
     assert ("Отговорено от" in capsys.readouterr().out) is shown
+
+
+def _native(name: str, args: str = "{}") -> list[dict]:
+    return [{"id": "c1", "type": "function", "function": {"name": name, "arguments": args}}]
+
+
+@pytest.mark.parametrize("name, offered, expected", [
+    ("bash", ["RUN_CMD", "READ_FILE"], "RUN_CMD"),
+    ("read_file", ["READ_FILE"], "READ_FILE"),
+    ("bash", ["READ_FILE"], "bash"),                 # само предложените: explore няма RUN_CMD
+    ("write", ["write", "WRITE_FILE"], "write"),     # чужд MCP инструмент със същото име
+    ("teleport", ["RUN_CMD"], "teleport"),
+])
+def test_native_calls_get_our_name_only_if_offered(name, offered, expected):
+    from genesis_agent.tool_schemas import name_offered_tools
+    tools = [{"type": "function", "function": {"name": n}} for n in offered]
+    assert name_offered_tools(_native(name), tools)[0]["function"]["name"] == expected
+
+
+def test_brain_returns_native_calls_with_our_names(monkeypatch):
+    from genesis_agent.brain import Brain
+    monkeypatch.setattr(Brain, "_call", lambda self, *a, **k: ("", _native("bash", '{"command": "echo ok"}')))
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    brain = Brain(pin_model=("groq", "openai/gpt-oss-120b"), use_local=False)
+    reply = brain.complete([{"role": "user", "content": "пусни"}], tools=FULL_TOOLS)
+    assert reply.tool_calls and reply.tool_calls[0]["function"]["name"] == "RUN_CMD", reply.raw_text
+
+
+def test_unknown_native_name_lists_the_real_ones():
+    out = gs.dispatch_tool_call("teleport", {})
+    assert "Непознат tool" in out and "READ_FILE" in out
