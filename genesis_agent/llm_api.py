@@ -106,7 +106,9 @@ def _make_brain() -> Any:
     # (2026-10-11), но изричното тук пази платените вън и ако това се смени.
     # Разходът се записва в budget_log от самия Brain.complete.
     brain = Brain(light=True, use_local=False, quality="normal")
-    start = _load_chain()[:1]
+    # Strict Brain already built the only eligible chain. Do not reinsert the
+    # ordinary start model, even when strict mode has no verified route.
+    start = [] if brain.strict_free_cloud else _load_chain()[:1]
     first = {(c["provider"], c["model"]) for c in start}
     chain = start + [c for c in brain.chain if (c["provider"], c["model"]) not in first]
     brain.chain = [c for c in chain if _has_key(brain, c["provider"])][:MAX_MODELS]
@@ -264,6 +266,10 @@ def generate(messages: list[dict], json_mode: bool,
     2026-10-31: тръгваха след срока, изхвърляха се и държаха мястото)."""
     brain = _make_brain()
     if not brain.chain:
+        if getattr(brain, "strict_free_cloud", False):
+            detail = brain._strict_issue or ("няма потвърден модел с ключ; "
+                                              "провери OpenRouter и genesis models --refresh")
+            raise ApiError(503, f"Строг безплатен режим — {detail}.")
         raise ApiError(503, "Няма облачен модел с ключ — пусни `genesis setup`.")
     brain.stop_at = start_by
     msgs = with_json_instruction(messages) if json_mode else messages
