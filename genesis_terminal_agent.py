@@ -570,7 +570,7 @@ _SUPPORTS_TOOLS = {
 # НЕ в списъка (истински платени/card-gated): openai, together, huggingface
 # (месечен $ кредит, не чисто rate-limited — вижда се като изчерпан в
 # config.yaml коментарите), cohere (частично платен — вижда се по pattern).
-FREE_PROVIDERS = {"groq", "ollama", "ollama_cloud", "cerebras", "sambanova",
+FREE_PROVIDERS = {"groq", "ollama", "ollama_local", "ollama_cloud", "cerebras", "sambanova",
                    "nvidia", "github", "gemini", "llmstudio"}
 FREE_MODEL_PATTERNS = [":free", "command-r", "command-a"]  # cohere free tier
 
@@ -1054,7 +1054,12 @@ def _ask_genesis(messages, tools=None):
     if brain.current:
         used_provider = brain.current.get("provider", current_provider)
         used_model_id = brain.current.get("model", current_model_id)
-        if (used_provider, used_model_id) != pinned:
+        # Офлайн режимът е избор на оператора, не временно падане: редът излизаше
+        # на всеки рунд (e2e 2026-12-26).
+        from genesis_agent import brain as _brain_mod
+        chosen_local = (os.environ.get("GENESIS_LOCAL_ONLY") == "1"
+                        and (used_provider, used_model_id) == ("ollama_local", _brain_mod.LOCAL_MODEL))
+        if (used_provider, used_model_id) != pinned and not chosen_local:
             badge = model_badge(used_provider, used_model_id)
             console.print(f"\n[yellow]↪ Отговорено от → {used_provider} / {used_model_id} {badge} "
                           f"[dim](временно — пинът си остава {pinned[0]}/{pinned[1]})[/][/]")

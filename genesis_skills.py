@@ -50,11 +50,14 @@ if str(_PROJECT_ROOT) not in sys.path:
 from genesis_agent import sandbox
 from genesis_agent.code_edit import decode_text, displayable, encode_text, has_raw_bytes
 from genesis_agent.tool_schemas import (
+    FULL_TOOLS,
     blank_thinking,
+    fix_arguments,
     load_tool_arguments,
     normalize_block_closers,
     open_block_tag,
     text_tool_calls,
+    unknown_tool_names,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -2669,6 +2672,10 @@ def malformed_tag_note(response_text: str) -> str:
                 "изпълнено. Най-често отговорът е отрязан на изходния таван на модела "
                 "(твърде голям файл). Раздели записа: по-малки файлове или WRITE_FILE с "
                 "началото и EDIT_FILE за останалото — не пиши същия голям блок пак.")
+    unknown = unknown_tool_names(unquoted)
+    if unknown:
+        return (f"[Система]: Няма инструмент {', '.join(f'`{n}`' for n in unknown[:3])} — нищо не е "
+                "изпълнено. Наличните са: " + ", ".join(t["function"]["name"] for t in FULL_TOOLS) + ".")
     return ("[Система]: В последния отговор не намерих валиден tool таг, но той изглежда "
             "като опит за такъв. Ако си искал да викнеш инструмент — използвай точния "
             "синтаксис [TAG: аргумент] (или [WRITE_FILE: път]...[END_WRITE] за файлове) "
@@ -2709,6 +2716,10 @@ def dispatch_tool_call(name: str, arguments) -> str:
             return msg
     if not isinstance(arguments, dict):
         arguments = {}
+    arguments, missing = fix_arguments(name, arguments)
+    if missing:
+        got = ", ".join(f"`{k}`" for k in arguments) or "нищо"
+        return f"[{name}] ❌ Липсва задължителен аргумент `{missing}` (получих: {got}) — нищо не е изпълнено."
     blocked = _before_tool(name, arguments)
     if blocked:
         return blocked

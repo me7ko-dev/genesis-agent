@@ -639,11 +639,70 @@ def blank_thinking(text: str) -> str:
     return " " * m.end() + text[m.end():] if m else text
 
 
+# Имената и ключовете на други агенти (Claude Code, Gemini CLI, Qwen-Agent), с
+# които моделите са учени (e2e 2026-12-26). Само еднозначните; портата после
+# вижда нашето име, тоест режим план, hooks и sandbox важат както винаги.
+TOOL_ALIASES = {
+    "bash": "RUN_CMD", "shell": "RUN_CMD", "run_command": "RUN_CMD", "execute_command": "RUN_CMD",
+    "run_shell_command": "RUN_CMD", "ls": "LIST_DIR", "list_files": "LIST_DIR",
+    "list_directory": "LIST_DIR", "read": "READ_FILE", "view_file": "READ_FILE",
+    "open_file": "READ_FILE", "write": "WRITE_FILE", "create_file": "WRITE_FILE",
+    "write_to_file": "WRITE_FILE", "edit": "EDIT_FILE", "grep": "SEARCH_CODE",
+    "grep_search": "SEARCH_CODE", "search_files": "SEARCH_CODE", "todowrite": "TODO_WRITE",
+    "webfetch": "WEB_FETCH", "websearch": "WEB_SEARCH",
+}
+ARGUMENT_ALIASES = {
+    "path": ("file_path", "filepath", "filename", "file", "directory", "dir_path", "folder"),
+    "command": ("cmd",),
+    "content": ("contents", "file_text"),
+    "old": ("old_string", "old_str", "old_text"),
+    "new": ("new_string", "new_str", "new_text"),
+    "background": ("run_in_background",),
+}
+
+
+def canonical_tool(name: str) -> str:
+    return TOOL_ALIASES.get(name.lower(), name.upper())
+
+
 def _tool_parameters(name: str) -> dict | None:
     for tool in FULL_TOOLS:
         if tool["function"]["name"] == name:
             return tool["function"].get("parameters", {}).get("properties", {})
     return None
+
+
+def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
+    """(аргументите с нашите ключове, първият липсващ задължителен или "").
+
+    `{"file_path": "a.txt"}` четеше самата папка, WRITE_FILE без `content`
+    правеше празен файл, EDIT_FILE без `new` триеше намереното."""
+    props = _tool_parameters(name)
+    if props is None:
+        return args, ""
+    fixed = dict(args)
+    for key, aliases in ARGUMENT_ALIASES.items():
+        if key in props and key not in fixed:
+            alias = next((a for a in aliases if a in fixed and a not in props), None)
+            if alias:
+                fixed[key] = fixed.pop(alias)
+    required = next(t["function"]["parameters"].get("required") or [] for t in FULL_TOOLS
+                    if t["function"]["name"] == name)
+    if name not in _STRICT_ARGUMENTS:
+        return fixed, ""
+    return fixed, next((k for k in required if fixed.get(k) is None), "")
+
+
+# Където липсващ ключ върши друго, вместо да откаже; другите инструменти сами
+# казват какво им липсва.
+_STRICT_ARGUMENTS = ("READ_FILE", "WRITE_FILE", "EDIT_FILE", "RUN_CMD")
+
+
+def unknown_tool_names(text: str) -> list[str]:
+    """Имената в `<tool_call>`/`<function=…>`, които не са наши."""
+    found = re.findall(r'<tool_call>\s*\{[^{}]*?"name"\s*:\s*"([^"\n]{1,60})"|<function=([\w.-]{1,60})>', text)
+    names = dict.fromkeys(a or b for a, b in found)
+    return [n for n in names if _tool_parameters(canonical_tool(n)) is None]
 
 
 def _json_call(raw: str) -> tuple[str, dict] | None:
@@ -652,7 +711,7 @@ def _json_call(raw: str) -> tuple[str, dict] | None:
         outer = load_tool_arguments(raw)
     except (ValueError, TypeError):
         return None
-    name = str(outer.get("name") or "").upper()
+    name = canonical_tool(str(outer.get("name") or ""))
     args = outer.get("arguments", outer.get("parameters"))
     if not isinstance(args, dict) or _tool_parameters(name) is None:
         return None
@@ -670,7 +729,8 @@ def _json_call(raw: str) -> tuple[str, dict] | None:
 
 
 def _function_call(name: str, body: str) -> tuple[str, dict] | None:
-    props = _tool_parameters(name.upper())
+    name = canonical_tool(name)
+    props = _tool_parameters(name)
     if props is None:
         return None
     args: dict = {}
@@ -682,7 +742,7 @@ def _function_call(name: str, body: str) -> tuple[str, dict] | None:
             except ValueError:
                 pass    # инструментът сам казва какво не е наред
         args[key] = value
-    return name.upper(), args
+    return name, args
 
 
 def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:

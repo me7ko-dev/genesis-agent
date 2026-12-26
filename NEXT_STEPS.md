@@ -42,6 +42,9 @@
 - ~~Таг в `<think>…</think>` отпред се изпълняваше~~ (`blank_thinking`).
 - ~~`<think>…</think>` в текста се показваше, четеше на глас и минаваше за отговор~~ — маха се
   в `brain._http` и от живия поток (`tests/test_think_not_shown.py`, 2026-12-26).
+- ~~`{"file_path": …}` четеше папката, WRITE_FILE без `content` правеше празен файл, EDIT_FILE
+  без `new` триеше~~; `bash`/`list_files`/`read`… вече са нашите инструменти, непознато име се
+  назовава (`tests/test_foreign_tool_names.py`, 2026-12-26). Локалният модел не е PAID.
 - ~~`GENESIS_MAX_TOKENS=` (празно/сгрешено) убиваше Genesis при старт~~ → `_int_env`.
 
 ## 2026-12-22 — `.env` настройките и таговете в смесен регистър (клон `claude/charming-babbage-cl5r54`)
