@@ -85,3 +85,46 @@ def test_report_names_the_dead_ones() -> None:
     ])
     assert "1/2 отговарят" in out
     assert "nvidia/b" in out
+
+
+@pytest.mark.parametrize("setting", ["process", "file"])
+def test_strict_mode_skips_weekly_and_explicit_probes_without_replacing_cache(
+    tmp_path, monkeypatch, setting, capsys
+):
+    """Startup/diagnostics must not consume unverified model requests."""
+    from genesis_agent import cli, doctor, paths
+
+    env = tmp_path / "settings.env"
+    monkeypatch.setattr(paths, "ENV_FILES", (str(env),))
+    monkeypatch.delenv("GENESIS_STRICT_FREE_CLOUD", raising=False)
+    if setting == "file":
+        env.write_text("GENESIS_STRICT_FREE_CLOUD=1\n", encoding="utf-8")
+    else:
+        monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    _write([{"provider": "groq", "model": "old", "status": "dead"}],
+           days_ago=mc.STALE_DAYS + 1)
+    original = mc.CHECK_PATH.read_bytes()
+    models = [("groq", "configured-model"), ("openrouter", "fixture/paid-70b"),
+              ("openrouter", "fixture/zero-70b:free")]
+    monkeypatch.setattr(mc, "configured_models", lambda: models)
+    monkeypatch.setattr(brain_mod.Brain, "_provider_key", lambda self, env: "synthetic-only")
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs["json"]["model"]))
+        return _Resp(200)
+
+    monkeypatch.setattr(mc.requests, "post", post)
+    needed = mc.needs_check()
+    rows = mc.run_check()
+    cli_result = cli.main(["models", "--check"])
+    cli_output = capsys.readouterr().out
+    (diagnosis,) = doctor.check_models(tmp_path, online=True)
+
+    assert calls == []
+    assert needed is False
+    assert [r["status"] for r in rows] == ["skip", "skip", "skip"]
+    assert cli_result == 1 and "безплатен режим" in cli_output
+    assert diagnosis.status == "skip" and "безплатен режим" in diagnosis.detail
+    assert mc.CHECK_PATH.read_bytes() == original
+    assert mc.dead_models() == {("groq", "old")}
