@@ -426,6 +426,13 @@ def _record_budget(provider: str, model: str, seconds: float, kind: str) -> None
 def transcribe_detail(audio: bytes, mime: str = "audio/wav", language: str = "bg", *,
                       cfg: Settings | None = None) -> Transcript:
     """Като `transcribe`, но казва и кой доставчик/модел и колко секунди."""
+    from genesis_agent.paths import strict_free_cloud
+    # STT has its own billing and fallback chain, outside verified Brain routes.
+    # No STT backend here has a verified zero-price cloud route.
+    if strict_free_cloud():
+        raise VoiceError("Диктовката е временно недостъпна в строгия безплатен режим: "
+                         "няма потвърден безплатен облачен маршрут за говор → текст. "
+                         "Напиши съобщението като текст.")
     cfg = cfg or settings()
     mime = normalize_mime(mime)
     if not audio:
