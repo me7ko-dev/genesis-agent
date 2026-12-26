@@ -57,6 +57,7 @@ from genesis_agent.paths import (
     strict_free_cloud,
 )
 from genesis_agent.tool_schemas import (
+    blank_thinking,
     load_tool_arguments,
     open_block_tag,
 )
@@ -224,6 +225,44 @@ class _StreamedReply:
         return self._body
 
 
+_THINK_OPENERS = ("<think>", "<thinking>")
+
+
+def _without_thinking(write: Callable[[str], None]) -> tuple[Callable[[str], None], Callable[[], None]]:
+    """(писач, край) за живия текст без размисъла отпред (2026-12-26).
+
+    Локалните модели без отделно поле `reasoning` го пишат в самия текст.
+    Началото се задържа само докато може да е `<think>`; `край` пуска
+    задържаното, ако потокът свърши преди това да се реши."""
+    held = [""]
+    decided = [False]
+
+    def filtered(text: str) -> None:
+        if decided[0]:
+            write(text)
+            return
+        held[0] += text
+        body = held[0].lstrip()
+        opener = next((o for o in _THINK_OPENERS if body.startswith(o)), None)
+        if opener:
+            _, closed, body = body.partition(opener.replace("<", "</"))
+            body = body.lstrip()
+            if not closed or not body:
+                return
+        elif not body or any(o.startswith(body) for o in _THINK_OPENERS):
+            return
+        else:
+            body = held[0]
+        decided[0], held[0] = True, ""
+        write(body)
+
+    def finish() -> None:
+        if held[0] and not held[0].lstrip().startswith(_THINK_OPENERS):
+            write(held[0])
+        held[0] = ""
+    return filtered, finish
+
+
 def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) -> _StreamedReply:
     """OpenAI-съвместим поток (`data: {...}` редове) → тяло като без stream:
     {"choices": [{"message": {content, tool_calls}, "finish_reason"}], "usage"}.
@@ -237,6 +276,7 @@ def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) ->
     error: Any = None
     seen_choice = False
     raw_head: list[str] = []
+    write, flush = _without_thinking(write)
     for line in lines:
         if isinstance(line, bytes):
             line = line.decode("utf-8", "replace")
@@ -300,6 +340,7 @@ def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) ->
                     entry[k] = v
         if choice.get("finish_reason"):
             finish = str(choice["finish_reason"])
+    flush()
     raw = "\n".join(raw_head)
     if error is not None:
         return _StreamedReply({"error": error}, raw, headers)
@@ -1883,6 +1924,11 @@ class Brain:
         # одит 2026-10-11) — без него следващият модел не се пробваше изобщо.
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
             raise RuntimeError(f"HTTP_200_MALFORMED: {type(e).__name__}: {r.text[:150]}")
+        # Размисълът отпред не е отговор (2026-12-26): влизаше в чата, историята
+        # и гласа. Само размисъл — и отрязан посред него — е празен отговор.
+        content = blank_thinking(content) if content else content
+        if finish_reason == "length" and (content or "").lstrip().startswith(_THINK_OPENERS):
+            content = ""
         # `.strip()` (одит 2026-10-22): content="  \n " минаваше проверката,
         # връщаше се "" като успешен отговор и следващият модел не се питаше —
         # e2e `genesis -p` с такъв groq и здрав nvidia: rc=1 „няма отговор“.

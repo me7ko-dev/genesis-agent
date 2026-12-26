@@ -629,13 +629,13 @@ _CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
 _CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
 _CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
 _WHOLE_JSON_RE = re.compile(r"\s*(?:```(?:json)?[ \t]*\r?\n)?\s*(\{.*\})\s*(?:```)?\s*", re.DOTALL)
-_LEADING_THINK_RE = re.compile(r"\s*<think>.*?</think>", re.DOTALL)
+_LEADING_THINK_RE = re.compile(r"\s*<(think|thinking)>.*?</\1>", re.DOTALL)
 
 
 def blank_thinking(text: str) -> str:
     """Размисълът отпред — на интервали (позициите остават). Таг в него е
     обмисляне: `<think>Може [RUN_CMD: …]</think>Готово.` пускаше командата."""
-    m = _LEADING_THINK_RE.match(text) if text and "</think>" in text else None
+    m = _LEADING_THINK_RE.match(text) if text and "</think" in text else None
     return " " * m.end() + text[m.end():] if m else text
 
 

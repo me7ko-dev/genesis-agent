@@ -40,6 +40,8 @@
   тръгваха~~ — `tool_schemas.text_tool_calls`, през `dispatch_tool_call` (план, hooks, sandbox).
   JSON посред проза, в ``` или в тяло на файл остава текст.
 - ~~Таг в `<think>…</think>` отпред се изпълняваше~~ (`blank_thinking`).
+- ~~`<think>…</think>` в текста се показваше, четеше на глас и минаваше за отговор~~ — маха се
+  в `brain._http` и от живия поток (`tests/test_think_not_shown.py`, 2026-12-26).
 - ~~`GENESIS_MAX_TOKENS=` (празно/сгрешено) убиваше Genesis при старт~~ → `_int_env`.
 
 ## 2026-12-22 — `.env` настройките и таговете в смесен регистър (клон `claude/charming-babbage-cl5r54`)
