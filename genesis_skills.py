@@ -52,6 +52,7 @@ from genesis_agent.code_edit import decode_text, displayable, encode_text, has_r
 from genesis_agent.tool_schemas import (
     FULL_TOOLS,
     blank_thinking,
+    ends_with_fenced_call,
     fix_arguments,
     load_tool_arguments,
     normalize_block_closers,
@@ -2636,7 +2637,7 @@ def looks_like_attempted_tool_tag(response_text: str) -> bool:
     # `<invoke name="…">`, останал след _normalize_xml_tool_calls, също е опит
     # за инструмент — иначе ходът свършваше тихо (2026-10-12, виж горе).
     if "<invoke name=" in response_text or "<tool_call>" in response_text \
-            or "<function=" in response_text:
+            or "<function=" in response_text or ends_with_fenced_call(response_text):
         return True
     quoted = _quoted_spans(response_text, [])
     for m in _ATTEMPTED_TAG_RE.finditer(response_text):

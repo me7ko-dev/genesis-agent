@@ -15,6 +15,7 @@ genesis_agent/tool_schemas.py — OpenAI-формат tool schemas за native f
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 
@@ -602,7 +603,11 @@ def load_tool_arguments(raw) -> dict:
         try:
             value = json.loads(_repair_escapes(text, _KEEP_ESCAPES))
         except json.JSONDecodeError:
-            raise first from None
+            try:
+                # Истински нов ред или таб в низа вместо `\\n` (2026-12-26).
+                value = json.loads(_repair_escapes(text, _KEEP_ESCAPES), strict=False)
+            except json.JSONDecodeError:
+                raise first from None
     if isinstance(value, dict) and any(
             isinstance(value.get(k), str) and _CONTROL_CHARS.search(value[k])
             for k in (*_PATH_KEYS, *_COMMAND_KEYS)):
@@ -624,7 +629,7 @@ def load_tool_arguments(raw) -> dict:
 # Qwen-Coder — `<function=ИМЕ><parameter=ключ>…`, а qwen2.5-coder през Ollama —
 # голия JSON като цял отговор. Без supports_tools минават по текстовия път, а
 # там нито една от формите не тръгваше: само „сгрешил си синтаксиса“.
-_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=\{)|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
+_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=[\[{])|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
 _CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
 _CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
 _CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
@@ -705,6 +710,44 @@ def unknown_tool_names(text: str) -> list[str]:
     return [n for n in names if _tool_parameters(canonical_tool(n)) is None]
 
 
+def _call_objects(raw: str) -> list[str]:
+    """Обектите в `<tool_call>`: един или списък; почти верният JSON на малките
+    модели се поправя. Отрязан низ не се довършва — изгубеният край на файл
+    не бива да мине за цял запис."""
+    raw = raw.strip()
+    # Липсващи крайни скоби: `{"name": …, "arguments": {…}` — най-честата грешка.
+    for tail in ("", "}", "}}"):
+        try:
+            value = json.loads(raw + tail, strict=False)
+        except ValueError:
+            continue
+        if isinstance(value, list):
+            return [json.dumps(v, ensure_ascii=False) for v in value]
+        return [raw + tail]
+    try:
+        value = ast.literal_eval(raw)       # {'name': …} — само литерали, без код
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return [raw]                        # `\\U` в път: оправя го load_tool_arguments
+    return [json.dumps(v, ensure_ascii=False, default=str)
+            for v in (value if isinstance(value, list) else [value])]
+
+
+def _json_calls(raw: str) -> list[tuple[str, dict]]:
+    """Всички извиквания или нито едно: половин списък би свършил друго."""
+    calls = [_json_call(obj) for obj in _call_objects(raw)]
+    good = [c for c in calls if c is not None]
+    return good if len(good) == len(calls) else []
+
+
+def ends_with_fenced_call(text: str) -> bool:
+    """Проза и накрая извикване в ```json — опит за инструмент, не отговор."""
+    m = _FINAL_FENCE_RE.search(text or "")
+    return bool(m and _json_calls(m[1]))
+
+
+_FINAL_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(\s*[\[{](?:(?!```).)*)```\s*\Z", re.DOTALL)
+
+
 def _json_call(raw: str) -> tuple[str, dict] | None:
     """(ИМЕ, аргументи) от `{"name": …, "arguments": {…}}`; None, ако не е наш."""
     try:
@@ -713,6 +756,11 @@ def _json_call(raw: str) -> tuple[str, dict] | None:
         return None
     name = canonical_tool(str(outer.get("name") or ""))
     args = outer.get("arguments", outer.get("parameters"))
+    if isinstance(args, str):       # като в OpenAI API: аргументите са JSON низ
+        try:
+            return (name, load_tool_arguments(args)) if _tool_parameters(name) is not None else None
+        except (ValueError, TypeError):
+            return None
     if not isinstance(args, dict) or _tool_parameters(name) is None:
         return None
     # Пътищата със сурови `\\` се поправят само на най-горното ниво, затова
@@ -763,7 +811,8 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
             end = text.find("</function>", pos)
             if end < 0:
                 continue
-            call, end = _function_call(m["name"], text[pos:end]), end + len("</function>")
+            one = _function_call(m["name"], text[pos:end])
+            calls, end = [one] if one else [], end + len("</function>")
         else:
             try:
                 # Не до първия `</tool_call>`: той може да е в съдържанието.
@@ -772,10 +821,12 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
                 end = text.find("</tool_call>", pos)
                 if end < 0:
                     continue
-            call = _json_call(text[pos:end])
-        if call is None:
+            calls = _json_calls(text[pos:end])
+        if not calls:
             continue
         close = _CALL_CLOSE_RE.match(text, end)
         pos = close.end() if close else end
-        found.append((m.start(), pos, *call))
+        # Няколко в един таг: първото носи целия участък, другите са след него.
+        found.append((m.start(), pos, *calls[0]))
+        found.extend((pos, pos, *extra) for extra in calls[1:])
     return found
