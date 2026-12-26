@@ -30,11 +30,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from genesis_agent.config import _int_env
+
 PROVIDER = "claude_cli"
 MODELS = ["sonnet", "opus", "haiku"]
 DEFAULT_MODEL = "sonnet"
 # Дълъг ход с голям файл; отделно от общия таймаут на Brain (HTTP заявка).
-TIMEOUT = int(os.environ.get("GENESIS_CLAUDE_CLI_TIMEOUT", "600") or 600)
+TIMEOUT = _int_env("GENESIS_CLAUDE_CLI_TIMEOUT", 600, minimum=1)
 
 # В `-p` режим ключът/токенът печели пред /login, а тези три пращат заявката
 # към Bedrock/Vertex/Foundry (docs „authentication“, 2026-10-12). Махат се —

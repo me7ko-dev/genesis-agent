@@ -50,9 +50,11 @@ if str(_PROJECT_ROOT) not in sys.path:
 from genesis_agent import sandbox
 from genesis_agent.code_edit import decode_text, displayable, encode_text, has_raw_bytes
 from genesis_agent.tool_schemas import (
+    blank_thinking,
     load_tool_arguments,
     normalize_block_closers,
     open_block_tag,
+    text_tool_calls,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -2353,6 +2355,31 @@ def _quoted_spans(text: str, tags: list[tuple[int, int]]) -> list[tuple[int, int
 _MAX_OVERLAP_OPENERS = 200
 
 
+_NATIVE_SLOT_RE = re.compile("\x01(\\d+)\x01")
+
+
+def _take_native_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
+    """Изважда извикванията в роден формат (tool_schemas.text_tool_calls), за да
+    не се четат аргументите им като тагове. Пример в код и ред в тялото на
+    WRITE_FILE/EDIT_FILE/USE_SKILL остават текст."""
+    calls = text_tool_calls(text)
+    if not calls:
+        return text, []
+    whole = calls[0][:2] == (0, len(text))    # цял отговор в ```json е извикване, не пример
+    quoted = [] if whole else _quoted_spans(text, [c[:2] for c in calls])
+    skills = [m.span() for m in _USE_SKILL_RE.finditer(text)]
+    taken: list[tuple[str, dict]] = []
+    out, cut = "", 0
+    for start, end, name, args in calls:
+        before = out + text[cut:start]
+        if (any(s <= start < e for s, e in quoted) or open_block_tag(before)
+                or any(s < start < e for s, e in skills)):
+            continue
+        out, cut = f"{before}\x01{len(taken)}\x01", end
+        taken.append((name, args))
+    return out + text[cut:], taken
+
+
 def parse_and_execute_tools(response_text: str, results: list[str] | None = None) -> list[str]:
     """
     Извлича и изпълнява всички тул-тагове в реда, в който се появяват.
@@ -2378,6 +2405,7 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     if not response_text:
         return results
     slots: list[str] = []
+    response_text, native = _take_native_calls(blank_thinking(response_text))
     response_text = _normalize_xml_tool_calls(response_text, slots)
 
     # (позиция_в_текста, име, действие) — НИЩО не се изпълнява, докато не са
@@ -2389,6 +2417,13 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     # app.bak = „PRICE = 0“), а върнатите резултати лъжеха модела, че копието
     # е първо. Същото за READ_FILE преди EDIT_FILE — четенето виждаше новото.
     actions: list[tuple[int, str, Callable[[], str]]] = []
+
+    # Родните извиквания са сменени с `\x01N\x01` преди нормализацията (тя мести
+    # позициите) — така пазят реда си спрямо таговете.
+    for mark in _NATIVE_SLOT_RE.finditer(response_text):
+        if int(mark[1]) < len(native):
+            call_name, call_args = native[int(mark[1])]
+            actions.append((mark.start(), call_name, partial(dispatch_tool_call, call_name, call_args)))
 
     # ── 1. Блокови тагове: събираме кандидатите, после решаваме влагането ────
     # (start, end, kind, match) за трите блокови типа, подредени по позиция.
@@ -2577,6 +2612,8 @@ def first_tool_tag(text: str) -> tuple[str, str] | None:
     for m in _FIRST_TAG_RE.finditer(text):
         if m[1].upper() in _KNOWN_TAG_NAMES:
             return m[1].upper(), m[2]
+    for _s, _e, name, args in text_tool_calls(text):
+        return name, str(next(iter(args.values()), ""))[:200]
     return None
 
 
@@ -2592,9 +2629,11 @@ def looks_like_attempted_tool_tag(response_text: str) -> bool:
     истински таг не е разпознат от parse_and_execute_tools за него."""
     if not response_text:
         return False
+    response_text = blank_thinking(response_text)
     # `<invoke name="…">`, останал след _normalize_xml_tool_calls, също е опит
     # за инструмент — иначе ходът свършваше тихо (2026-10-12, виж горе).
-    if "<invoke name=" in response_text or "<tool_call>" in response_text:
+    if "<invoke name=" in response_text or "<tool_call>" in response_text \
+            or "<function=" in response_text:
         return True
     quoted = _quoted_spans(response_text, [])
     for m in _ATTEMPTED_TAG_RE.finditer(response_text):

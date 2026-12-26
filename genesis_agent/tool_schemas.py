@@ -617,3 +617,105 @@ def load_tool_arguments(raw) -> dict:
         # (одит 2026-10-09). JSONDecodeError, за да го хващат всички callers.
         raise json.JSONDecodeError("аргументите не са JSON обект", text, 0)
     return value
+
+
+# ── Родните формати на локалните модели в текста (2026-12-23) ────────────────
+# Qwen/Hermes пишат `<tool_call>{"name": …, "arguments": …}</tool_call>`,
+# Qwen-Coder — `<function=ИМЕ><parameter=ключ>…`, а qwen2.5-coder през Ollama —
+# голия JSON като цял отговор. Без supports_tools минават по текстовия път, а
+# там нито една от формите не тръгваше: само „сгрешил си синтаксиса“.
+_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=\{)|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
+_CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
+_CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
+_CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
+_WHOLE_JSON_RE = re.compile(r"\s*(?:```(?:json)?[ \t]*\r?\n)?\s*(\{.*\})\s*(?:```)?\s*", re.DOTALL)
+_LEADING_THINK_RE = re.compile(r"\s*<think>.*?</think>", re.DOTALL)
+
+
+def blank_thinking(text: str) -> str:
+    """Размисълът отпред — на интервали (позициите остават). Таг в него е
+    обмисляне: `<think>Може [RUN_CMD: …]</think>Готово.` пускаше командата."""
+    m = _LEADING_THINK_RE.match(text) if text and "</think>" in text else None
+    return " " * m.end() + text[m.end():] if m else text
+
+
+def _tool_parameters(name: str) -> dict | None:
+    for tool in FULL_TOOLS:
+        if tool["function"]["name"] == name:
+            return tool["function"].get("parameters", {}).get("properties", {})
+    return None
+
+
+def _json_call(raw: str) -> tuple[str, dict] | None:
+    """(ИМЕ, аргументи) от `{"name": …, "arguments": {…}}`; None, ако не е наш."""
+    try:
+        outer = load_tool_arguments(raw)
+    except (ValueError, TypeError):
+        return None
+    name = str(outer.get("name") or "").upper()
+    args = outer.get("arguments", outer.get("parameters"))
+    if not isinstance(args, dict) or _tool_parameters(name) is None:
+        return None
+    # Пътищата със сурови `\\` се поправят само на най-горното ниво, затова
+    # аргументите се четат и сами, когато са последни в обекта.
+    m = _CALL_ARGS_RE.search(raw)
+    if m:
+        try:
+            inner = load_tool_arguments(raw[m.end():].rstrip()[:-1])
+        except (ValueError, TypeError):
+            return name, args
+        if inner.keys() == args.keys():
+            args = inner
+    return name, args
+
+
+def _function_call(name: str, body: str) -> tuple[str, dict] | None:
+    props = _tool_parameters(name.upper())
+    if props is None:
+        return None
+    args: dict = {}
+    for key, value in _CALL_PARAM_RE.findall(body):
+        value = value.removeprefix("\r\n").removeprefix("\n").removesuffix("\n").removesuffix("\r")
+        if props.get(key, {}).get("type", "string") != "string":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass    # инструментът сам казва какво не е наред
+        args[key] = value
+    return name.upper(), args
+
+
+def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
+    """(начало, край, ИМЕ, аргументи) на извикванията в роден формат. Дали
+    някое е пример в код или тяло на файл, решава викащият. Отрязано или
+    счупено извикване не се връща — остава текст и получава подканата."""
+    if not text:
+        return []
+    whole = _WHOLE_JSON_RE.fullmatch(text)
+    if whole:
+        call = _json_call(whole[1])
+        return [(0, len(text), *call)] if call else []
+    found: list[tuple[int, int, str, dict]] = []
+    pos = 0
+    while (m := _CALL_OPEN_RE.search(text, pos)) is not None:
+        pos = m.end()
+        if m["name"]:
+            end = text.find("</function>", pos)
+            if end < 0:
+                continue
+            call, end = _function_call(m["name"], text[pos:end]), end + len("</function>")
+        else:
+            try:
+                # Не до първия `</tool_call>`: той може да е в съдържанието.
+                end = json.JSONDecoder().raw_decode(text, pos)[1]
+            except ValueError:
+                end = text.find("</tool_call>", pos)
+                if end < 0:
+                    continue
+            call = _json_call(text[pos:end])
+        if call is None:
+            continue
+        close = _CALL_CLOSE_RE.match(text, end)
+        pos = close.end() if close else end
+        found.append((m.start(), pos, *call))
+    return found

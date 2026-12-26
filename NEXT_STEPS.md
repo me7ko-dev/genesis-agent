@@ -32,6 +32,16 @@
   се сам на заден план при старта на чата.
 - Не е пробвано с истински ключ за OpenRouter и с живия Щаб.
 
+## 2026-12-23 — родните формати на локалните модели (клон `claude/charming-babbage-cl5r54`)
+
+Тестове: `tests/test_local_model_tool_formats.py`. Без жив модел тук — на лаптопа да се
+пробва с `qwen3:4b` и `qwen2.5-coder:7b`.
+- ~~`<tool_call>{"name": …}</tool_call>`, `<function=…>` и голият JSON като цял отговор не
+  тръгваха~~ — `tool_schemas.text_tool_calls`, през `dispatch_tool_call` (план, hooks, sandbox).
+  JSON посред проза, в ``` или в тяло на файл остава текст.
+- ~~Таг в `<think>…</think>` отпред се изпълняваше~~ (`blank_thinking`).
+- ~~`GENESIS_MAX_TOKENS=` (празно/сгрешено) убиваше Genesis при старт~~ → `_int_env`.
+
 ## 2026-12-22 — `.env` настройките и таговете в смесен регистър (клон `claude/charming-babbage-cl5r54`)
 
 Тестове: `tests/test_env_settings_and_tag_case.py` (14 паднаха преди поправката):
