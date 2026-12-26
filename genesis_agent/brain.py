@@ -904,6 +904,24 @@ def _retry_after_s(r: Any) -> float | None:
     return seconds if math.isfinite(seconds) else None
 
 
+def local_error_hint(error: str, model: str) -> str:
+    """Какво да направи операторът при честите откази на Ollama, или "".
+
+    2026-12-26 (e2e с фалшив Ollama): липсващ модел, малък контекст, свършила
+    памет и спрян сървър се виждаха само като суров HTTP JSON."""
+    low = error.lower()
+    if "http_404" in low and "not found" in low:
+        return f"моделът {model} не е изтеглен — пусни: ollama pull {model}"
+    if "context" in low and ("exceed" in low or "too long" in low):
+        return ("заявката не се побира в контекста на модела — започни нов разговор или "
+                "пусни Ollama с OLLAMA_CONTEXT_LENGTH=16384")
+    if any(m in low for m in ("unexpectedly stopped", "system memory", "out of memory")):
+        return f"Ollama не успя да задържи {model}, вероятно не стига паметта — избери по-малък модел с /model"
+    if "connection refused" in low or "actively refused" in low or "winerror 10061" in low:
+        return "Ollama не отговаря — пусни я (ollama serve) и опитай пак"
+    return ""
+
+
 def _cooldown_for(error: str) -> float:
     """Cooldown за 429 с подсказка `HTTP_429[retry=N]` → clamp(N, 5, 300)."""
     m = _RETRY_TAG_RE.search(error)
@@ -1230,6 +1248,10 @@ class Brain:
         self._fail_count = 0
         self._last_usage: dict | None = None
         self._last_local_error: str | None = None
+        # Последният приет отговор е ударил изходния таван насред ОБИКНОВЕН текст
+        # (2026-12-26): кодът и таговете ги лови HTTP_TRUNCATED, а прозата
+        # минаваше за завършена. Извикващият го продължава или го казва.
+        self.answer_capped = False
         self._cut_reply: tuple[str, list | None] | None = None  # виж _http, HTTP_TRUNCATED
         self.premium: list[dict] = []
         self._premium_meta: dict[tuple[str, str], dict] = {}
@@ -1985,6 +2007,7 @@ class Brain:
                 f"токена, посред код-ограда, блоков таг или tool_call (finish_reason=length). "
                 f"Вдигни го с `max_tokens:` за модела в config.yaml, ако доставчикът го позволява."
             )
+        self.answer_capped = finish_reason == "length"
         # usage липсва при локален Ollama /v1 понякога — None е ОК, budget.py го обработва.
         self._last_usage = _openai_usage(data.get("usage"), openrouter=base_url == "https://openrouter.ai/api/v1")
         return (content or "").strip(), tool_calls
@@ -2377,6 +2400,7 @@ class Brain:
                 f"{ANTHROPIC_STREAM_MAX_TOKENS} токена, посред код-ограда или блоков таг "
                 f"(stop_reason=max_tokens)."
             )
+        self.answer_capped = capped
         return text, (tool_calls or None)
 
     def _cooldown_left(self, provider: str, model: str) -> float:
@@ -2418,6 +2442,7 @@ class Brain:
             provider != "openrouter" or model not in self._strict_models or self._strict_issue
         ):
             raise RuntimeError("skip: маршрутът не е потвърден безплатен вариант")
+        self.answer_capped = False
         key_env = _PROVIDERS[provider][1]
         base_url = provider_base_url(provider)
         if getattr(self, "strict_free_cloud", False) and base_url != "https://openrouter.ai/api/v1":
@@ -2650,6 +2675,9 @@ class Brain:
             except Exception as e:
                 log.debug("локалният модел се провали", exc_info=True)
                 last_error = f"локален: {e}"
+                hint = local_error_hint(str(e), loc["model"]) if loc["provider"] == "ollama_local" else ""
+                if hint:
+                    last_error = f"{hint} ({last_error})"
         self._last_local_error = last_error
         return None
 
@@ -2871,7 +2899,9 @@ class Brain:
         # LOCAL-ONLY: изричен офлайн режим — никога не пипа облака.
         if local_only:
             if not self.local:
-                return self._error_result("Error: локален режим — няма наличен локален модел")
+                return self._error_result(
+                    "Error: локален режим — няма наличен локален модел. Пусни Ollama и изтегли модела: "
+                    f"ollama pull {LOCAL_MODEL}")
             # Бъг, хванат наживо 2026-07-31 (изричен локален режим + реални tools):
             # този клон връщаше рано БЕЗ да мине през _with_tool_tag_docs/
             # _sanitize_for_textmode по-долу — локалният модел никога не
