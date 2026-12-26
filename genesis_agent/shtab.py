@@ -117,8 +117,13 @@ class TurnReport:
         self.receipt = direct_pytest_receipt(name, result) or self.receipt
 
     def warning(self, text: str) -> None:
-        from genesis_agent.claim_check import RED_RUN_WARNING, RED_TESTS_WARNING
-        if "таван" in text or text.lstrip().startswith(("[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING)):
+        from genesis_agent.claim_check import (
+            MISSING_FILE_WARNING,
+            RED_RUN_WARNING,
+            RED_TESTS_WARNING,
+        )
+        if "таван" in text or text.lstrip().startswith((
+                "[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING, MISSING_FILE_WARNING)):
             self.failed = True
 
 

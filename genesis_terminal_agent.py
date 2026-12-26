@@ -2316,6 +2316,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _crash_rc = claim_check.works_claim_after_red(_unsupported, _executed)
                 if _crash_rc:
                     ui.warn(f"{claim_check.RED_RUN_WARNING} (rc={_crash_rc}).")
+                _phantom = claim_check.missing_file_after_claim(
+                    _unsupported, response, _executed, Path(genesis_skills._WORKSPACE))
+                if _phantom:
+                    ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
                 break
             _text_note = ""
             for _r in tool_results:
