@@ -28,7 +28,7 @@ from typing import Any
 import requests
 
 from genesis_agent.config import DATA_DIR
-from genesis_agent.paths import CONFIG_PATH, ConfigError, load_config
+from genesis_agent.paths import CONFIG_PATH, ConfigError, load_config, strict_free_cloud
 
 log = logging.getLogger("genesis.model_check")
 
@@ -36,6 +36,8 @@ CHECK_PATH = DATA_DIR / "model_check.json"
 STALE_DAYS = 7          # чатът пуска нова проверка след толкова дни
 DEAD_TRUST_DAYS = 14    # присъда „мъртъв" по-стара от това не се ползва
 _TIMEOUT = 30
+STRICT_CHECK_DISABLED = ("Проверката с моделни заявки е изключена в строгия безплатен режим. "
+                         "За каталог: genesis models --refresh; за квота: genesis models --free-quota.")
 
 # status → какво значи за оператора
 LABELS = {
@@ -111,6 +113,11 @@ def run_check(models: list[tuple[str, str]] | None = None) -> list[dict[str, Any
     from genesis_agent.brain import Brain
 
     models = models if models is not None else configured_models()
+    # Health probes use direct requests rather than Brain's price guards.
+    # Preserve the last real check, and spend no inference quota here.
+    if strict_free_cloud():
+        return [{"provider": provider, "model": model, "status": "skip",
+                 "detail": STRICT_CHECK_DISABLED} for provider, model in models]
     keys = Brain(use_local=False)
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda pm: probe(pm[0], pm[1], keys), models))
@@ -154,6 +161,8 @@ def dead_models() -> set[tuple[str, str]]:
 
 
 def needs_check() -> bool:
+    if strict_free_cloud():
+        return False
     age = age_days()
     return age is None or age > STALE_DAYS
 
