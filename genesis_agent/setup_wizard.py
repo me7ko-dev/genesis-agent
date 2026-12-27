@@ -21,7 +21,12 @@ from pathlib import Path
 
 import requests
 
-from genesis_agent.paths import ENV_FILE, ensure_genesis_home, read_env_files
+from genesis_agent.paths import (
+    ENV_FILE,
+    ensure_genesis_home,
+    read_env_files,
+    strict_free_cloud,
+)
 
 
 def _write_private(path: Path, text: str | bytes) -> None:
@@ -301,8 +306,39 @@ def _keep(collected: dict[str, str], var: str, value: str) -> None:
         collected[var] = value
 
 
+def _strict_setup() -> int:
+    """Configure the eligible cloud key without issuing unverified inference."""
+    var = "OPENROUTER_API_KEY"
+    print("  Строг безплатен режим: настройвам само OpenRouter без проверка чрез модел.")
+    print("  Другите ключове и настройки остават непроменени.")
+    print("  Вземи ключ от: https://openrouter.ai/keys")
+    current = _existing(var)
+    key = _prompt_key("    OpenRouter — Enter запази наличния ключ · или въведи нов: "
+                      if current else "    OpenRouter — OPENROUTER_API_KEY = ")
+    if not key:
+        if not current:
+            print("  Няма зададен OpenRouter ключ. Не променям настройки.")
+            return 1
+        print("  Наличният ключ остава непроверен и непроменен.")
+    elif not key.isascii():
+        print(f"  {_NOT_LATIN}; не записвам непроверен ключ.")
+        return 1
+    else:
+        _save_keys({var: key})
+        warning = _overridden_warning(var)
+        if warning:
+            print(warning)
+        print("  Ключът е записан без проверка чрез модел.")
+    print("  Обнови каталога: genesis models --refresh")
+    print("  Провери лимита само за четене: genesis models --free-quota")
+    print("  Това не доказва, че има наличен безплатен модел в момента.")
+    return 0
+
+
 def run() -> int:
     print("\n  ⚡ Genesis Agent — настройка\n")
+    if strict_free_cloud():
+        return _strict_setup()
     print("  Всеки ключ е по избор. Един е достатъчен, за да тръгнеш.")
     print("  Enter без нищо = пропусни този доставчик.")
     print("  Ключовете се записват в:", ENV_FILE)
@@ -416,6 +452,13 @@ def run() -> int:
         print("  Пусни `genesis setup` пак, когато имаш ключ.\n")
         return 1
 
+    _save_keys(collected)
+    print(f"  {working} работещи доставчика.\n")
+    print("  Пусни агента:   genesis\n")
+    return 0
+
+
+def _save_keys(collected: dict[str, str]) -> None:
     # ── Write ─────────────────────────────────────────────────────────────
     ensure_genesis_home()
 
@@ -461,9 +504,6 @@ def run() -> int:
     perms = ("права 600 — само ти можеш да го четеш" if sys.platform != "win32"
              else "защитен от твоя Windows профил, както всеки друг файл в него")
     print(f"  ✅ Записано в {ENV_FILE} ({perms})")
-    print(f"  {working} работещи доставчика.\n")
-    print("  Пусни агента:   genesis\n")
-    return 0
 
 
 if __name__ == "__main__":

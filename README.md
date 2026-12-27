@@ -11,7 +11,7 @@ everything again.
 
 ```bash
 pipx install git+https://github.com/me7ko-dev/genesis-agent
-genesis setup        # asks for API keys, tests each one live
+genesis setup        # asks for API keys; tests them live unless strict mode is on
 genesis              # start working
 ```
 
@@ -97,6 +97,8 @@ directory is on your PATH.
 `genesis setup` asks for each key, makes one real request to verify it, and
 writes `~/.genesis/.env` with mode 600. Skip any provider you do not have —
 one key is enough.
+
+In strict mode, `genesis setup` only configures the OpenRouter key, without an inference probe or a claim that the key works. Existing unrelated settings and keys are retained. The catalogue refresh and read-only quota counter can be used separately.
 
 **Updating:** `genesis --version` names the exact installed commit, so
 "is this the new version" has an answer. `genesis update` checks GitHub and
