@@ -953,6 +953,10 @@ def _finish_cut_answer(brain, messages, text: str) -> str:
                 f"спира, без увод и без да повтаряш написаното. Последното написано е: «{tail}»"}])
         more = (reply.raw_text or "").strip()
         if not more or more.startswith("Error:"):
+            # Keep a strict-cloud continuation failure visible without replacing
+            # the partial answer or suggesting a retry before a provider reset.
+            if getattr(brain, "strict_free_cloud", False) and more.startswith("Error:"):
+                _TURN_STREAM.cut_error = more[6:].strip()
             break
         count_usage(getattr(reply, "usage", None), messages, more)
         # Малките модели често започват с повторение на края.
@@ -1009,6 +1013,7 @@ def _ask_genesis(messages, tools=None):
     различен модел на всяко съобщение и не се качваше обратно нагоре.
     """
     _TURN_STREAM.cut = False
+    _TURN_STREAM.cut_error = ""
     # Ръчно избран доставчик, който Brain не познава → стария директен път.
     # Не и в изричен офлайн режим (/local_model_*): там облакът не се пипа
     # (одит 2026-10-07: закачен github/gpt-4o пак отговаряше от облака).
@@ -1973,6 +1978,7 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
     _TURN_STREAM.sink = getattr(ui, "delta", None)
     _TURN_STREAM.end = getattr(ui, "delta_end", None)
     _TURN_STREAM.cut = False
+    _TURN_STREAM.cut_error = ""
     try:
         messages = _run_turn_once(messages, user_input, watched, extra, images=images)
         for _ in range(_STOP_HOOK_ROUNDS):
@@ -2362,8 +2368,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
                 if getattr(_TURN_STREAM, "cut", False):
                     # „таван“ в реда → `genesis -p` го отчита като недовършен.
+                    reason = getattr(_TURN_STREAM, "cut_error", "")
                     ui.warn("Отговорът е отрязан на тавана на изходните токени — "
-                            "недовършен е. Кажи „продължи“ за останалото.")
+                            "недовършен е. " + (reason or "Кажи „продължи“ за останалото."))
                 break
             _text_note = ""
             for _r in tool_results:
