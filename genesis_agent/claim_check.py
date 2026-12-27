@@ -1110,6 +1110,21 @@ def works_claim_after_red(claims: list[Claim], executed: list[tuple[str, str]]) 
     return _failed_rc(runs[-1])[1] if runs else 0
 
 
+# Същото за „създадох c.txt“ без такъв файл (2026-12-26): моделът го повтаряше
+# след подканата и `genesis -p` излизаше с код 0. Само назован файл, който го
+# няма нито на диска, нито в инструментите — това е проверимо, не преценка.
+MISSING_FILE_WARNING = "⚠ Отговорът твърди, че е записал файл, а такъв няма"
+
+
+def missing_file_after_claim(claims: list[Claim], text: str, executed: list[tuple[str, str]],
+                             workspace: Path) -> str:
+    """Какво липсва, ако сред `claims` има запис на назован, но липсващ файл; иначе ""."""
+    if not any(c.kind in ("запис на файл", _EDIT_KIND) for c in claims):
+        return ""
+    missing = _missing_file_claim(text, executed, workspace)
+    return missing.quote if missing else ""
+
+
 def nudge_text(claims: list[Claim]) -> str:
     """Бележката обратно към модела. Назовава КОНКРЕТНОТО твърдение — обща
     забележка ("не си го доказал") кара слаб модел да префразира вместо да

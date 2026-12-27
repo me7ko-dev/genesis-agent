@@ -570,7 +570,7 @@ _SUPPORTS_TOOLS = {
 # НЕ в списъка (истински платени/card-gated): openai, together, huggingface
 # (месечен $ кредит, не чисто rate-limited — вижда се като изчерпан в
 # config.yaml коментарите), cohere (частично платен — вижда се по pattern).
-FREE_PROVIDERS = {"groq", "ollama", "ollama_cloud", "cerebras", "sambanova",
+FREE_PROVIDERS = {"groq", "ollama", "ollama_local", "ollama_cloud", "cerebras", "sambanova",
                    "nvidia", "github", "gemini", "llmstudio"}
 FREE_MODEL_PATTERNS = [":free", "command-r", "command-a"]  # cohere free tier
 
@@ -931,6 +931,40 @@ def _ask_via_legacy(messages, tools, prov, model):
 _TURN_STREAM = threading.local()
 
 
+_CUT_CONTINUATIONS = 2
+
+
+def _finish_cut_answer(brain, messages, text: str) -> str:
+    """Довършва текстов отговор, спрял на изходния таван (2026-12-26).
+
+    e2e с фалшив Ollama: „Това е дълъг отговор, който“ минаваше за готов с код 0.
+    Последната дума се маха, защото може да е наполовина, и моделът продължава
+    оттам. Остане ли отрязан, `_TURN_STREAM.cut` кара хода да го каже."""
+    if genesis_skills and genesis_skills.looks_like_attempted_tool_tag(text):
+        return text     # отрязан опит за инструмент — цикълът си има подкана
+    for _ in range(_CUT_CONTINUATIONS):
+        kept = re.sub(r"\S+\Z", "", text)
+        if not kept.strip():
+            break
+        tail = kept[-120:].strip()
+        reply = brain.complete([*messages, {"role": "assistant", "content": kept.rstrip()}, {
+            "role": "user", "content":
+                "Отговорът ти беше прекъснат от лимита за дължина. Продължи точно оттам, откъдето "
+                f"спира, без увод и без да повтаряш написаното. Последното написано е: «{tail}»"}])
+        more = (reply.raw_text or "").strip()
+        if not more or more.startswith("Error:"):
+            break
+        count_usage(getattr(reply, "usage", None), messages, more)
+        # Малките модели често започват с повторение на края.
+        same = next((n for n in range(min(len(kept.rstrip()), len(more), 400), 9, -1)
+                     if kept.rstrip().endswith(more[:n])), 0)
+        text = kept + more[same:].lstrip() if same else kept + more
+        if getattr(brain, "answer_capped", False) is not True:
+            return text
+    _TURN_STREAM.cut = True
+    return text
+
+
 def ask_genesis(messages, tools=None):
     """Връща (content, tool_calls); с приемник на хода — и поточно (виж _TURN_STREAM)."""
     sink = getattr(_TURN_STREAM, "sink", None)
@@ -974,6 +1008,7 @@ def _ask_genesis(messages, tools=None):
     (виж SECURITY.md — един ключ на доставчик), а офсетът връщаше отговори от
     различен модел на всяко съобщение и не се качваше обратно нагоре.
     """
+    _TURN_STREAM.cut = False
     # Ръчно избран доставчик, който Brain не познава → стария директен път.
     # Не и в изричен офлайн режим (/local_model_*): там облакът не се пипа
     # (одит 2026-10-07: закачен github/gpt-4o пак отговаряше от облака).
@@ -1005,7 +1040,9 @@ def _ask_genesis(messages, tools=None):
                 lr = lb.complete(list(messages), tools=None)
                 l_text = lr.raw_text or ""
                 l_calls = getattr(lr, "tool_calls", None)
-                if not light_reply_needs_escalation(l_text, l_calls):
+                # Отрязан лек отговор (2026-12-26) — силният отговаря наново, цял.
+                if (not light_reply_needs_escalation(l_text, l_calls)
+                        and getattr(lb, "answer_capped", False) is not True):
                     count_usage(getattr(lr, "usage", None), messages, l_text)
                     if lb.current:
                         console.print(f"[dim]⚡ лек въпрос → {lb.current.get('provider')}/"
@@ -1039,6 +1076,8 @@ def _ask_genesis(messages, tools=None):
     # не е похарчило нито един токен.
     if not text.startswith("Error:"):
         count_usage(getattr(reply, "usage", None), messages, text)
+        if getattr(brain, "answer_capped", False) is True and not getattr(reply, "tool_calls", None):
+            text = _finish_cut_answer(brain, messages, text)
 
     # Ако Brain е паднал на друг доставчик ЗА ТОЗИ отговор (cooldown/грешка,
     # включително сгромолясване до локалния модел като последна резерва),
@@ -1054,7 +1093,12 @@ def _ask_genesis(messages, tools=None):
     if brain.current:
         used_provider = brain.current.get("provider", current_provider)
         used_model_id = brain.current.get("model", current_model_id)
-        if (used_provider, used_model_id) != pinned:
+        # Офлайн режимът е избор на оператора, не временно падане: редът излизаше
+        # на всеки рунд (e2e 2026-12-26).
+        from genesis_agent import brain as _brain_mod
+        chosen_local = (os.environ.get("GENESIS_LOCAL_ONLY") == "1"
+                        and (used_provider, used_model_id) == ("ollama_local", _brain_mod.LOCAL_MODEL))
+        if (used_provider, used_model_id) != pinned and not chosen_local:
             badge = model_badge(used_provider, used_model_id)
             console.print(f"\n[yellow]↪ Отговорено от → {used_provider} / {used_model_id} {badge} "
                           f"[dim](временно — пинът си остава {pinned[0]}/{pinned[1]})[/][/]")
@@ -1928,6 +1972,7 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
     outer_end = getattr(_TURN_STREAM, "end", None)
     _TURN_STREAM.sink = getattr(ui, "delta", None)
     _TURN_STREAM.end = getattr(ui, "delta_end", None)
+    _TURN_STREAM.cut = False
     try:
         messages = _run_turn_once(messages, user_input, watched, extra, images=images)
         for _ in range(_STOP_HOOK_ROUNDS):
@@ -2311,6 +2356,14 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _crash_rc = claim_check.works_claim_after_red(_unsupported, _executed)
                 if _crash_rc:
                     ui.warn(f"{claim_check.RED_RUN_WARNING} (rc={_crash_rc}).")
+                _phantom = claim_check.missing_file_after_claim(
+                    _unsupported, response, _executed, Path(genesis_skills._WORKSPACE))
+                if _phantom:
+                    ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
+                if getattr(_TURN_STREAM, "cut", False):
+                    # „таван“ в реда → `genesis -p` го отчита като недовършен.
+                    ui.warn("Отговорът е отрязан на тавана на изходните токени — "
+                            "недовършен е. Кажи „продължи“ за останалото.")
                 break
             _text_note = ""
             for _r in tool_results:

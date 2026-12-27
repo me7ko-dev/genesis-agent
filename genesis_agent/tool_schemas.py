@@ -15,8 +15,10 @@ genesis_agent/tool_schemas.py — OpenAI-формат tool schemas за native f
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
+from typing import Any
 
 FULL_TOOLS: list[dict] = [
     {
@@ -602,7 +604,11 @@ def load_tool_arguments(raw) -> dict:
         try:
             value = json.loads(_repair_escapes(text, _KEEP_ESCAPES))
         except json.JSONDecodeError:
-            raise first from None
+            try:
+                # Истински нов ред или таб в низа вместо `\\n` (2026-12-26).
+                value = json.loads(_repair_escapes(text, _KEEP_ESCAPES), strict=False)
+            except json.JSONDecodeError:
+                raise first from None
     if isinstance(value, dict) and any(
             isinstance(value.get(k), str) and _CONTROL_CHARS.search(value[k])
             for k in (*_PATH_KEYS, *_COMMAND_KEYS)):
@@ -624,19 +630,58 @@ def load_tool_arguments(raw) -> dict:
 # Qwen-Coder — `<function=ИМЕ><parameter=ключ>…`, а qwen2.5-coder през Ollama —
 # голия JSON като цял отговор. Без supports_tools минават по текстовия път, а
 # там нито една от формите не тръгваше: само „сгрешил си синтаксиса“.
-_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=\{)|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
+_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=[\[{])|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
 _CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
 _CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
 _CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
 _WHOLE_JSON_RE = re.compile(r"\s*(?:```(?:json)?[ \t]*\r?\n)?\s*(\{.*\})\s*(?:```)?\s*", re.DOTALL)
-_LEADING_THINK_RE = re.compile(r"\s*<think>.*?</think>", re.DOTALL)
+_LEADING_THINK_RE = re.compile(r"\s*<(think|thinking)>.*?</\1>", re.DOTALL)
 
 
 def blank_thinking(text: str) -> str:
     """Размисълът отпред — на интервали (позициите остават). Таг в него е
     обмисляне: `<think>Може [RUN_CMD: …]</think>Готово.` пускаше командата."""
-    m = _LEADING_THINK_RE.match(text) if text and "</think>" in text else None
+    m = _LEADING_THINK_RE.match(text) if text and "</think" in text else None
     return " " * m.end() + text[m.end():] if m else text
+
+
+# Имената и ключовете на други агенти (Claude Code, Gemini CLI, Qwen-Agent), с
+# които моделите са учени (e2e 2026-12-26). Само еднозначните; портата после
+# вижда нашето име, тоест режим план, hooks и sandbox важат както винаги.
+TOOL_ALIASES = {
+    "bash": "RUN_CMD", "shell": "RUN_CMD", "run_command": "RUN_CMD", "execute_command": "RUN_CMD",
+    "run_shell_command": "RUN_CMD", "ls": "LIST_DIR", "list_files": "LIST_DIR",
+    "list_directory": "LIST_DIR", "read": "READ_FILE", "view_file": "READ_FILE",
+    "open_file": "READ_FILE", "write": "WRITE_FILE", "create_file": "WRITE_FILE",
+    "write_to_file": "WRITE_FILE", "edit": "EDIT_FILE", "grep": "SEARCH_CODE",
+    "grep_search": "SEARCH_CODE", "search_files": "SEARCH_CODE", "todowrite": "TODO_WRITE",
+    "webfetch": "WEB_FETCH", "websearch": "WEB_SEARCH",
+}
+ARGUMENT_ALIASES = {
+    "path": ("file_path", "filepath", "filename", "file", "directory", "dir_path", "folder"),
+    "command": ("cmd",),
+    "content": ("contents", "file_text"),
+    "old": ("old_string", "old_str", "old_text"),
+    "new": ("new_string", "new_str", "new_text"),
+    "background": ("run_in_background",),
+}
+
+
+def canonical_tool(name: str) -> str:
+    return TOOL_ALIASES.get(name.lower(), name.upper())
+
+
+def name_offered_tools(calls: Any, offered: list[dict] | None) -> Any:
+    """Native извикванията с нашите имена (`bash` → RUN_CMD), но само към
+    предложен в заявката инструмент: explore няма RUN_CMD, а чужд MCP
+    инструмент `write` си остава той."""
+    names = {(t.get("function") or {}).get("name") for t in offered or []}
+    for call in calls or []:
+        fn = call.get("function")
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name not in names and canonical_tool(name) in names:
+            fn["name"] = canonical_tool(name)
+    return calls
 
 
 def _tool_parameters(name: str) -> dict | None:
@@ -646,14 +691,90 @@ def _tool_parameters(name: str) -> dict | None:
     return None
 
 
+def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
+    """(аргументите с нашите ключове, първият липсващ задължителен или "").
+
+    `{"file_path": "a.txt"}` четеше самата папка, WRITE_FILE без `content`
+    правеше празен файл, EDIT_FILE без `new` триеше намереното."""
+    props = _tool_parameters(name)
+    if props is None:
+        return args, ""
+    fixed = dict(args)
+    for key, aliases in ARGUMENT_ALIASES.items():
+        if key in props and key not in fixed:
+            alias = next((a for a in aliases if a in fixed and a not in props), None)
+            if alias:
+                fixed[key] = fixed.pop(alias)
+    required = next(t["function"]["parameters"].get("required") or [] for t in FULL_TOOLS
+                    if t["function"]["name"] == name)
+    if name not in _STRICT_ARGUMENTS:
+        return fixed, ""
+    return fixed, next((k for k in required if fixed.get(k) is None), "")
+
+
+# Където липсващ ключ върши друго, вместо да откаже; другите инструменти сами
+# казват какво им липсва.
+_STRICT_ARGUMENTS = ("READ_FILE", "WRITE_FILE", "EDIT_FILE", "RUN_CMD")
+
+
+def unknown_tool_names(text: str) -> list[str]:
+    """Имената в `<tool_call>`/`<function=…>`, които не са наши."""
+    found = re.findall(r'<tool_call>\s*\{[^{}]*?"name"\s*:\s*"([^"\n]{1,60})"|<function=([\w.-]{1,60})>', text)
+    names = dict.fromkeys(a or b for a, b in found)
+    return [n for n in names if _tool_parameters(canonical_tool(n)) is None]
+
+
+def _call_objects(raw: str) -> list[str]:
+    """Обектите в `<tool_call>`: един или списък; почти верният JSON на малките
+    модели се поправя. Отрязан низ не се довършва — изгубеният край на файл
+    не бива да мине за цял запис."""
+    raw = raw.strip()
+    # Липсващи крайни скоби: `{"name": …, "arguments": {…}` — най-честата грешка.
+    for tail in ("", "}", "}}"):
+        try:
+            value = json.loads(raw + tail, strict=False)
+        except ValueError:
+            continue
+        if isinstance(value, list):
+            return [json.dumps(v, ensure_ascii=False) for v in value]
+        return [raw + tail]
+    try:
+        value = ast.literal_eval(raw)       # {'name': …} — само литерали, без код
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return [raw]                        # `\\U` в път: оправя го load_tool_arguments
+    return [json.dumps(v, ensure_ascii=False, default=str)
+            for v in (value if isinstance(value, list) else [value])]
+
+
+def _json_calls(raw: str) -> list[tuple[str, dict]]:
+    """Всички извиквания или нито едно: половин списък би свършил друго."""
+    calls = [_json_call(obj) for obj in _call_objects(raw)]
+    good = [c for c in calls if c is not None]
+    return good if len(good) == len(calls) else []
+
+
+def ends_with_fenced_call(text: str) -> bool:
+    """Проза и накрая извикване в ```json — опит за инструмент, не отговор."""
+    m = _FINAL_FENCE_RE.search(text or "")
+    return bool(m and _json_calls(m[1]))
+
+
+_FINAL_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(\s*[\[{](?:(?!```).)*)```\s*\Z", re.DOTALL)
+
+
 def _json_call(raw: str) -> tuple[str, dict] | None:
     """(ИМЕ, аргументи) от `{"name": …, "arguments": {…}}`; None, ако не е наш."""
     try:
         outer = load_tool_arguments(raw)
     except (ValueError, TypeError):
         return None
-    name = str(outer.get("name") or "").upper()
+    name = canonical_tool(str(outer.get("name") or ""))
     args = outer.get("arguments", outer.get("parameters"))
+    if isinstance(args, str):       # като в OpenAI API: аргументите са JSON низ
+        try:
+            return (name, load_tool_arguments(args)) if _tool_parameters(name) is not None else None
+        except (ValueError, TypeError):
+            return None
     if not isinstance(args, dict) or _tool_parameters(name) is None:
         return None
     # Пътищата със сурови `\\` се поправят само на най-горното ниво, затова
@@ -670,7 +791,8 @@ def _json_call(raw: str) -> tuple[str, dict] | None:
 
 
 def _function_call(name: str, body: str) -> tuple[str, dict] | None:
-    props = _tool_parameters(name.upper())
+    name = canonical_tool(name)
+    props = _tool_parameters(name)
     if props is None:
         return None
     args: dict = {}
@@ -682,7 +804,7 @@ def _function_call(name: str, body: str) -> tuple[str, dict] | None:
             except ValueError:
                 pass    # инструментът сам казва какво не е наред
         args[key] = value
-    return name.upper(), args
+    return name, args
 
 
 def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
@@ -703,7 +825,8 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
             end = text.find("</function>", pos)
             if end < 0:
                 continue
-            call, end = _function_call(m["name"], text[pos:end]), end + len("</function>")
+            one = _function_call(m["name"], text[pos:end])
+            calls, end = [one] if one else [], end + len("</function>")
         else:
             try:
                 # Не до първия `</tool_call>`: той може да е в съдържанието.
@@ -712,10 +835,12 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
                 end = text.find("</tool_call>", pos)
                 if end < 0:
                     continue
-            call = _json_call(text[pos:end])
-        if call is None:
+            calls = _json_calls(text[pos:end])
+        if not calls:
             continue
         close = _CALL_CLOSE_RE.match(text, end)
         pos = close.end() if close else end
-        found.append((m.start(), pos, *call))
+        # Няколко в един таг: първото носи целия участък, другите са след него.
+        found.append((m.start(), pos, *calls[0]))
+        found.extend((pos, pos, *extra) for extra in calls[1:])
     return found
