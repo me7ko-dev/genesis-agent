@@ -33,6 +33,7 @@ import requests
 
 from genesis_agent import sqlite_store
 from genesis_agent.config import DATA_DIR, SKILLS_DIR
+from genesis_agent.paths import strict_free_cloud
 
 log = logging.getLogger("genesis.embeddings")
 
@@ -168,6 +169,8 @@ def _unpack(blob: bytes, dim: int) -> list[float]:
 
 def available() -> bool:
     """Проверява дали Ollama и embedding моделът са налични."""
+    if strict_free_cloud():
+        return False
     try:
         r = requests.get("http://localhost:11434/api/tags", timeout=2)
         if r.status_code != 200:
@@ -185,6 +188,10 @@ def embed(text: str, timeout: int = 60) -> list[float] | None:
     timeout=60 по подразбиране — студеният старт на модела на този GPU отнема
     ~20-25с; след първата заявка последващите са бързи (<1с).
     """
+    # Skill save/search are not Brain completions, but can otherwise silently
+    # start a local model. Keyword search and skill saving still work.
+    if strict_free_cloud():
+        return None
     try:
         r = requests.post(_OLLAMA_URL, json={"model": MODEL, "prompt": text[:4000]}, timeout=timeout)
         if r.status_code != 200:
@@ -356,6 +363,9 @@ def _drop_ghosts(texts: dict[str, str]) -> None:
 
 def reindex_all(progress_every: int = 100) -> int:
     """Преиндексира всички умения от skills.json. Връща брой индексирани."""
+    # Do not open or prune the existing index when embeddings are disabled.
+    if strict_free_cloud():
+        return 0
     texts = _skill_texts()
     _recovering(lambda: _drop_ghosts(texts))
     count = 0
