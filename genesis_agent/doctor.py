@@ -247,6 +247,9 @@ def check_anthropic(_ws: Path) -> list[Check]:
 
 def check_models(_ws: Path, online: bool = False) -> list[Check]:
     from genesis_agent import model_check
+    from genesis_agent.paths import strict_free_cloud
+    if strict_free_cloud():
+        return [Check("Модели", "skip", model_check.STRICT_CHECK_DISABLED)]
     if online:
         results = model_check.run_check()
         if not results:

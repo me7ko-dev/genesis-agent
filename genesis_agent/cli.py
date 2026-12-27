@@ -80,7 +80,7 @@ def _models(args: list[str]) -> int:
         return run()
 
     from genesis_agent import free_models, model_check
-    from genesis_agent.paths import CONFIG_PATH, config_problem
+    from genesis_agent.paths import CONFIG_PATH, config_problem, strict_free_cloud
 
     # Одит 2026-10-22: с табулация в config.yaml `genesis models` печаташе
     # „Верига: 0 модела“ и съвет за `--refresh`, а `--check` — „0/0 отговарят“,
@@ -94,6 +94,9 @@ def _models(args: list[str]) -> int:
         return 1
 
     if "--check" in args:
+        if strict_free_cloud():
+            print(model_check.STRICT_CHECK_DISABLED)
+            return 1
         models = model_check.configured_models()
         print(f"Проверявам {len(models)} модела от config.yaml (по една малка заявка)…\n")
         print(model_check.format_report(model_check.run_check(models)))
