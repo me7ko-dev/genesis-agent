@@ -853,3 +853,96 @@ def test_openrouter_strict_request_cost_controls(monkeypatch, tmp_path, strict, 
                 "prompt": 0, "completion": 0, "image": 0, "request": 0}}
         else:
             assert "plugins" not in payload and "provider" not in payload
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("retry_after", [None, "1200"])
+def test_strict_router_waits_for_explicit_reset_without_fanning_out(monkeypatch, tmp_path, stream, retry_after):
+    """The direct router supplies a reset in epoch milliseconds, not a model hint."""
+    from genesis_agent import free_models
+
+    models = ["fixture/a-70b:free", "fixture/b-32b:free"]
+    clock = [1798414800.0]  # 2026-12-27 23:40:00 UTC
+    monkeypatch.setattr(brain.time, "time", lambda: clock[0])
+    monkeypatch.setattr(brain.time, "sleep", lambda _: pytest.fail("strict turn slept"))
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "verified.json")
+    monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+        {"id": m, "pricing": {"prompt": "0", "completion": "0"}} for m in models])
+    assert free_models.refresh()[0] == 2
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    monkeypatch.setattr(brain, "_delta_writer", lambda: print if stream else None)
+    sent = []
+    headers = {"X-RateLimit-Reset": "1798416000000"}
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+
+    def post(url, *, json, **kwargs):
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        sent.append(json["model"])
+        return FakeResp(429, {"error": {"message": "Synthetic rate limit"}}, headers) if len(sent) == 1 else ok("mock resumed")
+
+    monkeypatch.setattr(brain, "_post_with_deadline", post)
+    monkeypatch.setattr(brain, "_post_stream_with_deadline", post)
+    messages = [{"role": "user", "content": "synthetic task"}]
+    original = messages.copy()
+    b = brain.Brain(pin_model=("openrouter", models[0]), use_local=False)
+    first = b.complete(messages)
+    assert first.raw_text.startswith("Error:") and "1200" in first.raw_text
+    assert sent == [models[0]] and first.tool_calls is None and messages == original
+    clock[0] += 301
+    # Fresh Brain (e.g. background/other model) in the same process.
+    b = brain.Brain(pin_model=("openrouter", models[1]), use_local=False, light=True)
+    again = b.complete(messages)
+    assert again.raw_text.startswith("Error:") and "899" in again.raw_text
+    assert sent == [models[0]]
+    clock[0] += 899
+    assert b.complete(messages).raw_text == "mock resumed"
+    assert sent == [models[0], models[1]]
+
+
+@pytest.mark.parametrize("reset", [None, "nan", "1798414800000", "1798416000", "invalid"])
+def test_strict_router_ambiguous_reset_does_not_block_healthy_model(monkeypatch, tmp_path, reset):
+    from genesis_agent import free_models
+
+    models = ["fixture/a-70b:free", "fixture/b-32b:free"]
+    monkeypatch.setattr(brain.time, "time", lambda: 1798414800.0)
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "verified.json")
+    monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+        {"id": m, "pricing": {"prompt": "0", "completion": "0"}} for m in models])
+    assert free_models.refresh()[0] == 2
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    headers = {} if reset is None else {"X-RateLimit-Reset": reset}
+    sent = _route(monkeypatch, lambda p: FakeResp(429, "synthetic", headers)
+                  if p["model"] == models[0] else ok("healthy"))
+    b = brain.Brain(pin_model=("openrouter", models[0]), use_local=False)
+    assert b.complete([{"role": "user", "content": "synthetic"}]).raw_text == "healthy"
+    assert [m for m, _ in sent] == models
+
+
+def test_strict_reset_uses_retry_after_when_both_headers_present(monkeypatch):
+    monkeypatch.setattr(brain.time, "time", lambda: 1798414800.0)
+    response = FakeResp(429, "synthetic", {
+        "x-ratelimit-reset": "1798416000000", "retry-after": "45"})
+    assert brain._strict_router_reset(response) == 1798414845.0
+    response.headers["retry-after"] = "inf"
+    assert brain._strict_router_reset(response) == 1798416000.0
+
+
+def test_ordinary_router_does_not_inherit_strict_reset_pause(monkeypatch):
+    models = ["fixture/a-70b:free", "fixture/b-32b:free"]
+    monkeypatch.setattr(brain, "_load_chain", lambda: chain(*(("openrouter", m) for m in models)))
+    monkeypatch.setattr(brain, "_dead_models", lambda: set())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-only")
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "0")
+    monkeypatch.setattr(brain.time, "time", lambda: 1798414800.0)
+    # An existing pause is scoped to the opt-in strict routes only.
+    brain._EXHAUSTED[brain._STRICT_ROUTER_COOLDOWN] = 1798416000.0
+    sent = _route(monkeypatch, lambda p: FakeResp(429, "synthetic", {
+        "X-RateLimit-Reset": "1798416000000"}) if p["model"] == models[0] else ok("healthy"))
+    b = brain.Brain(pin_model=("openrouter", models[0]), use_local=False)
+    assert b.complete([{"role": "user", "content": "synthetic"}]).raw_text == "healthy"
+    assert [m for m, _ in sent] == models

@@ -870,6 +870,50 @@ def _cooldown_for(error: str) -> float:
     return float(min(max(int(m.group(1)), _RETRY_HINT_MIN_S), _EXHAUST_COOLDOWN))
 
 
+# OpenRouter's explicit platform reset header is an epoch in milliseconds.
+# It is not necessarily a daily cap. Conservatively pause strict routes in
+# this process instead of trying other models under the same allowance.
+# https://openrouter.ai/docs/api_reference/errors-and-debugging#retry-after-header
+_STRICT_ROUTER_COOLDOWN = "strict::openrouter"
+_STRICT_ROUTER_LOCK = threading.Lock()
+
+
+class _StrictRouterPause(RuntimeError):
+    pass
+
+
+def _strict_router_reset(r: Any) -> float | None:
+    headers = {str(k).lower(): str(v).strip()
+               for k, v in (getattr(r, "headers", None) or {}).items()}
+    raw = headers.get("x-ratelimit-reset", "")
+    # Reject durations/seconds, malformed values and expired resets. Current
+    # epoch milliseconds have 13 digits; no duration or daily quota guessed.
+    if not re.fullmatch(r"[0-9]{13}", raw):
+        return None
+    now = time.time()
+    reset = int(raw) / 1000
+    if reset <= now:
+        return None
+    # Where both are present the documented Retry-After takes precedence.
+    try:
+        retry = float(headers.get("retry-after", ""))
+    except ValueError:
+        retry = -1
+    if math.isfinite(retry) and retry >= 0:
+        return now + max(_RETRY_HINT_MIN_S, retry)
+    return reset
+
+
+def _strict_router_pause() -> str | None:
+    with _STRICT_ROUTER_LOCK:
+        left = _EXHAUSTED.get(_STRICT_ROUTER_COOLDOWN, 0) - time.time()
+        if left <= 0:
+            _EXHAUSTED.pop(_STRICT_ROUTER_COOLDOWN, None)
+            return None
+        wait = math.ceil(left)
+    return f"Error: безплатен облак — OpenRouter поиска пауза; опитай най-рано след {wait} s"
+
+
 def _is_truncated(text: str) -> bool:
     """True ако `text` свършва посред код-ограда (нечетен брой ``` маркери).
 
@@ -1806,6 +1850,10 @@ class Brain:
     def _http(self, base_url: str, key: str | None, model: str, messages: list[dict], timeout: int,
              tools: list[dict] | None = None, extra: dict[str, Any] | None = None
              ) -> tuple[str, list | None]:
+        strict_router = (getattr(self, "strict_free_cloud", False)
+                         and base_url == "https://openrouter.ai/api/v1")
+        if strict_router and (pause := _strict_router_pause()):
+            raise _StrictRouterPause(pause)
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -1847,6 +1895,12 @@ class Brain:
             r = _post_with_deadline(url, headers=headers, json=payload, timeout=timeout,
                                     deadline=self.total_deadline)
         if r.status_code == 429:
+            if strict_router and (reset := _strict_router_reset(r)) is not None:
+                with _STRICT_ROUTER_LOCK:
+                    _EXHAUSTED[_STRICT_ROUTER_COOLDOWN] = max(
+                        reset, _EXHAUSTED.get(_STRICT_ROUTER_COOLDOWN, 0))
+                raise _StrictRouterPause(_strict_router_pause() or
+                                         "Error: безплатен облак — OpenRouter поиска пауза")
             hint = _retry_after_s(r)
             tag = f"[retry={math.ceil(hint)}]" if hint is not None else ""
             raise RuntimeError(f"HTTP_429{tag}: {r.text[:150]}")
@@ -2772,6 +2826,8 @@ class Brain:
         отиде заявката.
         """
         strict = getattr(self, "strict_free_cloud", False)
+        if strict and (pause := _strict_router_pause()):
+            return self._error_result(pause)
         if strict and not self.chain:
             detail = self._strict_issue or "няма допустими модели; обнови с genesis models --refresh"
             return self._error_result(f"Error: безплатен облак — {detail}")
@@ -3051,6 +3107,10 @@ class Brain:
                         self._record_stat(prov, time.time() - t0, False)
                         _print_skip(prov, model, last_error, time.time() - t0)
                         continue
+                    except _StrictRouterPause as e:
+                        # No model fan-out and no long sleep. The caller retains
+                        # its existing task/history and can retry explicitly.
+                        return self._error_result(str(e))
                     except RuntimeError as e:
                         last_error = str(e)
                         # Лек модел без инструменти, който все пак поиска инструмент
