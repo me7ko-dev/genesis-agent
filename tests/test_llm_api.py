@@ -353,3 +353,77 @@ def test_a_burst_of_connections_is_queued_not_dropped(monkeypatch) -> None:
             s.close()
         httpd.shutdown()
         httpd.server_close()
+
+
+@pytest.mark.parametrize("setting", ["process", "file"])
+@pytest.mark.parametrize("condition", ["verified", "no_catalogue", "no_key", "gateway"])
+def test_strict_api_health_and_completion_match_the_verified_chain(
+    tmp_path, monkeypatch, setting, condition
+):
+    """The actual HTTP API must not advertise unusable ordinary start models."""
+    from genesis_agent import brain as brain_mod
+    from genesis_agent import free_models, paths
+
+    env = tmp_path / "settings.env"
+    monkeypatch.setattr(paths, "ENV_FILES", (str(env),))
+    for name in ("GENESIS_STRICT_FREE_CLOUD", "GENESIS_MODEL_GATEWAY", "GENESIS_LOCAL_ONLY"):
+        monkeypatch.delenv(name, raising=False)
+    if setting == "file":
+        env.write_text("GENESIS_STRICT_FREE_CLOUD=1\n", encoding="utf-8")
+    else:
+        monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    if condition == "gateway":
+        monkeypatch.setenv("GENESIS_MODEL_GATEWAY", "https://fixture.invalid")
+    keys = {"GROQ_API_KEY": "synthetic-only"}
+    if condition != "no_key":
+        keys["OPENROUTER_API_KEY"] = "synthetic-only"
+    monkeypatch.setattr(brain_mod, "_load_keys", lambda: keys)
+    monkeypatch.setattr(brain_mod, "_load_chain", lambda: [
+        {"provider": "groq", "model": "ordinary-start", "size_b": 70}])
+    monkeypatch.setattr(brain_mod, "_dead_models", set)
+    monkeypatch.setattr(free_models, "CACHE_PATH", tmp_path / "free.json")
+    free_id = "fixture/zero-70b:free"
+    if condition != "no_catalogue":
+        monkeypatch.setattr(free_models, "_fetch_catalog", lambda: [
+            {"id": free_id, "pricing": {"prompt": "0", "completion": "0"}}])
+        assert free_models.refresh()[0] == 1
+    sent = []
+
+    def fake_http(self, base_url, key, model, messages, *args, **kwargs):
+        sent.append((base_url, model))
+        self._last_usage = None
+        return "Готово.", None
+
+    monkeypatch.setattr(brain_mod.Brain, "_http", fake_http)
+    server = llm_api.ApiServer(0, request_timeout=2)
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+    thread.start()
+
+    def call(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        try:
+            conn.request(method, path, body=json.dumps(body).encode() if body else None)
+            rep = conn.getresponse()
+            return rep.status, json.loads(rep.read())
+        finally:
+            conn.close()
+
+    try:
+        status, health = call("GET", "/v1/health")
+        chat_status, chat = call("POST", "/v1/chat/completions", CHAT)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert status == 200
+    if condition == "verified":
+        assert health["ready"] and health["providers"] == ["openrouter"]
+        assert health["models"] == ["openrouter/" + free_id]
+        assert chat_status == 200 and chat["model"] == "openrouter/" + free_id
+        assert sent == [("https://openrouter.ai/api/v1", free_id)]
+    else:
+        assert health["ready"] is False
+        assert health["providers"] == [] and health["models"] == []
+        assert chat_status == 503 and "безплатен" in chat["error"]["message"]
+        assert sent == []
