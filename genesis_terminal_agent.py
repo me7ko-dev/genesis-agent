@@ -953,6 +953,10 @@ def _finish_cut_answer(brain, messages, text: str) -> str:
                 f"спира, без увод и без да повтаряш написаното. Последното написано е: «{tail}»"}])
         more = (reply.raw_text or "").strip()
         if not more or more.startswith("Error:"):
+            # Keep a strict-cloud continuation failure visible without replacing
+            # the partial answer or suggesting a retry before a provider reset.
+            if getattr(brain, "strict_free_cloud", False) and more.startswith("Error:"):
+                _TURN_STREAM.cut_error = more[6:].strip()
             break
         count_usage(getattr(reply, "usage", None), messages, more)
         # Малките модели често започват с повторение на края.
@@ -1009,6 +1013,8 @@ def _ask_genesis(messages, tools=None):
     различен модел на всяко съобщение и не се качваше обратно нагоре.
     """
     _TURN_STREAM.cut = False
+    _TURN_STREAM.cut_error = ""
+    _TURN_STREAM.light_cut = False
     # Ръчно избран доставчик, който Brain не познава → стария директен път.
     # Не и в изричен офлайн режим (/local_model_*): там облакът не се пипа
     # (одит 2026-10-07: закачен github/gpt-4o пак отговаряше от облака).
@@ -1023,6 +1029,7 @@ def _ask_genesis(messages, tools=None):
     # „лек“ въпрос за картинка („а бутонът?“) е въпрос за нея.
     from genesis_agent import vision
     from genesis_agent.brain import Brain
+    light_cut = None
     if (not _CODING_MODE and current_provider != "claude_cli"
             and not vision.has_images(vision.elide_old_images(list(messages)))):
         try:
@@ -1041,13 +1048,20 @@ def _ask_genesis(messages, tools=None):
                 l_text = lr.raw_text or ""
                 l_calls = getattr(lr, "tool_calls", None)
                 # Отрязан лек отговор (2026-12-26) — силният отговаря наново, цял.
-                if (not light_reply_needs_escalation(l_text, l_calls)
-                        and getattr(lb, "answer_capped", False) is not True):
+                needs_escalation = light_reply_needs_escalation(l_text, l_calls)
+                capped = getattr(lb, "answer_capped", False) is True
+                if not needs_escalation and not capped:
                     count_usage(getattr(lr, "usage", None), messages, l_text)
                     if lb.current:
                         console.print(f"[dim]⚡ лек въпрос → {lb.current.get('provider')}/"
                                       f"{lb.current.get('model')}[/]")
                     return l_text, None
+                # If the stronger route fails, keep a plain capped draft in
+                # strict mode rather than losing all useful text. Never retain
+                # an attempted tool call as that draft.
+                if (capped and not needs_escalation and getattr(lb, "strict_free_cloud", False)
+                        and genesis_skills and not genesis_skills.looks_like_attempted_tool_tag(l_text)):
+                    light_cut = (l_text, getattr(lr, "usage", None))
         except Exception:
             # маршрутизацията е оптимизация — при каквато и да е грешка, силният модел
             log.debug("лекият маршрут се провали — отговаря силният модел", exc_info=True)
@@ -1068,6 +1082,14 @@ def _ask_genesis(messages, tools=None):
 
     reply = brain.complete(list(messages), tools=tools)
     text = reply.raw_text or ""
+    if (light_cut is not None and text.startswith("Error:")
+            and getattr(brain, "strict_free_cloud", False)):
+        _TURN_STREAM.cut = True
+        _TURN_STREAM.light_cut = True
+        _TURN_STREAM.cut_error = text[6:].strip()
+        partial, usage = light_cut
+        count_usage(usage, messages, partial)
+        return partial, None
 
     # Brain вече логва usage в genesis_agent.budget вътрешно — тук САМО обновяваме
     # брояча на status bar-а, за да не се дублира записът в !budget.
@@ -1973,6 +1995,8 @@ def run_turn(messages: "deque", user_input: str, ui: "TurnUI",
     _TURN_STREAM.sink = getattr(ui, "delta", None)
     _TURN_STREAM.end = getattr(ui, "delta_end", None)
     _TURN_STREAM.cut = False
+    _TURN_STREAM.cut_error = ""
+    _TURN_STREAM.light_cut = False
     try:
         messages = _run_turn_once(messages, user_input, watched, extra, images=images)
         for _ in range(_STOP_HOOK_ROUNDS):
@@ -2127,6 +2151,14 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 if tool_calls:
                     assistant_msg.pop("tool_calls", None)
                 ui.warn("Спряно от оператора.")
+                break
+
+            if getattr(_TURN_STREAM, "light_cut", False):
+                # The strong route did not finish this draft. Present it as
+                # incomplete and stop before tool parsing, retries or Stop hooks.
+                ui.warn("Частичен отговор от лекия маршрут (таван на изходните токени) — "
+                        "недовършен е. " + getattr(_TURN_STREAM, "cut_error", ""))
+                ui.stopped("error")
                 break
 
             if tool_calls:
@@ -2362,8 +2394,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
                 if getattr(_TURN_STREAM, "cut", False):
                     # „таван“ в реда → `genesis -p` го отчита като недовършен.
+                    reason = getattr(_TURN_STREAM, "cut_error", "")
                     ui.warn("Отговорът е отрязан на тавана на изходните токени — "
-                            "недовършен е. Кажи „продължи“ за останалото.")
+                            "недовършен е. " + (reason or "Кажи „продължи“ за останалото."))
                 break
             _text_note = ""
             for _r in tool_results:
