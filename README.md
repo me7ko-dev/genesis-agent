@@ -445,6 +445,8 @@ self-test. `verified: true` means that self-test really ran in the sandbox —
 which is a much lower bar than "audited". Read a skill before trusting it with
 anything that matters.
 
+Skill saving and keyword lookup remain available in strict cloud-only free mode (`GENESIS_STRICT_FREE_CLOUD=1`); local semantic embeddings and reindexing are disabled without changing the existing vector cache.
+
 ## Honest limitations
 
 - **Free-tier models sometimes fabricate instead of calling a tool.** Native
