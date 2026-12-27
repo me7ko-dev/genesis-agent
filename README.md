@@ -144,6 +144,10 @@ reported as unknown, not zero. The counter reflects provider policy, not a
 guarantee that a request will succeed or that every account/model is subject
 to that ceiling; minute limits and other restrictions may apply. It is not
 a ChatGPT or Claude subscription quota, and never changes routing or billing.
+In strict cloud-only mode, an explicit OpenRouter 429 reset header temporarily
+pauses strict model requests in the current process until the indicated retry
+time. It returns a waiting error instead of sleeping or trying other models.
+This is not a daily quota prediction, a persisted queue, or automatic task replay.
 
 Optional paid tier, off unless you ask for it — see [MAX mode](#max-mode):
 
