@@ -977,7 +977,11 @@ def _ask_genesis(messages, tools=None):
     # Ръчно избран доставчик, който Brain не познава → стария директен път.
     # Не и в изричен офлайн режим (/local_model_*): там облакът не се пипа
     # (одит 2026-10-07: закачен github/gpt-4o пак отговаряше от облака).
-    if not _brain_handles(current_provider) and not os.environ.get("GENESIS_LOCAL_ONLY"):
+    from genesis_agent.paths import strict_free_cloud
+    strict = strict_free_cloud()
+    # Strict routing must pass through Brain even for terminal-only providers.
+    if (not strict and not _brain_handles(current_provider)
+            and not os.environ.get("GENESIS_LOCAL_ONLY")):
         return _ask_via_legacy(messages, tools, current_provider, current_model_id)
 
     # Лек въпрос → малък модел (виж model_router.is_light_turn). Не и в
@@ -1023,8 +1027,7 @@ def _ask_genesis(messages, tools=None):
     # вариант“ без заявка (преглед на #144, 2026-12-25). Чужд доставчик не се
     # закача — отговаря потвърден безплатен модел и редът „Отговорено от“ го
     # казва. Избран в OpenRouter непотвърден модел пак се отказва.
-    from genesis_agent.paths import strict_free_cloud
-    unpinned = _CODING_MODE or (strict_free_cloud() and current_provider != "openrouter")
+    unpinned = _CODING_MODE or (strict and current_provider != "openrouter")
     brain = Brain(min_size_b=_TERMINAL_MIN_SIZE_B,
                   quality="coding" if _CODING_MODE else None,
                   pin_model=None if unpinned else pinned)
@@ -2541,6 +2544,13 @@ def _no_model_guard() -> bool:
     skip: no KEY“ и кутия с грешка — първото, което вижда нов потребител след
     инсталацията. Тук то е едно изречение; в терминал се предлага настройката
     веднага и след нея съобщението тръгва нормално."""
+    # Ordinary reachability includes paid providers and probes local Ollama.
+    # In strict mode Brain itself reports a missing verified route or key;
+    # do not run the ordinary preflight or offer the ordinary setup wizard.
+    from genesis_agent.paths import strict_free_cloud
+    if strict_free_cloud():
+        return False
+
     # Закачен доставчик, който Brain не познава (GitHub Models, LM Studio,
     # локален Ollama със свой модел), отговаря по стария път и сам казва
     # грешката си. any_model_reachable() гледа само веригите на Brain —
