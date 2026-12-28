@@ -14,7 +14,11 @@ So an edit here is anchored on text that must already be in the file:
 
 and it refuses rather than guesses:
 
-  * `old` not found                → error naming the closest lines it did find
+  * `old` not found                → error naming the closest lines it did find;
+                                     whole lines that differ only in indentation,
+                                     trailing blanks, READ_FILE line numbers or a
+                                     code fence match if there is exactly ONE such
+                                     place (see _loose_match)
   * `old` found more than once     → error listing every line, asking for more
                                      context (or an explicit replace_all)
   * the result stops parsing (.py) → NOT written; the file on disk is untouched
@@ -333,6 +337,123 @@ def _near_misses(text: str, needle: str) -> str:
     return "\nНай-близките редове във файла:\n" + "\n".join(shown) + more
 
 
+# ── Съвпадение на цели редове (2026-12-28) ──────────────────────────────────
+# Измерено с проба на EDIT_FILE: табулация вместо интервали, изгубен отстъп,
+# интервал в края, номерата от READ_FILE с offset и ``` ограда отказваха
+# редакцията, макар мястото да е едно. Малкият модел повтаряше същия anchor до
+# тавана. Не е гадаене: текстът на редовете е същият, мястото е ТОЧНО едно, а
+# отстъпът на новия текст се извежда от файла — не излиза ли еднозначно, отказ.
+_NUMBERED = re.compile(r"[ ]*(\d+)(?:\t|[ ]*[|│→][ ]?)(.*)", re.DOTALL)
+_FENCE = re.compile(r"\s*```[\w+-]*[ ]*\n(.*?)\n?[ ]*```\s*", re.DOTALL)
+
+
+def _indent(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _unfenced(text: str) -> str:
+    m = _FENCE.fullmatch(text)
+    return m.group(1) if m and "```" not in m.group(1) else text
+
+
+def _unnumbered(lines: list[str]) -> list[str] | None:
+    """Редовете без номерата от READ_FILE, или None ако не са поредни номера."""
+    found = [_NUMBERED.fullmatch(ln) for ln in lines]
+    nums = [int(m.group(1)) for m in found if m]
+    if not nums or len(nums) != len(lines) or nums != list(range(nums[0], nums[0] + len(nums))):
+        return None
+    return [m.group(2) for m in found if m]
+
+
+def _reindented(new: list[str], pairs: list[tuple[str, str]]) -> list[str] | None:
+    """`new` с отстъпите на файла; `pairs` са (отстъп в anchor-а, във файла).
+    None, ако отстъпът на някой ред не следва еднозначно от тях."""
+    known: dict[str, str] = {}
+    for mine, real in pairs:
+        if known.setdefault(mine, real) != real:
+            return None
+    if all(mine == real for mine, real in known.items()):
+        return new
+    spaces = not any("\t" in a + b for a, b in known.items())
+    shifts = {len(b) - len(a) for a, b in known.items()}
+    # Табулация ↔ интервали: по колко интервала е една табулация.
+    widths = {(len(a) / len(b) if "\t" in b else len(b) / len(a))
+              for a, b in known.items() if a and b and ("\t" in a) != ("\t" in b)
+              and len(set(a)) == len(set(b)) == 1}
+    out: list[str] = []
+    for line in new:
+        mine = _indent(line)
+        if not line.strip():
+            out.append(line)
+        elif mine in known:
+            out.append(known[mine] + line[len(mine):])
+        elif spaces and "\t" not in mine and len(shifts) == 1 and len(mine) + min(shifts) >= 0:
+            out.append(" " * (len(mine) + min(shifts)) + line[len(mine):])
+        elif len(widths) == 1 and len(set(mine)) <= 1 and all(
+                (not a and not b) or (a and b and ("\t" in a) != ("\t" in b)) for a, b in known.items()):
+            width = min(widths)
+            to_tabs = "\t" not in mine
+            size = len(mine) / width if to_tabs else len(mine) * width
+            if size != int(size) or to_tabs != any("\t" in b for b in known.values()):
+                return None
+            out.append(("\t" if to_tabs else " ") * int(size) + line[len(mine):])
+        else:
+            return None
+    return out
+
+
+def _loose_match(text: str, old: str, new: str) -> tuple[int, int, str] | str:
+    """(начало, край, заместител) за единственото място, където редовете на `old`
+    са същите без оглед на отстъп, интервали в края, номера на редове и ограда.
+    Иначе — подсказка за отказа ("" ако няма какво да се каже)."""
+    want = _unfenced(old.replace("\r\n", "\n")).removesuffix("\n").split("\n")
+    fresh = _unfenced(new.replace("\r\n", "\n")).removesuffix("\n").split("\n")
+    bare = _unnumbered(want)
+    if bare is not None:
+        want, fresh = bare, _unnumbered(fresh) or fresh
+    if len("".join("".join(want).split())) < 4:
+        return ""
+    lines = text.split("\n")
+    keys = [ln.strip() for ln in lines]
+    target = [ln.strip() for ln in want]
+    n = len(want)
+    spots = [i for i in range(len(keys) - n + 1)
+             if keys[i] == target[0] and keys[i:i + n] == target]
+    # Няколко места само без отстъпа: решава отстъпът, ако с него е едно.
+    exact = [i for i in spots
+             if all(lines[i + k].rstrip() == want[k].rstrip() for k in range(n))]
+    spots = exact if len(exact) == 1 else spots
+    if len(spots) != 1:
+        where = ", ".join(f"L{i + 1}" for i in spots[:_MAX_HINTS])
+        return f"\nСъщите редове, но с друг отстъп, има на {len(spots)} места ({where})." if spots else ""
+    at = spots[0]
+    actual = "\n".join(ln.rstrip("\r") for ln in lines[at:at + n])
+    hint = f"\nТочният текст във файла (от L{at + 1}) — копирай го като anchor:\n{actual}"
+    # Смяна само на отстъпа не може да се изведе от грешен отстъп.
+    if [ln.strip() for ln in fresh] == target:
+        return hint
+    # Старият е с изгубен отстъп, а новият — с верния (или обратно): запазените
+    # редове са с друг отстъп и той би се добавил два пъти (случайна проба: 2 от
+    # 3018). Обвиване в `if` изглежда същото, затова отказ, не избор.
+    wrong = any(_indent(want[k]) != _indent(lines[at + k]) for k in range(n) if target[k])
+    kept = {ln.strip() for ln in fresh if ln.strip()} & set(target)
+    if wrong and kept and not {ln.rstrip() for ln in fresh if ln.strip()} & {ln.rstrip() for ln in want}:
+        return hint
+    if new.strip():
+        body = _reindented(fresh, [(_indent(want[k]), _indent(lines[at + k]))
+                                   for k in range(n) if target[k]])
+        if body is None:
+            return hint
+    else:
+        body = []
+    start = sum(len(ln) + 1 for ln in lines[:at])
+    end = start + sum(len(ln) + 1 for ln in lines[at:at + n])
+    eol = "\r\n" if lines[at].endswith("\r") else "\n"
+    tail = eol if end <= len(text) else ""
+    return start, min(end, len(text)), "".join(ln + eol for ln in body[:-1]) + (
+        body[-1] + tail if body else "")
+
+
 # b'…' с кирилица вътре — ast.parse казва само първия ред, а тестове за
 # български текст го пишат на всеки assert (`assert b'Мария' in resp.data`).
 _NON_ASCII_BYTES = re.compile(r"""(?<![\w'"])[bB][rR]?(['"])(?:(?!\1).)*?[^\x00-\x7f]""")
@@ -428,11 +549,17 @@ def edit_file(path: str | Path, old: str, new: str, *,
 
     old, new = _match_line_endings(before, old, new)
     hits = _occurrence_lines(before, old)
-    if not hits:
+    loose = None if hits or replace_all else _loose_match(before, old, new)
+    if not hits and not isinstance(loose, tuple):
+        done = ""
+        # Повторена редакция: моделът пробваше същия anchor пак и пак.
+        if len(new.strip()) >= 8 and before.count(new) == 1:
+            line = _occurrence_lines(before, new)[0]
+            done = f"\nНовият текст вече е във файла (L{line}) — може редакцията да е направена."
         return EditResult(False,
                           f"Anchor-ът не е намерен в {p.name}. Провери точния текст "
                           f"(интервали и отстъпи също се броят)."
-                          + displayable(_near_misses(before, old)))
+                          + displayable(done or loose or _near_misses(before, old)))
     if len(hits) > 1 and not replace_all:
         where = ", ".join(f"L{n}" for n in hits[:_MAX_HINTS])
         return EditResult(False,
@@ -443,7 +570,13 @@ def edit_file(path: str | Path, old: str, new: str, *,
     if old == new:
         return EditResult(False, "'old' и 'new' са идентични — няма промяна.")
 
-    after = before.replace(old, new) if replace_all else before.replace(old, new, 1)
+    if isinstance(loose, tuple):
+        start, end, body = loose
+        after = before[:start] + body + before[end:]
+        if after == before:
+            return EditResult(False, "След замяната файлът е същият — няма промяна.")
+    else:
+        after = before.replace(old, new) if replace_all else before.replace(old, new, 1)
 
     err = syntax_error(p, after)
     still = ""
@@ -481,6 +614,7 @@ def edit_file(path: str | Path, old: str, new: str, *,
     return EditResult(
         True,
         f"✓ {p} — {n} замяна(и), +{added}/-{removed} реда"
-        + ("" if encoding == "utf-8" else f" · кодиране {encoding} (запазено)") + still,
+        + ("" if encoding == "utf-8" else f" · кодиране {encoding} (запазено)")
+        + (" · anchor-ът съвпадна по редове; отстъпът е този на файла" if loose else "") + still,
         diff=diff, replacements=n, lines_changed=(added, removed),
     )
