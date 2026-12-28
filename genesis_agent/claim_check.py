@@ -1125,6 +1125,84 @@ def missing_file_after_claim(claims: list[Claim], text: str, executed: list[tupl
     return missing.quote if missing else ""
 
 
+# Отказана редакция, след която ходът свършва като свършен (2026-12-28, e2e с
+# фалшив Ollama): EDIT_FILE върна „❌ Anchor-ът не е намерен“, моделът каза
+# „Готово, смених го.“, а `genesis -p` — код 0. Глаголите в текста не стигат
+# („смених“, „обновен е“), затова се гледа какво е станало с файла.
+REFUSED_EDIT_WARNING = "⚠ Отговорът твърди готово, а последната редакция е отказана"
+_REFUSED_FILE_RE = re.compile(r"\[(WRITE_FILE|EDIT_FILE): ([^\n]*?)\] ❌ (.*)", re.DOTALL)
+_WROTE_FILE_RE = re.compile(r"\[(?:WRITE_FILE|EDIT_FILE): ([^\n]*?)\] ✓")
+# Нищо за вършене: текстът вече е там.
+_NOTHING_TO_DO = ("вече е във файла", "няма промяна")
+_ADMITS_REFUSAL_RE = re.compile(
+    r"\bне\s+(?:успях|можах|мога|усп[яе]|се\s+получи|е\s+(?:промен|записан|намер|направ)\w*|"
+    r"(?:го|я|ги)?\s*(?:промених|записах|намерих|смених|направих))|отказ|неуспеш|❌|"
+    r"\b(?:could\s*n[o']t|cannot|can't|unable|failed|refused|not\s+(?:changed|applied|found))\b",
+    re.IGNORECASE)
+_CHANGED_RE = re.compile(
+    r"\b(?:смених|промених|замених|обнових|поправих|оправих|коригирах|редактирах|добавих|премахнах|"
+    r"изтрих|записах|(?:про|с)менен\w*|обновен\w*|поправен\w*|changed|updated|replaced|edited|"
+    r"fixed|modified|added|removed)\b", re.IGNORECASE)
+
+
+class RefusedEdits:
+    """Файловете с отказана редакция, които оттогава са си същите на диска.
+
+    Дискът, а не командите след това: `sed`, скрипт или под-агент може да е
+    свършил работата, а `pytest` и `ls` — не."""
+
+    def __init__(self) -> None:
+        self._refused: dict[str, tuple[str, tuple[int, int] | None]] = {}
+        self._other_work = False
+        self._asked = False
+
+    @staticmethod
+    def _state(path: str) -> tuple[int, int] | None:
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def observe(self, result: str) -> None:
+        result = (result or "").lstrip()
+        if refused := _REFUSED_FILE_RE.match(result):
+            if not any(m in refused.group(3) for m in _NOTHING_TO_DO):
+                self._refused[refused.group(2)] = (refused.group(1), self._state(refused.group(2)))
+        elif wrote := _WROTE_FILE_RE.match(result):
+            self._other_work = True
+            self._refused.pop(wrote.group(1), None)
+        elif result.startswith(("[RUN_CMD", "[RUN_BG", "[DELEGATE", "[USE_SKILL")) \
+                and not _TOOL_REFUSED_RE.match(result):
+            self._other_work = True
+
+    def _open(self) -> dict[str, str]:
+        # Сгрешен път, после друга работа: липсващият файл не е пропусната редакция.
+        return {p: tool for p, (tool, was) in self._refused.items()
+                if self._state(p) == was and (was or not self._other_work)}
+
+    def due(self, text: str) -> bool:
+        """Веднъж на ход: отговорът не споменава отказа."""
+        if self._asked or not self._open() or _ADMITS_REFUSAL_RE.search(text or ""):
+            return False
+        self._asked = True
+        return True
+
+    def note(self) -> str:
+        names = ", ".join(f"{tool} на {path}" for path, tool in self._open().items())
+        return (f"[Система]: {names} беше ОТКАЗАН и файлът НЕ е променен. Прочети го с READ_FILE и "
+                "повтори редакцията с точния текст. Ако вече не е нужна, кажи го изрично.")
+
+    def false_done(self, text: str) -> str:
+        """Файлът, ако и след подканата отговорът твърди промяна, а в хода няма
+        друга работа, за която да се отнася; иначе ""."""
+        text = text or ""
+        opened = self._open()
+        if self._other_work or not opened or _ADMITS_REFUSAL_RE.search(text):
+            return ""
+        return next(iter(opened)) if _DONE_RE.search(text) or _CHANGED_RE.search(text) else ""
+
+
 def nudge_text(claims: list[Claim]) -> str:
     """Бележката обратно към модела. Назовава КОНКРЕТНОТО твърдение — обща
     забележка ("не си го доказал") кара слаб модел да префразира вместо да

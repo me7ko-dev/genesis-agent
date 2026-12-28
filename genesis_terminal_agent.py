@@ -2080,6 +2080,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _run_check = _RunCheck(user_input)
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
+    # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
+    _refused = claim_check.RefusedEdits()
     # Тест отпреди хода, отслабен в него (code_check, 2026-11-05).
     _test_edit = _TestEditCheck(user_input, Path(genesis_skills._WORKSPACE).resolve())
     # Приемни тестове само от заявката (genesis_agent.acceptance): с безплатен
@@ -2183,6 +2185,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _page_check.observe(result)
                     _run_check.observe(result)
                     _mismatch.observe(result)
+                    _refused.observe(result)
                     _accept.observe(result)
                     _entry = claim_check.counts_as_executed(
                         name, " ".join(str(v) for v in args.values()), result)
@@ -2260,6 +2263,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _page_check.observe(_r)
                 _run_check.observe(_r)
                 _mismatch.observe(_r)
+                _refused.observe(_r)
                 _accept.observe(_r)
             if not tool_results:
                 # Празно ≠ непременно "приключи" — може да е объркан tool tag
@@ -2326,6 +2330,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                         with ui.thinking("Сверявам със заявката…", "aesthetic"):
                             response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                         continue
+                if not _planning and _refused.due(response):
+                    ui.warn("Последната редакция беше отказана — казвам му да я довърши.")
+                    messages.append({"role": "system", "content": _refused.note()})
+                    with ui.thinking("Довършвам редакцията…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
                 _promise = "" if _planning else claim_check.unfinished_promise(response)
                 if _promise and _promise_retries < 1:
                     _promise_retries += 1
@@ -2360,6 +2370,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _unsupported, response, _executed, Path(genesis_skills._WORKSPACE))
                 if _phantom:
                     ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
+                _unedited = "" if _planning else _refused.false_done(response)
+                if _unedited:
+                    ui.warn(f"{claim_check.REFUSED_EDIT_WARNING}: {_unedited}")
                 if getattr(_TURN_STREAM, "cut", False):
                     # „таван“ в реда → `genesis -p` го отчита като недовършен.
                     ui.warn("Отговорът е отрязан на тавана на изходните токени — "
