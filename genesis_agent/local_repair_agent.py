@@ -28,6 +28,8 @@ from dataclasses import dataclass
 
 import requests
 
+from genesis_agent.paths import strict_free_cloud
+
 log = logging.getLogger("genesis.local_repair_agent")
 
 # ─── КОНФИГУРАЦИЯ ────────────────────────────────────────────────────────────
@@ -230,6 +232,12 @@ class TinyLLM:
         return False
 
     def is_available(self) -> bool:
+        # Emergency repair bypasses Brain. Strict cloud mode permits only
+        # pattern fixes here, including when a local model was cached earlier.
+        # Do not change the cached result: an explicit later opt-out restores
+        # the previous ordinary-mode behavior.
+        if strict_free_cloud():
+            return False
         if self.available is None:
             self.available = self._detect()
         return self.available
@@ -352,7 +360,10 @@ class LocalRepairAgent:
                     full_error = test["error"]
                     print("  [RETRY] Все още има грешка, опитвам отново...")
             else:
-                print("  [INFO] LM Studio/Ollama офлайн — само pattern fixes")
+                if strict_free_cloud():
+                    print("  [INFO] Строг облачен режим — само pattern fixes, без локален LLM")
+                else:
+                    print("  [INFO] LM Studio/Ollama офлайн — само pattern fixes")
                 break  # Без LLM, pattern-ите вече не помагат
 
         return RepairResult(
@@ -406,6 +417,8 @@ class LocalRepairAgent:
 
     def status(self) -> str:
         """Показва статуса на repair агента."""
+        if strict_free_cloud():
+            return "🔧 LocalRepairAgent: строг облачен режим | Само 7 pattern fixes"
         llm_status = (
             f"✅ LM Studio ({getattr(self.llm, 'model', '?')})"
             if self.llm.is_available() else

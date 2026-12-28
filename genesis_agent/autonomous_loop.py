@@ -16,6 +16,7 @@ from genesis_agent.brain import Brain
 from genesis_agent.config import MAX_LLM_RETRIES, PROJECT_ROOT
 from genesis_agent.executor import format_failure_for_brain, run_python_subprocess
 from genesis_agent.local_repair_agent import emergency_repair
+from genesis_agent.paths import strict_free_cloud
 from genesis_agent.repeat_guard import RepeatGuard
 from genesis_agent.skill_loader import SKILLS_ROOT
 from genesis_agent.skills_manager import save_skill, slugify
@@ -822,7 +823,10 @@ def _run_autonomous_loop_impl(
             and not is_stopped and not halted):
         print("\n" + "\u2550" * 55)
         print("  [\u26a0\ufe0f  \u0410\u0412\u0410\u0420\u0418\u0415\u041d \u0420\u0415\u041c\u041e\u041d\u0422] Brain \u0435 \u043d\u0435\u0434\u043e\u0441\u0442\u044a\u043f\u0435\u043d. \u0410\u043a\u0442\u0438\u0432\u0438\u0440\u0430\u043c LocalRepairAgent...")
-        print("  [\u041c\u0410\u041b\u042a\u041a \u041c\u041e\u0414\u0415\u041b] \u041f\u0430\u0442\u0435\u0440\u043d \u0430\u043d\u0430\u043b\u0438\u0437 + 1-3B \u043c\u043e\u0434\u0435\u043b")
+        if strict_free_cloud():
+            print("  [СТРОГ ОБЛАЧЕН РЕЖИМ] Само pattern fixes, без локален LLM")
+        else:
+            print("  [\u041c\u0410\u041b\u042a\u041a \u041c\u041e\u0414\u0415\u041b] \u041f\u0430\u0442\u0435\u0440\u043d \u0430\u043d\u0430\u043b\u0438\u0437 + 1-3B \u043c\u043e\u0434\u0435\u043b")
         print("\u2550" * 55)
 
         repair = emergency_repair(last_generated_code, last_stderr, last_stdout)

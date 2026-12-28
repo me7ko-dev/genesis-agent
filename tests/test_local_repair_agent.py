@@ -326,3 +326,92 @@ class TestEmergencyRepair:
         agent = lra.get_repair_agent()
         monkeypatch.setattr(agent, "repair", lambda code, error, stdout="": "sentinel")
         assert lra.emergency_repair("code", "err", "out") == "sentinel"
+
+
+def _repair_http(monkeypatch, backend):
+    """Simulated local endpoints only: record both discovery and inference."""
+    from genesis_agent import local_repair_agent as repair
+
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    def get(url, **kwargs):
+        calls.append(("GET", url))
+        if "1234" in url:
+            if backend == "ollama":
+                raise ConnectionError("LM Studio unavailable")
+            return Response({"data": [{"id": "test-model"}]})
+        return Response({"models": [{"name": "test-model"}]})
+
+    def post(url, **kwargs):
+        calls.append(("POST", url))
+        if backend == "lmstudio":
+            return Response({"choices": [{"message": {"content": "print('fixed')"}}]})
+        return Response({"response": "print('fixed')"})
+
+    # TinyLLM extracts only fenced code / recognized raw code.
+    def fenced_post(url, **kwargs):
+        response = post(url, **kwargs)
+        if backend == "lmstudio":
+            response.body["choices"][0]["message"]["content"] = "```python\nprint('fixed')\n```"
+        else:
+            response.body["response"] = "```python\nprint('fixed')\n```"
+        return response
+
+    monkeypatch.setattr(repair.requests, "get", get)
+    monkeypatch.setattr(repair.requests, "post", fenced_post)
+    return calls
+
+
+def test_strict_repair_skips_local_endpoints_and_preserves_pattern(monkeypatch):
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    calls = _repair_http(monkeypatch, "lmstudio")
+    agent = LocalRepairAgent()
+    assert not agent.llm.is_available()
+    result = agent.repair("raise RuntimeError('bad')", "unknown error")
+    assert not result.fixed
+    assert agent.llm.fix("bad code", "unknown error") is None
+    assert "строг" in agent.status().lower()
+    pattern = agent.repair("def f():\n\treturn 1\n", "IndentationError: bad indent")
+    assert pattern.fixed and pattern.method == "pattern"
+    assert calls == []
+
+
+def test_strict_setting_from_env_file_and_explicit_override(monkeypatch, tmp_path):
+    from genesis_agent import paths
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("GENESIS_STRICT_FREE_CLOUD=1\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "ENV_FILES", (str(env_file),))
+    monkeypatch.delenv("GENESIS_STRICT_FREE_CLOUD", raising=False)
+    calls = _repair_http(monkeypatch, "ollama")
+    agent = LocalRepairAgent()
+    assert agent.llm.fix("bad code", "unknown error") is None
+    assert calls == []
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "0")
+    result = agent.repair("bad code", "unknown error")
+    assert result.fixed and result.method == "llm"
+    assert [verb for verb, _ in calls] == ["GET", "GET", "POST"]
+
+
+def test_strict_repair_refuses_cached_local_backend_without_destroying_it(monkeypatch):
+    calls = _repair_http(monkeypatch, "lmstudio")
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "0")
+    agent = LocalRepairAgent()
+    assert agent.llm.is_available()
+    assert [verb for verb, _ in calls] == ["GET"]
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1")
+    assert not agent.llm.is_available()
+    assert agent.llm.fix("bad code", "unknown error") is None
+    assert calls == [("GET", "http://127.0.0.1:1234/v1/models")]
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "0")
+    assert agent.llm.fix("bad code", "unknown error") == "print('fixed')"
+    assert [verb for verb, _ in calls] == ["GET", "POST"]
