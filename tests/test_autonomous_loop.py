@@ -660,3 +660,47 @@ def test_a_mission_past_its_deadline_saves_nothing(monkeypatch) -> None:
     monkeypatch.setattr(al, "save_skill", lambda **kw: saved.append(kw) or SKILLS_ROOT / "x.md")
     out = al.run_autonomous_loop("anything", max_rounds=1, deadline=_t.time() - 1)
     assert out.success is False and saved == []
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_mission_exhaustion_emergency_repair_respects_strict_mode(monkeypatch, strict, capsys):
+    from genesis_agent import local_repair_agent as repair
+
+    monkeypatch.setenv("GENESIS_STRICT_FREE_CLOUD", "1" if strict else "0")
+    monkeypatch.setattr(repair, "_agent", None)
+    code = "raise RuntimeError('unrecognized')"
+    _queue(_Reply(raw_text="```python\n" + code + "\n```", code=code))
+    monkeypatch.setattr(al, "run_python_subprocess",
+                         lambda c: ExecResult(ok=False, stdout="", stderr="unrecognized", returncode=1))
+    monkeypatch.setattr("genesis_agent.code_validate.validate_code_with_ruff", lambda c: (True, ""))
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"data": [{"id": "test-model"}],
+                    "choices": [{"message": {"content": "```python\nprint(1)\n```"}}]}
+
+    def get(url, **kwargs):
+        calls.append(("GET", url))
+        return Response()
+
+    def post(url, **kwargs):
+        calls.append(("POST", url))
+        return Response()
+
+    monkeypatch.setattr(repair.requests, "get", get)
+    monkeypatch.setattr(repair.requests, "post", post)
+    saved = []
+    monkeypatch.setattr(al, "save_skill", lambda **kw: saved.append(kw))
+    result = al.run_autonomous_loop("compute the requested result", max_rounds=1)
+    assert not result.success and result.skill_path is None
+    assert saved == []
+    output = capsys.readouterr().out
+    if strict:
+        assert calls == []
+        assert "СТРОГ ОБЛАЧЕН РЕЖИМ" in output
+    else:
+        assert [verb for verb, _ in calls] == ["GET", "POST"]
+        assert "МАЛЪК МОДЕЛ" in output
