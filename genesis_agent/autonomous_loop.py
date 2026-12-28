@@ -718,6 +718,16 @@ def _run_autonomous_loop_impl(
                     writer_pair = (w_provider, w_model)
             critic_eval = brain.complete(critic_msg, avoid=writer_pair).raw_text.strip()
 
+            # A failed independent review is not a rejection of the code. In
+            # strict free mode, another writer turn would spend scarce quota
+            # and re-run already passing code without obtaining a verdict.
+            # Keep the actual failure for DELEGATE; never save an unreviewed
+            # skill or count a transport/availability error as a quality fault.
+            if getattr(brain, "strict_free_cloud", False) and critic_eval.startswith("Error:"):
+                fail_reason = f"Независимата проверка не завърши: {critic_eval}"
+                report_thought(f"⏸ {fail_reason}")
+                break
+
             # Одобрение е само изрично „YES“ (одит 2026-10-07): провалена верига
             # („Error: цялата верига е изчерпана…“), „**NO**:“ и „Answer: NO“
             # минаваха за одобрение, защото проверката беше startswith("NO").
