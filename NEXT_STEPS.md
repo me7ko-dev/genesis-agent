@@ -51,6 +51,10 @@
   неуспех с предупреждение (`claim_check.MISSING_FILE_WARNING`, 2026-12-26).
 - ~~Обикновен текст, спрял на изходния таван, минаваше за готов~~ — продължава се до два пъти, иначе ходът е неуспех;
   отказите на Ollama казват какво да се направи (`tests/test_cut_answer_continues.py`, 2026-12-26).
+- ~~EDIT_FILE отказваше anchor с друг отстъп, номера от READ_FILE, ограда или интервал в края~~ — минава, ако мястото
+  е точно едно (`code_edit._loose_match`, `tests/test_code_edit_loose.py`, 2026-12-28); при съмнение показва точния текст.
+- ~~Отказан EDIT_FILE, после „Готово, смених го“ → `genesis -p` код 0~~ — подкана веднъж, после неуспех
+  (`claim_check.RefusedEdits` гледа файла на диска; `tests/test_refused_edit_is_not_done.py`, 2026-12-28).
 - ~~`GENESIS_MAX_TOKENS=` (празно/сгрешено) убиваше Genesis при старт~~ → `_int_env`.
 
 ## 2026-12-22 — `.env` настройките и таговете в смесен регистър (клон `claude/charming-babbage-cl5r54`)

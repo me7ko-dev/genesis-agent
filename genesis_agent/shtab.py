@@ -121,9 +121,11 @@ class TurnReport:
             MISSING_FILE_WARNING,
             RED_RUN_WARNING,
             RED_TESTS_WARNING,
+            REFUSED_EDIT_WARNING,
         )
         if "таван" in text or text.lstrip().startswith((
-                "[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING, MISSING_FILE_WARNING)):
+                "[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING, MISSING_FILE_WARNING,
+                REFUSED_EDIT_WARNING)):
             self.failed = True
 
 
