@@ -508,7 +508,15 @@ _LONG_CLOSER_RE = re.compile(r"\[END_(WRITE|EDIT)_FILE\]")
 
 def normalize_block_closers(text: str) -> str:
     """`[END_WRITE_FILE]`/`[END_EDIT_FILE]` → `[END_WRITE]`/`[END_EDIT]`."""
-    return _LONG_CLOSER_RE.sub(r"[END_\1]", text) if text and "_FILE]" in text else text
+    if not text or "_FILE]" not in text:
+        return text
+    text = _LONG_CLOSER_RE.sub(r"[END_\1]", text)
+    # `[/WRITE_FILE]` като в HTML (2026-12-30) — само ако блокът няма друг край.
+    kind = open_block_tag(text)
+    if kind:
+        text = re.sub(rf"^[ \t]*\[/{kind}\][ \t]*(\r?)$", rf"[END_{kind.removesuffix('_FILE')}]\1", text,
+                      flags=re.MULTILINE)
+    return text
 
 
 def open_block_tag(text: str) -> str:
@@ -634,6 +642,8 @@ _CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=[\[{])|(?:<tool_call>\s*)?<functio
 _CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
 _CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
 _CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
+# Mistral и Llama без шаблона на Ollama: целият отговор е маркер и JSON (2026-12-30).
+_CALLS_MARK_RE = re.compile(r"\s*(?:\[TOOL_CALLS\]|<\|python_tag\|>)\s*(?=[\[{])")
 _WHOLE_JSON_RE = re.compile(r"\s*(?:```(?:json)?[ \t]*\r?\n)?\s*(\{.*\})\s*(?:```)?\s*", re.DOTALL)
 _LEADING_THINK_RE = re.compile(r"\s*<(think|thinking)>.*?</\1>", re.DOTALL)
 
@@ -691,6 +701,69 @@ def _tool_parameters(name: str) -> dict | None:
     return None
 
 
+# ── Обвивки около аргументите (2026-12-30) ─────────────────────────────────
+# Проба на форматите: `[WRITE_FILE: "b.py"]` създаваше файл с кавичките в името,
+# `[RUN_CMD: "echo hi"]` и `$ echo hi` падаха с rc=127, а съдържание в ``` влизаше
+# във файла заедно с оградата. Чисти се ПРЕДИ режим план, hooks и sandbox — те
+# виждат точно това, което ще се изпълни.
+_WRAPPED_RE = re.compile(r"([`\"'])(?!\1)(.+)\1", re.DOTALL)
+_PATH_KEY_RE = re.compile(r"(?:path|file_path|file|filename)\s*=\s*(?=\S)")
+_WHOLE_FENCE_RE = re.compile(r"\s*```[\w+.#-]*[ \t]*\r?\n(.*?)\r?\n?[ \t]*```\s*", re.DOTALL)
+# Тук оградата може да е самото съдържание.
+_FENCES_BELONG = (".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc")
+
+
+def _unwrapped(text: str) -> str:
+    m = _WRAPPED_RE.fullmatch(text)
+    return m[2] if m and m[1] not in m[2] else text
+
+
+def clean_path(path: str) -> str:
+    text = path.strip()
+    bare = _unwrapped(_PATH_KEY_RE.sub("", text, count=1))
+    return bare.strip() if bare != text and bare.strip() else path
+
+
+def clean_command(command: str) -> str:
+    """Без `$ ` на подканата и без кавички около ЦЯЛАТА команда. Кавичките се
+    махат само ако първата дума не е път: `"C:\\Program Files\\x.exe"` е вярна
+    команда, `"python app.py"` — не е."""
+    text = command.strip()
+    if re.match(r"\$\s+\S", text) and "\n" not in text:
+        text = text[1:].lstrip()
+    bare = _unwrapped(text)
+    words = bare.split()
+    if bare != text and len(words) > 1 and not re.search(r"[/\\]", words[0]):
+        text = bare
+    return text if text != command.strip() else command
+
+
+def unfenced_content(path: str, content: str) -> str:
+    """Съдържанието без ``` около ЦЕЛИЯ файл; ограда вътре в него остава."""
+    if path.strip().lower().endswith(_FENCES_BELONG):
+        return content
+    m = _WHOLE_FENCE_RE.fullmatch(content)
+    return m[1] + "\n" if m and "```" not in m[1] else content
+
+
+_SR_RE = re.compile(r"[ \t]*<{5,9}[ \t]*SEARCH[ \t]*\r?\n(.*?)(?:(?<=\n)|(?<=\r))={5,9}[ \t]*\r?\n(.*?)"
+                    r"(?:(?<=\n)|(?<=\r))>{5,9}[ \t]*REPLACE[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_SR_MARK_RE = re.compile(r"^[ \t]*(?:<{5,9}[ \t]*SEARCH|={5,9}|>{5,9}[ \t]*REPLACE)[ \t]*\r?$", re.MULTILINE)
+
+
+def search_replace_blocks(text: str) -> list[tuple[str, str]]:
+    """(стар, нов) от блоковете `<<<<<<< SEARCH … ======= … >>>>>>> REPLACE`
+    (Aider, Cline), ако `text` е САМО от тях; иначе []. Маркер вътре в парче е
+    двусмислен — тогава също []."""
+    m = _WHOLE_FENCE_RE.fullmatch(text)
+    body = m[1] + "\n" if m else text.strip("\r\n") + "\n"
+    pairs = [(old, new) for old, new in _SR_RE.findall(body)]
+    if not pairs or _SR_RE.sub("", body).strip() or any(
+            _SR_MARK_RE.search(part) for pair in pairs for part in pair):
+        return []
+    return pairs
+
+
 def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
     """(аргументите с нашите ключове, първият липсващ задължителен или "").
 
@@ -705,6 +778,19 @@ def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
             alias = next((a for a in aliases if a in fixed and a not in props), None)
             if alias:
                 fixed[key] = fixed.pop(alias)
+    if name == "EDIT_FILE" and "old" not in fixed:
+        for key in ("diff", "patch", "edit", "new", "content"):
+            pairs = search_replace_blocks(fixed[key]) if isinstance(fixed.get(key), str) else []
+            if len(pairs) == 1:
+                fixed.pop(key)
+                fixed["old"], fixed["new"] = pairs[0]
+                break
+    if isinstance(fixed.get("path"), str) and name in _FILE_TOOLS:
+        fixed["path"] = clean_path(fixed["path"])
+        if name == "WRITE_FILE" and isinstance(fixed.get("content"), str) and not fixed.get("exact"):
+            fixed["content"] = unfenced_content(fixed["path"], fixed["content"])
+    if name in ("RUN_CMD", "RUN_BG") and isinstance(fixed.get("command"), str):
+        fixed["command"] = clean_command(fixed["command"])
     required = next(t["function"]["parameters"].get("required") or [] for t in FULL_TOOLS
                     if t["function"]["name"] == name)
     if name not in _STRICT_ARGUMENTS:
@@ -712,6 +798,7 @@ def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
     return fixed, next((k for k in required if fixed.get(k) is None), "")
 
 
+_FILE_TOOLS = ("READ_FILE", "WRITE_FILE", "EDIT_FILE", "LIST_DIR")
 # Където липсващ ключ върши друго, вместо да откаже; другите инструменти сами
 # казват какво им липсва.
 _STRICT_ARGUMENTS = ("READ_FILE", "WRITE_FILE", "EDIT_FILE", "RUN_CMD")
@@ -768,8 +855,10 @@ def _json_call(raw: str) -> tuple[str, dict] | None:
         outer = load_tool_arguments(raw)
     except (ValueError, TypeError):
         return None
-    name = canonical_tool(str(outer.get("name") or ""))
-    args = outer.get("arguments", outer.get("parameters"))
+    # `{"tool": …, "args": …}` — друг често срещан запис (2026-12-30).
+    called = next((outer[k] for k in ("name", "tool", "tool_name") if isinstance(outer.get(k), str)), "")
+    name = canonical_tool(called)
+    args = next((outer[k] for k in ("arguments", "parameters", "args", "tool_input") if k in outer), None)
     if isinstance(args, str):       # като в OpenAI API: аргументите са JSON низ
         try:
             return (name, load_tool_arguments(args)) if _tool_parameters(name) is not None else None
@@ -813,6 +902,11 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
     счупено извикване не се връща — остава текст и получава подканата."""
     if not text:
         return []
+    marked = _CALLS_MARK_RE.match(text)
+    if marked:
+        calls = _json_calls(text[marked.end():])
+        if calls:
+            return [(0, len(text), *calls[0]), *((len(text), len(text), *c) for c in calls[1:])]
     whole = _WHOLE_JSON_RE.fullmatch(text)
     if whole:
         call = _json_call(whole[1])
