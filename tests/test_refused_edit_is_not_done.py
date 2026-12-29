@@ -90,3 +90,49 @@ def test_an_edit_that_was_not_needed_is_not_a_refusal(no):
 def test_another_written_file_gets_the_reminder_but_not_the_failure(no):
     r = _after(no, "[WRITE_FILE: /w/b.py] ✓ записани")
     assert r.due("Готово.") and not r.due("Готово.") and r.false_done("Готово.") == ""
+
+
+def test_green_pytest_cannot_make_an_unchanged_edit_done(says, tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "test_smoke.py").write_text("def test_smoke():\n    assert True\n", encoding="utf-8")
+    r = says(BAD, "[RUN_CMD: python -m pytest -q -p no:cacheprovider]",
+             "Готово, смених го.", "Готово, смених го.")
+    assert r["last_direct_pytest"] == {"exit_code": 0, "outcome": "exit_zero"}
+    assert r["text"] == "едно\n" and r["left"] == 0
+    assert r["rc"] == 1 and not r["ok"], r
+    assert r["error"].startswith(claim_check.REFUSED_EDIT_WARNING)
+
+
+def test_pytest_then_corrective_edit_succeeds(says, tmp_path):
+    (tmp_path / "ws" / "test_smoke.py").write_text("def test_smoke():\n    assert True\n", encoding="utf-8")
+    r = says(BAD, "[RUN_CMD: python -m pytest -q -p no:cacheprovider]",
+             "Готово, смених го.", GOOD, "Готово, смених го.")
+    assert r["rc"] == 0 and r["ok"] and r["text"] == "две\n" and r["left"] == 0
+
+
+def test_pytest_with_honest_refusal_is_not_false_done(says, tmp_path):
+    (tmp_path / "ws" / "test_smoke.py").write_text("def test_smoke():\n    assert True\n", encoding="utf-8")
+    r = says(BAD, "[RUN_CMD: python -m pytest -q -p no:cacheprovider]",
+             "Не успях да намеря текста в a.txt. Тестовете минаха.")
+    assert r["rc"] == 0 and r["text"] == "едно\n" and r["left"] == 0
+
+
+def test_pytest_with_other_actual_write_preserves_mixed_success(says, tmp_path):
+    (tmp_path / "ws" / "test_smoke.py").write_text("def test_smoke():\n    assert True\n", encoding="utf-8")
+    r = says(BAD, "[RUN_CMD: python -m pytest -q -p no:cacheprovider]",
+             "[WRITE_FILE: b.txt]\nнова работа\n[END_WRITE]", "Готово.", "Готово.")
+    assert r["rc"] == 0 and r["text"] == "едно\n" and r["left"] == 0
+    assert (tmp_path / "ws" / "b.txt").read_text(encoding="utf-8") == "нова работа\n"
+
+
+def test_direct_pytest_inspection_does_not_count_as_other_work(no):
+    r = _after(no, "[RUN_CMD: pytest --collect-only]  (rc=0)\n1 test collected")
+    assert r.due("Готово.") and r.false_done("Готово.")
+
+
+def test_shell_chain_and_real_target_change_still_settle_or_allow_mixed_work(no, tmp_path):
+    r = _after(no, "[RUN_CMD: pytest -q && python change.py]  (rc=0)\n1 passed")
+    assert r.due("Готово.") and not r.false_done("Готово.")
+    r = _after(no, "[RUN_CMD: python -m pytest -q]  (rc=0)\n1 passed")
+    (tmp_path / "a.py").write_text("corrected\n", encoding="utf-8")
+    assert not r.due("Готово.") and not r.false_done("Готово.")

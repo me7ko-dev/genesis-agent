@@ -1174,7 +1174,13 @@ class RefusedEdits:
             self._refused.pop(wrote.group(1), None)
         elif result.startswith(("[RUN_CMD", "[RUN_BG", "[DELEGATE", "[USE_SKILL")) \
                 and not _TOOL_REFUSED_RE.match(result):
-            self._other_work = True
+            # A direct pytest invocation verifies work; its exit code does not
+            # prove that a refused edit happened. If a test really changes the
+            # target, _open() already observes that change on disk. Keep other
+            # commands (including shell chains) and actual writes as before.
+            head = _HEADER_RE.match(result) if result.startswith("[RUN_CMD:") else None
+            if head is None or not _DIRECT_PYTEST_RE.fullmatch(head.group(1).strip()):
+                self._other_work = True
 
     def _open(self) -> dict[str, str]:
         # Сгрешен път, после друга работа: липсващият файл не е пропусната редакция.
