@@ -1154,6 +1154,7 @@ class RefusedEdits:
     def __init__(self) -> None:
         self._refused: dict[str, tuple[str, tuple[int, int] | None]] = {}
         self._other_work = False
+        self._invalid_edit_list = False
         self._asked = False
 
     @staticmethod
@@ -1166,7 +1167,11 @@ class RefusedEdits:
 
     def observe(self, result: str) -> None:
         result = (result or "").lstrip()
-        if refused := _REFUSED_FILE_RE.match(result):
+        if result.startswith("[EDIT_FILE] ❌ Невалиден списък `edits`."):
+            # A rejected batch may not have a single trustworthy target path.
+            # Do not let its pathless receipt disappear from completion checks.
+            self._invalid_edit_list = True
+        elif refused := _REFUSED_FILE_RE.match(result):
             if not any(m in refused.group(3) for m in _NOTHING_TO_DO):
                 self._refused[refused.group(2)] = (refused.group(1), self._state(refused.group(2)))
         elif wrote := _WROTE_FILE_RE.match(result):
@@ -1178,8 +1183,11 @@ class RefusedEdits:
 
     def _open(self) -> dict[str, str]:
         # Сгрешен път, после друга работа: липсващият файл не е пропусната редакция.
-        return {p: tool for p, (tool, was) in self._refused.items()
-                if self._state(p) == was and (was or not self._other_work)}
+        opened = {p: tool for p, (tool, was) in self._refused.items()
+                  if self._state(p) == was and (was or not self._other_work)}
+        if self._invalid_edit_list and not self._other_work:
+            opened["списък edits"] = "MultiEdit"
+        return opened
 
     def due(self, text: str) -> bool:
         """Веднъж на ход: отговорът не споменава отказа."""
@@ -1189,7 +1197,11 @@ class RefusedEdits:
         return True
 
     def note(self) -> str:
-        names = ", ".join(f"{tool} на {path}" for path, tool in self._open().items())
+        opened = self._open()
+        if self._invalid_edit_list and not self._other_work:
+            return ("[Система]: Невалидният списък edits беше ОТКАЗАН и нито една негова "
+                    "редакция не е изпълнена. Поправи списъка и повтори или обясни отказа.")
+        names = ", ".join(f"{tool} на {path}" for path, tool in opened.items())
         return (f"[Система]: {names} беше ОТКАЗАН и файлът НЕ е променен. Прочети го с READ_FILE и "
                 "повтори редакцията с точния текст. Ако вече не е нужна, кажи го изрично.")
 

@@ -2800,6 +2800,8 @@ def dispatch_tool_call(name: str, arguments) -> str:
         edits = edit_list(arguments)
         if edits:
             return _edit_in_turn(edits)
+        # An explicit but invalid list is never an ordinary single EDIT_FILE.
+        return "[EDIT_FILE] ❌ Невалиден списък `edits`. Липсва валидна редакция или аргумент — нищо не е изпълнено."
     arguments, missing = fix_arguments(name, arguments)
     if name == "READ_FILE" and not arguments.get("offset"):
         lines = _line_suffix(str(arguments.get("path") or ""))
@@ -2822,10 +2824,16 @@ def _edit_in_turn(edits: list[dict]) -> str:
     скриваше, че другите не са станали."""
     done: list[str] = []
     for i, edit in enumerate(edits, 1):
-        before = _resolve_noted(str(edit.get("path", "")), redirect=False)[0]
-        stamp = _bytes_of(before)
-        out = dispatch_tool_call("EDIT_FILE", edit)
-        if _bytes_of(before) == stamp:
+        try:
+            before = _resolve_noted(str(edit.get("path", "")), redirect=False)[0]
+            stamp = _bytes_of(before)
+        except (OSError, ValueError, RuntimeError) as exc:
+            out = f"[EDIT_FILE: {edit.get('path', '')}] ❌ Невалиден път: {exc}"
+            changed = False
+        else:
+            out = dispatch_tool_call("EDIT_FILE", edit)
+            changed = _bytes_of(before) != stamp
+        if not changed:
             note = f"\nТова е редакция {i} от {len(edits)}."
             if done:
                 note += f" Предишните {len(done)} СА записани — не ги пращай пак."

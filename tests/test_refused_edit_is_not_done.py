@@ -90,3 +90,26 @@ def test_an_edit_that_was_not_needed_is_not_a_refusal(no):
 def test_another_written_file_gets_the_reminder_but_not_the_failure(no):
     r = _after(no, "[WRITE_FILE: /w/b.py] ✓ записани")
     assert r.due("Готово.") and not r.due("Готово.") and r.false_done("Готово.") == ""
+
+
+def _invalid_list():
+    return "<tool_call>" + json.dumps({"name": "MultiEdit", "arguments": {
+        "path": "a.txt", "edits": [], "old": "едно", "new": "две"
+    }}, ensure_ascii=False) + "</tool_call>"
+
+
+def test_repeated_done_after_invalid_list_is_failure(says):
+    r = says(_invalid_list(), "Готово, смених всичко.", "Готово, смених всичко.")
+    assert r["text"] == "едно\n"
+    assert r["rc"] == 1 and not r["ok"], r
+    assert "списък" in r["seen"][2]
+
+
+def test_invalid_list_can_be_corrected(says):
+    r = says(_invalid_list(), "Готово, смених всичко.", GOOD, "Готово, смених го.")
+    assert r["rc"] == 0 and r["text"] == "две\n" and r["left"] == 0
+
+
+def test_honest_invalid_list_refusal_is_not_false_done(says):
+    r = says(_invalid_list(), "Не успях да изпълня редакцията.")
+    assert r["rc"] == 0 and r["text"] == "едно\n" and r["left"] == 0
