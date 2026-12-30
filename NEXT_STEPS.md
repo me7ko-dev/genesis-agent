@@ -55,9 +55,13 @@
   е точно едно (`code_edit._loose_match`, `tests/test_code_edit_loose.py`, 2026-12-28); при съмнение показва точния текст.
 - ~~Отказан EDIT_FILE, после „Готово, смених го“ → `genesis -p` код 0~~ — подкана веднъж, после неуспех
   (`claim_check.RefusedEdits` гледа файла на диска; `tests/test_refused_edit_is_not_done.py`, 2026-12-28).
+- ~~`apply_patch` и unified diff не се прилагаха~~ — `patch_text.py` ги прави на EDIT_FILE/WRITE_FILE през същите
+  проверки (`tests/test_patch_edits.py`; 2000 случайни diff-а: 98% приложени, 0 грешни, другите отказани, 2026-12-30).
+  Изтриване и преименуване с пач — отказ. ~~Операторът виждаше суровия `<tool_call>`/WRITE_FILE преди всеки
+  инструмент~~ — `spoken_text` (`tests/test_spoken_text.py`). Остава: поточният текст в Desktop още го показва, докато тече.
 - ~~MultiEdit (`edits: […]`), ред `=======` вместо нашия разделител, `[READ_FILE: a.py:10-20]` и токените на
   DeepSeek/Kimi/gpt-oss губеха хода~~ (`tests/test_edit_lists_and_line_suffix.py`, 2026-12-30). MultiEdit спира на
-  първия отказ. Остава: `apply_patch` и udiff не се прилагат.
+  първия отказ.
 - ~~`[WRITE_FILE: "b.py"]` правеше файл с кавички в името, ``` влизаше в .py, `$ ls` падаше, SEARCH/REPLACE и
   форматите на Mistral/Llama губеха хода~~ — чистят се преди план/hooks/sandbox (`tests/test_wrapped_tool_arguments.py`,
   2026-12-30). Формат на Aider без таг, `*** Begin Patch`, `RUN_CMD(…)` не се изпълняват, а получават верния синтаксис.

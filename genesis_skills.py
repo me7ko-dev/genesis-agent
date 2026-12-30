@@ -48,8 +48,16 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from genesis_agent import sandbox
-from genesis_agent.code_edit import decode_text, displayable, encode_text, has_raw_bytes
+from genesis_agent.code_edit import (
+    decode_text,
+    displayable,
+    encode_text,
+    has_raw_bytes,
+    read_text_any,
+)
+from genesis_agent.patch_text import PatchError, looks_like_patch, patch_calls
 from genesis_agent.tool_schemas import (
+    ARGUMENT_ALIASES,
     FULL_TOOLS,
     blank_thinking,
     clean_command,
@@ -2462,6 +2470,37 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         results = []
     if not response_text:
         return results
+    return _run_actions(_plan_actions(response_text)[0], results)
+
+
+_CALL_LEFTOVERS_RE = re.compile(
+    r"</?tool_call>|<｜tool▁calls▁(?:begin|end)｜>|<\|tool_calls_section_(?:begin|end)\|>|"
+    r"\[END_(?:WRITE|EDIT|CMD|USE_SKILL)\]|```\w*[ \t]*\n\s*```|(?:\*\*|__)[ \t]*(?:\*\*|__)")
+
+
+def spoken_text(response_text: str) -> str:
+    """Отговорът без извикванията, които ще се изпълнят. С модел на текстови
+    тагове операторът виждаше преди всеки инструмент суровия `<tool_call>{…}` и
+    целия файл от WRITE_FILE (проба 2026-12-30); native моделите нямат това.
+    Пример в код или недовършен таг остава — той не е извикване."""
+    actions, spans, text = _plan_actions(response_text) if response_text else ([], [], "")
+    if not actions:
+        return response_text
+    out, at = [], 0
+    for start, end in sorted(spans):
+        if start >= at:
+            out.append(text[at:start])
+            at = end
+    out.append(text[at:])
+    return re.sub(r"\n{3,}", "\n\n", _CALL_LEFTOVERS_RE.sub("", "".join(out))).strip()
+
+
+_Action = tuple[int, str, Callable[[], str]]
+
+
+def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, int]], str]:
+    """(действията по реда на писане, участъците им, текстът, към който сочат).
+    Нищо не се изпълнява."""
     slots: list[str] = []
     response_text, native = _take_native_calls(blank_thinking(response_text))
     response_text = _normalize_xml_tool_calls(response_text, slots)
@@ -2474,13 +2513,15 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
     # „[WRITE_FILE: app.py]“ правеше копието СЛЕД презаписа (измерено:
     # app.bak = „PRICE = 0“), а върнатите резултати лъжеха модела, че копието
     # е първо. Същото за READ_FILE преди EDIT_FILE — четенето виждаше новото.
-    actions: list[tuple[int, str, Callable[[], str]]] = []
+    actions: list[_Action] = []
+    spans: list[tuple[int, int]] = []
 
     # Родните извиквания са сменени с `\x01N\x01` преди нормализацията (тя мести
     # позициите) — така пазят реда си спрямо таговете.
     for mark in _NATIVE_SLOT_RE.finditer(response_text):
         if int(mark[1]) < len(native):
             call_name, call_args = native[int(mark[1])]
+            spans.append(mark.span())
             actions.append((mark.start(), call_name, partial(dispatch_tool_call, call_name, call_args)))
 
     # ── 1. Блокови тагове: събираме кандидатите, после решаваме влагането ────
@@ -2541,6 +2582,8 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         return any(s <= pos < e for s, e in quoted)
 
     def _edit_action(path: str, body: str) -> str:
+        if _EDIT_SEPARATOR not in body and looks_like_patch(body):
+            return _apply_patch(body, clean_path(path.strip()))
         parts = _split_edit_body(body, path)
         if isinstance(parts, str):
             return f"[EDIT_FILE: {path.strip()}] ❌ {parts}"
@@ -2613,6 +2656,7 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         slot = _XML_SLOT_RE.fullmatch(arg.strip())
         if slot and int(slot.group(1)) < len(slots):
             arg = slots[int(slot.group(1))]     # дословната XML стойност (виж _xml_tag)
+        spans.append(m.span())
         actions.append((m.start(), tool, partial(
             _safe_tool, tool, _SIMPLE_DISPATCH[tool], arg)))
 
@@ -2626,10 +2670,15 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         for m in rx.finditer(response_text):
             if _inside_block(m.start()) or _quoted(m.start()):
                 continue
+            spans.append(m.span())
             actions.append((m.start(), name, thunk))
 
     # Изпълняваме по позиция в текста (sort е стабилен; позициите не се дублират).
     actions.sort(key=lambda a: a[0])
+    return actions, spans + consumed_spans, response_text
+
+
+def _run_actions(actions: list[_Action], results: list[str]) -> list[str]:
     asked = False
     for _i, (_pos, name, thunk) in enumerate(actions):
         if asked:
@@ -2782,7 +2831,9 @@ def dispatch_tool_call(name: str, arguments) -> str:
     низ иначе гърми с неясното "'str' object has no attribute 'get'"."""
     if isinstance(arguments, str):
         try:
-            arguments = load_tool_arguments(arguments)
+            # apply_patch при OpenAI е със свободен текст, не с JSON.
+            arguments = ({"patch": arguments} if name == "EDIT_FILE" and looks_like_patch(arguments)
+                         else load_tool_arguments(arguments))
         except (ValueError, TypeError) as e:
             msg = f"[{name}] Невалидни аргументи (не са валиден JSON): {arguments[:200]}"
             # JSON, свършил посред низ/обект, е отрязан на изходния таван
@@ -2799,7 +2850,10 @@ def dispatch_tool_call(name: str, arguments) -> str:
     if name == "EDIT_FILE" and "edits" in arguments:
         edits = edit_list(arguments)
         if edits:
-            return _edit_in_turn(edits)
+            return _edit_in_turn([("EDIT_FILE", e) for e in edits], whole_lines=False)
+    patched = _patch_argument(name, arguments)
+    if patched:
+        return _apply_patch(*patched)
     arguments, missing = fix_arguments(name, arguments)
     if name == "READ_FILE" and not arguments.get("offset"):
         lines = _line_suffix(str(arguments.get("path") or ""))
@@ -2816,21 +2870,72 @@ def dispatch_tool_call(name: str, arguments) -> str:
     return _after_tool(name, arguments, _dispatch(name, arguments))
 
 
-def _edit_in_turn(edits: list[dict]) -> str:
-    """Няколко редакции в едно извикване (MultiEdit) — всяка през същите проверки.
-    Спира на първия отказ и той е НАЙ-ОТГОРЕ: иначе ✓ на първата редакция
-    скриваше, че другите не са станали."""
+_PATCH_KEYS = ("patch", "input", "diff", "edit", "content", "new", "patch_text")
+_PATCH_COMMAND_RE = re.compile(r"\s*apply_patch\b[^\n]*\n(?P<patch>\s*\*\*\* Begin Patch.*?\*\*\* End Patch)[^\n]*(?:\n\s*\w*\s*)?",
+                               re.DOTALL)
+
+
+def _patch_argument(name: str, args: dict) -> tuple[str, str] | None:
+    """(пач, път) от apply_patch/EDIT_FILE с diff, или от `apply_patch <<'EOF'` в
+    RUN_CMD — такава програма няма, моделите на OpenAI я помнят от Codex."""
+    if name == "RUN_CMD":
+        command = args.get("command")
+        if isinstance(command, list) and len(command) == 2 and command[0] == "apply_patch":
+            return (command[1], "") if looks_like_patch(command[1]) else None
+        m = _PATCH_COMMAND_RE.fullmatch(command) if isinstance(command, str) else None
+        return (m["patch"], "") if m else None
+    if name != "EDIT_FILE" or any(k in args for k in ("old", *ARGUMENT_ALIASES["old"])):
+        return None
+    text = next((args[k] for k in _PATCH_KEYS if looks_like_patch(args.get(k))), None)
+    if text is None:
+        return None
+    path = next((args[k] for k in ("path", *ARGUMENT_ALIASES["path"]) if args.get(k)), "")
+    return text, clean_path(str(path))
+
+
+def _apply_patch(text: str, path: str = "") -> str:
+    try:
+        calls = patch_calls(text, path)
+    except PatchError as e:
+        return f"[EDIT_FILE{': ' + path if path else ''}] ❌ Пачът не е приложен: {e} Нищо не е променено."
+    return _edit_in_turn(calls)
+
+
+def _patch_misfit(name: str, args: dict, path: Path) -> str:
+    """Пачът е от цели редове: `foo` не бива да намери края на `xfoo`, а нов
+    файл — да замести съществуващ."""
+    if args.pop("new_file", False) and path.exists():
+        return f"[WRITE_FILE: {path}] ❌ Файлът вече съществува, а пачът го добавя като нов — не е променен."
+    if name == "EDIT_FILE" and path.is_file():
+        try:
+            text = read_text_any(path).replace("\r\n", "\n")
+        except (OSError, ValueError):
+            return ""
+        old = str(args.get("old", ""))
+        at = text.find(old)
+        if at > 0 and text.count(old) == 1 and text[at - 1] != "\n":
+            return (f"[EDIT_FILE: {path}] ❌ Редовете от пача ги няма като цели редове във файла. "
+                    "Прочети го с READ_FILE и прати точните.")
+    return ""
+
+
+def _edit_in_turn(calls: list[tuple[str, dict]], whole_lines: bool = True) -> str:
+    """Няколко редакции в едно извикване (MultiEdit, пач) — всяка през същите
+    проверки. Спира на първия отказ и той е НАЙ-ОТГОРЕ: иначе ✓ на първата
+    редакция скриваше, че другите не са станали."""
     done: list[str] = []
-    for i, edit in enumerate(edits, 1):
-        before = _resolve_noted(str(edit.get("path", "")), redirect=False)[0]
-        stamp = _bytes_of(before)
-        out = dispatch_tool_call("EDIT_FILE", edit)
-        if _bytes_of(before) == stamp:
-            note = f"\nТова е редакция {i} от {len(edits)}."
+    for i, (name, args) in enumerate(calls, 1):
+        path = _resolve_noted(str(args.get("path", "")), redirect=False)[0]
+        stamp = _bytes_of(path)
+        out = (_patch_misfit(name, args, path) if whole_lines else "") or dispatch_tool_call(name, args)
+        if _bytes_of(path) == stamp:
+            if len(calls) == 1:
+                return out
+            note = f"\nТова е редакция {i} от {len(calls)}."
             if done:
                 note += f" Предишните {len(done)} СА записани — не ги пращай пак."
-            if i < len(edits):
-                note += f" Следващите {len(edits) - i} не са опитани."
+            if i < len(calls):
+                note += f" Следващите {len(calls) - i} не са опитани."
             return "\n\n".join([out + note, *done])
         done.append(out)
     return "\n\n".join(done)

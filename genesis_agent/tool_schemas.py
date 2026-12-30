@@ -674,6 +674,7 @@ TOOL_ALIASES = {
     "write_to_file": "WRITE_FILE", "edit": "EDIT_FILE", "grep": "SEARCH_CODE",
     "grep_search": "SEARCH_CODE", "search_files": "SEARCH_CODE", "todowrite": "TODO_WRITE",
     "multiedit": "EDIT_FILE", "multi_edit": "EDIT_FILE",
+    "apply_patch": "EDIT_FILE", "applypatch": "EDIT_FILE",
     "webfetch": "WEB_FETCH", "websearch": "WEB_SEARCH",
 }
 ARGUMENT_ALIASES = {

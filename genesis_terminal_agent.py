@@ -2114,7 +2114,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 ui.warn(response)
                 ui.stopped("error")
                 break
-            ui.assistant(response)
+            # Native извикване: текстът си е само текст.
+            ui.assistant(response if tool_calls else genesis_skills.spoken_text(response))
             assistant_msg = {"role": "assistant", "content": response}
             if tool_calls:
                 _unique_call_ids(tool_calls, round_i)
