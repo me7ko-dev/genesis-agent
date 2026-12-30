@@ -374,3 +374,22 @@ def test_the_landing_page_promises_only_what_the_cloud_can_do() -> None:
     for word in ("GitHub", "всяка сутрин", "сайтът ми"):
         assert word not in examples
     assert "PDF фактури" in examples
+
+
+def test_the_chat_is_free_before_the_answer_leaves(env, monkeypatch) -> None:
+    """Отговорът тръгваше преди end_upload: следващият файл получаваше 409 (~20% от
+    пусканията, 2026-12-30). Бавен край → грешният ред пада всеки път."""
+    app, _, client = env
+    end = app.end_upload
+
+    def slow(*a, **k):
+        time.sleep(0.3)
+        end(*a, **k)
+
+    monkeypatch.setattr(app, "end_upload", slow)
+    monkeypatch.setattr(web, "MAX_UPLOAD_TOTAL", 1200)
+    cl = client()
+    chat = _chat(cl)
+    assert _upload(cl, chat, "a.bin", b"x" * 1000)[0] == 201
+    assert _upload(cl, chat, "b.bin", b"x" * 1000)[0] == 413    # не 409
+    assert _upload(cl, chat, "c.bin", b"x" * 100)[0] == 201     # и след отказ

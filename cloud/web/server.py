@@ -1404,6 +1404,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         part: Path | None = None
         stored = ""
+        held = True
+
+        def release() -> None:
+            """Преди отговора, не след него: клиентът праща следващия файл или
+            задача веднага и получаваше 409 от вече свършило качване."""
+            nonlocal held
+            if held:
+                held = False
+                app.end_upload(user["id"], chat["id"], name=stored, refund=0 if stored else length)
+
         try:
             ws = app.workspace(user["id"], chat["id"])
             launch.prepare_workspace(ws)
@@ -1413,12 +1423,14 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 st = None
             if st is not None and stat.S_ISDIR(st.st_mode):
+                release()
                 refuse(409, "в разговора вече има папка с това име", cap)
                 return
             replaced = st.st_size if st is not None and stat.S_ISREG(st.st_mode) else 0
             files = _walk(ws, MAX_ZIP_FILES + 1)
             total = sum(size for _, _, size in files) - replaced + length
             if total > MAX_UPLOAD_TOTAL or (not replaced and len(files) >= MAX_ZIP_FILES):
+                release()
                 refuse(413, "разговорът е пълен — файловете в него са над "
                             f"{MAX_UPLOAD_TOTAL // (1024 * 1024)} MB; започни нов разговор", cap)
                 return
@@ -1428,6 +1440,9 @@ class Handler(BaseHTTPRequestHandler):
             outcome = self._receive(part, length)
             if outcome != "ok":
                 self.close_connection = True
+                part.unlink(missing_ok=True)
+                part = None
+                release()
                 if outcome == "slow":
                     self._error(408, "качването отне твърде дълго — опитай пак")
                 elif outcome == "disk":
@@ -1438,17 +1453,19 @@ class Handler(BaseHTTPRequestHandler):
             # изчезва връзката, не се пише в това, към което сочи.
             os.replace(part, target)
             part, stored = None, name
+            release()
             self._json(201, {"path": name, "size": length})
         except OSError as e:
             print(f"качване: {type(e).__name__}: {e}", file=sys.stderr)
             self.close_connection = True
             if not stored:
+                release()
                 self._error(500, "файлът не се записа — опитай пак")
         finally:
             if part is not None:
                 with contextlib.suppress(OSError):
                     part.unlink()
-            app.end_upload(user["id"], chat["id"], name=stored, refund=0 if stored else length)
+            release()
 
     def _receive(self, part: Path, length: int) -> str:
         """Тялото → `part`, на парчета. "ok", "cut" (връзката спря), "slow"
