@@ -54,12 +54,14 @@ from genesis_agent.tool_schemas import (
     blank_thinking,
     clean_command,
     clean_path,
+    edit_list,
     ends_with_fenced_call,
     fix_arguments,
     load_tool_arguments,
     normalize_block_closers,
     open_block_tag,
     search_replace_blocks,
+    split_on_ruler,
     text_tool_calls,
     unfenced_content,
     unknown_tool_names,
@@ -1816,7 +1818,7 @@ def _ambiguous_block(kind: str, path: str) -> str:
             "съдържанието не оставяй такъв таг в края на ред.")
 
 
-def _split_edit_body(body: str) -> tuple[str, str] | str:
+def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     """(стар, нов) от тялото на EDIT_FILE — или защо не може.
 
     Одит 2026-10-22: делеше се на ПЪРВИЯ разделител. Редакция на файл, който
@@ -1826,6 +1828,9 @@ def _split_edit_body(body: str) -> tuple[str, str] | str:
     """
     count = body.count(_EDIT_SEPARATOR)
     if not count:
+        ruled = split_on_ruler(path, body) if path else None
+        if ruled:
+            return ruled
         return f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст."
     if count == 1:
         old_part, new_part = body.split(_EDIT_SEPARATOR, 1)
@@ -1982,6 +1987,9 @@ def _clean_args(name: str, args: tuple) -> tuple:
         return args
     if name in ("WRITE_FILE", "EDIT_FILE", "READ_FILE", "LIST_DIR"):
         path = clean_path(args[0])
+        lines = _line_suffix(path) if name == "READ_FILE" and len(args) == 1 else None
+        if lines:
+            return (" | ".join(str(p) for p in lines if p is not None),)
         if name == "WRITE_FILE" and len(args) > 1:
             return (path, unfenced_content(path, args[1]), *args[2:])
         return (path, *args[1:])
@@ -1990,11 +1998,37 @@ def _clean_args(name: str, args: tuple) -> tuple:
     return args
 
 
+_LINES_SUFFIX_RE = re.compile(
+    r"(?P<path>.+?)(?:\s*,\s*(?P<offset>\d+)(?:\s*,\s*(?P<limit>\d+))?"
+    r"|(?::|#)L?(?P<first>\d+)(?:-L?(?P<last>\d+))?)", re.DOTALL)
+
+
+def _line_suffix(path: str) -> tuple[str, int, int | None] | None:
+    """`a.py:10-20`, `a.py#L10-L20`, `a.py, 10, 5` → (път, offset, limit). Само
+    ако такъв файл няма, а без опашката има: моделите пишат редовете така и
+    получаваха „не съществува“ (проба 2026-12-30)."""
+    m = _LINES_SUFFIX_RE.fullmatch(path.strip())
+    if not m:
+        return None
+    try:
+        if _resolve_noted(path)[0].exists() or not _resolve_noted(m["path"])[0].is_file():
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if m["offset"]:
+        return m["path"], int(m["offset"]), int(m["limit"]) if m["limit"] else None
+    first = int(m["first"])
+    return m["path"], first, max(1, int(m["last"]) - first + 1) if m["last"] else None
+
+
 def _text_args(name: str, args: tuple) -> dict:
     """The text-tag arguments in the shape the native path has (for hooks)."""
     if name == "EDIT_FILE" and len(args) >= 3:
         return {"path": str(args[0]).strip(), "old": args[1], "new": args[2]}
-    if name in ("WRITE_FILE", "EDIT_FILE", "READ_FILE", "LIST_DIR", "VIEW_IMAGE") and args:
+    if name == "READ_FILE" and args:  # hooks виждат пътя без ` | offset | limit`
+        parts = [p.strip() for p in str(args[0]).split("|")]
+        return {"path": parts[0], **{k: v for k, v in zip(("offset", "limit"), parts[1:]) if v}}
+    if name in ("WRITE_FILE", "EDIT_FILE", "LIST_DIR", "VIEW_IMAGE") and args:
         return {"path": str(args[0]).strip(), **({"content": args[1]} if name == "WRITE_FILE"
                                                   and len(args) > 1 else {})}
     if name in ("RUN_CMD", "RUN_BG") and args:
@@ -2507,7 +2541,7 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         return any(s <= pos < e for s, e in quoted)
 
     def _edit_action(path: str, body: str) -> str:
-        parts = _split_edit_body(body)
+        parts = _split_edit_body(body, path)
         if isinstance(parts, str):
             return f"[EDIT_FILE: {path.strip()}] ❌ {parts}"
         return _safe_tool("EDIT_FILE", _tool_edit_file, path,
@@ -2659,6 +2693,7 @@ def _near_known_tag(name: str) -> bool:
 # пример ли е), но ходът свършваше тихо, сякаш е отговор (проба 2026-12-30).
 _FOREIGN_FORMAT_RE = re.compile(
     r"^[ \t]*(?:<{5,9} ?SEARCH[ \t]*\r?$|\*\*\* Begin Patch[ \t]*\r?$|<(?:write_to_file|replace_in_file)>|"
+    r"<(?:{0})>[ \t]*(?:\r?\n[ \t]*)?<\w+>|"
     r"Action: ?(?:{0})\b|(?:{0})\(.*\)[ \t]*\r?$|"
     # `RUN_CMD: ls` — само на последния ред: списък на инструментите е отговор.
     r"(?:{0}): ?\S.*\s*\Z)".replace("{0}", "READ_FILE|WRITE_FILE|EDIT_FILE|RUN_CMD|LIST_DIR|SEARCH_CODE"),
@@ -2761,7 +2796,17 @@ def dispatch_tool_call(name: str, arguments) -> str:
             return msg
     if not isinstance(arguments, dict):
         arguments = {}
+    if name == "EDIT_FILE" and "edits" in arguments:
+        edits = edit_list(arguments)
+        if edits:
+            return _edit_in_turn(edits)
     arguments, missing = fix_arguments(name, arguments)
+    if name == "READ_FILE" and not arguments.get("offset"):
+        lines = _line_suffix(str(arguments.get("path") or ""))
+        if lines:
+            arguments["path"], arguments["offset"] = lines[:2]
+            if lines[2]:
+                arguments["limit"] = lines[2]
     if missing:
         got = ", ".join(f"`{k}`" for k in arguments) or "нищо"
         return f"[{name}] ❌ Липсва задължителен аргумент `{missing}` (получих: {got}) — нищо не е изпълнено."
@@ -2769,6 +2814,33 @@ def dispatch_tool_call(name: str, arguments) -> str:
     if blocked:
         return blocked
     return _after_tool(name, arguments, _dispatch(name, arguments))
+
+
+def _edit_in_turn(edits: list[dict]) -> str:
+    """Няколко редакции в едно извикване (MultiEdit) — всяка през същите проверки.
+    Спира на първия отказ и той е НАЙ-ОТГОРЕ: иначе ✓ на първата редакция
+    скриваше, че другите не са станали."""
+    done: list[str] = []
+    for i, edit in enumerate(edits, 1):
+        before = _resolve_noted(str(edit.get("path", "")), redirect=False)[0]
+        stamp = _bytes_of(before)
+        out = dispatch_tool_call("EDIT_FILE", edit)
+        if _bytes_of(before) == stamp:
+            note = f"\nТова е редакция {i} от {len(edits)}."
+            if done:
+                note += f" Предишните {len(done)} СА записани — не ги пращай пак."
+            if i < len(edits):
+                note += f" Следващите {len(edits) - i} не са опитани."
+            return "\n\n".join([out + note, *done])
+        done.append(out)
+    return "\n\n".join(done)
+
+
+def _bytes_of(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes() if path.is_file() else None    # FIFO виси вечно
+    except (OSError, ValueError):
+        return None
 
 
 def _dispatch(name: str, arguments: dict) -> str:

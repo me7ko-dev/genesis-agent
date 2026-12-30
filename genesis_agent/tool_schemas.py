@@ -638,8 +638,16 @@ def load_tool_arguments(raw) -> dict:
 # Qwen-Coder — `<function=ИМЕ><parameter=ключ>…`, а qwen2.5-coder през Ollama —
 # голия JSON като цял отговор. Без supports_tools минават по текстовия път, а
 # там нито една от формите не тръгваше: само „сгрешил си синтаксиса“.
-_CALL_OPEN_RE = re.compile(r"<tool_call>\s*(?=[\[{])|(?:<tool_call>\s*)?<function=(?P<name>\w+)>")
+# DeepSeek, Kimi и gpt-oss (2026-12-30) пишат името между собствени токени; без
+# шаблон на сървъра те стигат като текст и ходът свършваше без бележка.
+_CALL_OPEN_RE = re.compile(
+    r"<tool_call>\s*(?=[\[{])|(?:<tool_call>\s*)?<function=(?P<name>\w+)>|"
+    r"(?:<｜tool▁call▁begin｜>(?:function<｜tool▁sep｜>)?|<\|tool_call_begin\|>(?:functions\.)?|"
+    r"<\|channel\|>\w+[ \t]+to=functions\.)(?P<token>\w+)(?::\d+)?"
+    r"(?:\s*(?:<｜tool▁sep｜>|<\|tool_call_argument_begin\|>|<\|constrain\|>|<\|message\|>|json\b))*"
+    r"\s*(?:```(?:json)?\s*)?(?=\{)")
 _CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
+_TOKEN_CLOSE_RE = re.compile(r"\s*(?:```\s*)?(?:<｜tool▁call▁end｜>|<\|tool_call_end\|>|<\|call\|>)")
 _CALL_PARAM_RE = re.compile(r"<parameter=(\w+)>(.*?)</parameter>", re.DOTALL)
 _CALL_ARGS_RE = re.compile(r'"(?:arguments|parameters)"\s*:\s*(?=\{)')
 # Mistral и Llama без шаблона на Ollama: целият отговор е маркер и JSON (2026-12-30).
@@ -665,6 +673,7 @@ TOOL_ALIASES = {
     "open_file": "READ_FILE", "write": "WRITE_FILE", "create_file": "WRITE_FILE",
     "write_to_file": "WRITE_FILE", "edit": "EDIT_FILE", "grep": "SEARCH_CODE",
     "grep_search": "SEARCH_CODE", "search_files": "SEARCH_CODE", "todowrite": "TODO_WRITE",
+    "multiedit": "EDIT_FILE", "multi_edit": "EDIT_FILE",
     "webfetch": "WEB_FETCH", "websearch": "WEB_SEARCH",
 }
 ARGUMENT_ALIASES = {
@@ -762,6 +771,36 @@ def search_replace_blocks(text: str) -> list[tuple[str, str]]:
             _SR_MARK_RE.search(part) for pair in pairs for part in pair):
         return []
     return pairs
+
+
+def edit_list(args: dict) -> list[dict]:
+    """Редакциите от `{"path": …, "edits": [{"old_string": …, "new_string": …}]}`
+    (MultiEdit), всяка като аргументи на EDIT_FILE. Една непълна → []."""
+    edits = args.get("edits")
+    if isinstance(edits, str):
+        try:
+            edits = json.loads(edits, strict=False)
+        except ValueError:
+            return []
+    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+        return []
+    shared = {k: v for k, v in args.items() if k != "edits"}
+    each = [fix_arguments("EDIT_FILE", {**shared, **e}) for e in edits]
+    return [] if any(missing for _a, missing in each) else [a for a, _m in each]
+
+
+_RULER_RE = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
+
+
+def split_on_ruler(path: str, body: str) -> tuple[str, str] | None:
+    """(стар, нов) около единствен ред `=======` вместо нашия разделител. Не и в
+    текстови файлове (там е подчертано заглавие) или до маркери на git конфликт."""
+    marks = _RULER_RE.findall(body)
+    if len(marks) != 1 or path.strip().lower().endswith(_FENCES_BELONG) \
+            or re.search(r"^[ \t]*(?:<{7}|>{7}|\|{7})", body, re.MULTILINE):
+        return None
+    old, new = _RULER_RE.split(body)
+    return (old, new) if old.strip() else None
 
 
 def fix_arguments(name: str, args: dict) -> tuple[dict, str]:
@@ -921,6 +960,12 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
                 continue
             one = _function_call(m["name"], text[pos:end])
             calls, end = [one] if one else [], end + len("</function>")
+        elif m["token"]:
+            try:
+                end = json.JSONDecoder(strict=False).raw_decode(text, pos)[1]
+            except ValueError:
+                continue
+            calls = _json_calls(f'{{"name": "{m["token"]}", "arguments": {text[pos:end]}}}')
         else:
             try:
                 # Не до първия `</tool_call>`: той може да е в съдържанието.
@@ -932,7 +977,7 @@ def text_tool_calls(text: str) -> list[tuple[int, int, str, dict]]:
             calls = _json_calls(text[pos:end])
         if not calls:
             continue
-        close = _CALL_CLOSE_RE.match(text, end)
+        close = (_TOKEN_CLOSE_RE if m["token"] else _CALL_CLOSE_RE).match(text, end)
         pos = close.end() if close else end
         # Няколко в един таг: първото носи целия участък, другите са след него.
         found.append((m.start(), pos, *calls[0]))
