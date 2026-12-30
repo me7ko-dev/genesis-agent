@@ -132,3 +132,75 @@ def test_token_examples_and_cut_calls_do_not_run(ws):
 def test_tool_named_xml_gets_the_syntax(ws):
     text = "<READ_FILE><path>a.py</path></READ_FILE>"
     assert gs.parse_and_execute_tools(text) == [] and gs.looks_like_attempted_tool_tag(text)
+
+
+@pytest.mark.parametrize("bad_edits", [[], "not json", {}, [None]])
+def test_invalid_list_does_not_fall_back_to_top_level_edit(ws, bad_edits):
+    before = (ws / "a.py").read_bytes()
+    out = gs.dispatch_tool_call("EDIT_FILE", {
+        "path": "a.py", "old": "x1 = 1\n", "new": "a = 1\n", "edits": bad_edits,
+    })
+    assert (ws / "a.py").read_bytes() == before, out
+    assert "❌" in out and "edits" in out
+
+
+def test_a_missing_anchor_must_not_inherit_top_level_anchor(ws):
+    before = (ws / "a.py").read_bytes()
+    out = gs.dispatch_tool_call("EDIT_FILE", {"path": "a.py",
+        "old": "x2 = 2\n", "new": "b = 2\n", "edits": [
+            {"old": "x1 = 1\n", "new": "a = 1\n"}, {"new": "other = 2\n"},
+        ]})
+    assert (ws / "a.py").read_bytes() == before, out
+    assert "❌" in out
+
+
+def test_non_string_edit_anchor_is_refused_before_any_edit(ws):
+    before = (ws / "a.py").read_bytes()
+    out = gs.dispatch_tool_call("EDIT_FILE", {"path": "a.py", "edits": [
+        {"old": "x1 = 1\n", "new": "a = 1\n"}, {"old": 42, "new": "b = 2\n"},
+    ]})
+    assert (ws / "a.py").read_bytes() == before, out
+    assert "❌" in out
+
+
+def test_invalid_path_resolution_stops_list_without_throwing(ws, monkeypatch):
+    resolve = gs._resolve_noted
+
+    def bad_path(path, **kwargs):
+        if path == "unresolvable.py":
+            raise RuntimeError("unresolvable test path")
+        return resolve(path, **kwargs)
+
+    monkeypatch.setattr(gs, "_resolve_noted", bad_path)
+    out = gs.dispatch_tool_call("EDIT_FILE", {"path": "a.py", "edits": [
+        {"old": "x1 = 1\n", "new": "a = 1\n"},
+        {"path": "unresolvable.py", "old": "x2 = 2\n", "new": "b = 2\n"},
+        {"old": "x3 = 3\n", "new": "c = 3\n"},
+    ]})
+    assert "❌" in out.splitlines()[0] and "не са опитани" in out
+    assert (ws / "a.py").read_text().startswith("a = 1\nx2 = 2\nx3 = 3\n")
+
+
+def test_invalid_text_tool_list_cannot_execute_top_level_edit(ws):
+    before = (ws / "a.py").read_bytes()
+    result = gs.parse_and_execute_tools(_call("MultiEdit", path="a.py",
+        old="x1 = 1\n", new="a = 1\n", edits=[]))
+    assert (ws / "a.py").read_bytes() == before and "❌" in result[0]
+
+
+def test_item_path_alias_overrides_shared_path_and_empty_replacement_is_valid(ws):
+    (ws / "b.py").write_text("y = 1\n", encoding="utf-8")
+    out = gs.dispatch_tool_call("EDIT_FILE", {"path": "a.py", "edits": [
+        {"file_path": "b.py", "old": "y = 1\n", "new": ""},
+        {"old": "x1 = 1\n", "new": "a = 1\n"},
+    ]})
+    assert (ws / "b.py").read_text() == "" and (ws / "a.py").read_text().startswith("a = 1\n"), out
+
+
+def test_nested_edit_list_is_refused_before_any_edit(ws):
+    before = (ws / "a.py").read_bytes()
+    out = gs.dispatch_tool_call("EDIT_FILE", {"path": "a.py", "edits": [
+        {"old": "x1 = 1\n", "new": "a = 1\n"},
+        {"old": "x2 = 2\n", "new": "b = 2\n", "edits": []},
+    ]})
+    assert (ws / "a.py").read_bytes() == before and "❌" in out

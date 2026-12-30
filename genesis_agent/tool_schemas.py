@@ -782,11 +782,25 @@ def edit_list(args: dict) -> list[dict]:
             edits = json.loads(edits, strict=False)
         except ValueError:
             return []
-    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
+    if not isinstance(edits, list) or not edits or not all(
+        isinstance(e, dict) and "edits" not in e for e in edits
+    ):
         return []
-    shared = {k: v for k, v in args.items() if k != "edits"}
-    each = [fix_arguments("EDIT_FILE", {**shared, **e}) for e in edits]
-    return [] if any(missing for _a, missing in each) else [a for a, _m in each]
+    # Only the target/default replace_all are shared. Each item must supply its
+    # own edit, otherwise a top-level anchor can silently turn into another edit.
+    shared, _ = fix_arguments("EDIT_FILE", {k: v for k, v in args.items() if k != "edits"})
+    each = []
+    for item in edits:
+        fixed, _ = fix_arguments("EDIT_FILE", item)
+        for key in ("path", "replace_all"):
+            if key not in fixed and key in shared:
+                fixed[key] = shared[key]
+        if not all(isinstance(fixed.get(key), str) for key in ("path", "old", "new")):
+            return []
+        if not fixed["path"].strip():
+            return []
+        each.append(fixed)
+    return each
 
 
 _RULER_RE = re.compile(r"^=======[ \t]*\r?\n", re.MULTILINE)
