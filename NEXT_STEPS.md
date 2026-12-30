@@ -55,6 +55,9 @@
   е точно едно (`code_edit._loose_match`, `tests/test_code_edit_loose.py`, 2026-12-28); при съмнение показва точния текст.
 - ~~Отказан EDIT_FILE, после „Готово, смених го“ → `genesis -p` код 0~~ — подкана веднъж, после неуспех
   (`claim_check.RefusedEdits` гледа файла на диска; `tests/test_refused_edit_is_not_done.py`, 2026-12-28).
+- ~~MultiEdit (`edits: […]`), ред `=======` вместо нашия разделител, `[READ_FILE: a.py:10-20]` и токените на
+  DeepSeek/Kimi/gpt-oss губеха хода~~ (`tests/test_edit_lists_and_line_suffix.py`, 2026-12-30). MultiEdit спира на
+  първия отказ. Остава: `apply_patch` и udiff не се прилагат.
 - ~~`[WRITE_FILE: "b.py"]` правеше файл с кавички в името, ``` влизаше в .py, `$ ls` падаше, SEARCH/REPLACE и
   форматите на Mistral/Llama губеха хода~~ — чистят се преди план/hooks/sandbox (`tests/test_wrapped_tool_arguments.py`,
   2026-12-30). Формат на Aider без таг, `*** Begin Patch`, `RUN_CMD(…)` не се изпълняват, а получават верния синтаксис.
