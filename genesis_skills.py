@@ -52,12 +52,16 @@ from genesis_agent.code_edit import decode_text, displayable, encode_text, has_r
 from genesis_agent.tool_schemas import (
     FULL_TOOLS,
     blank_thinking,
+    clean_command,
+    clean_path,
     ends_with_fenced_call,
     fix_arguments,
     load_tool_arguments,
     normalize_block_closers,
     open_block_tag,
+    search_replace_blocks,
     text_tool_calls,
+    unfenced_content,
     unknown_tool_names,
 )
 
@@ -1958,6 +1962,7 @@ def _safe_tool(name: str, fn: Callable[..., str], *args) -> str:
     native function-calling, тоест на слабия/локалния резервен слой — точно там,
     където устойчивостта трябва да е по-голяма, а не по-малка.
     """
+    args = _clean_args(name, args)
     payload = _text_args(name, args)
     blocked = _before_tool(name, payload)
     if blocked:
@@ -1968,6 +1973,21 @@ def _safe_tool(name: str, fn: Callable[..., str], *args) -> str:
         log.debug("инструментът %s гръмна", name, exc_info=True)
         out = f"[{name}] Грешка при изпълнение: {e}"
     return _after_tool(name, payload, out)
+
+
+def _clean_args(name: str, args: tuple) -> tuple:
+    """Аргументите на таг без обвивката около тях — както fix_arguments при
+    native пътя, преди режим план и hooks (2026-12-30)."""
+    if not args or not isinstance(args[0], str):
+        return args
+    if name in ("WRITE_FILE", "EDIT_FILE", "READ_FILE", "LIST_DIR"):
+        path = clean_path(args[0])
+        if name == "WRITE_FILE" and len(args) > 1:
+            return (path, unfenced_content(path, args[1]), *args[2:])
+        return (path, *args[1:])
+    if name in ("RUN_CMD", "RUN_BG"):
+        return (clean_command(args[0]), *args[1:])
+    return args
 
 
 def _text_args(name: str, args: tuple) -> dict:
@@ -2508,7 +2528,14 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
                 _safe_tool, "WRITE_FILE", _tool_write_file, cand.path,
                 cand.body.removeprefix("\r\n").removeprefix("\n"))))
         elif isinstance(cand, _Block):
-            actions.append((start, kind, partial(_edit_action, cand.path, cand.body)))
+            # SEARCH/REPLACE вместо нашия разделител (Aider, Cline — 2026-12-30):
+            # всеки блок е отделна редакция със свой резултат.
+            pairs = [] if _EDIT_SEPARATOR in cand.body else search_replace_blocks(cand.body)
+            if pairs:
+                actions.extend((start, kind, partial(_safe_tool, "EDIT_FILE", _tool_edit_file, cand.path, a, b))
+                               for a, b in pairs)
+            else:
+                actions.append((start, kind, partial(_edit_action, cand.path, cand.body)))
         else:  # USE_SKILL
             actions.append((start, kind, partial(
                 _safe_tool, "USE_SKILL", _tool_use_skill, cand.group("name"), cand.group("body"))))
@@ -2628,6 +2655,16 @@ def _near_known_tag(name: str) -> bool:
     return any(_edit_distance(name, k, limit(k)) <= limit(k) for k in _KNOWN_TAG_NAMES)
 
 
+# Редакция в чужд формат или `RUN_CMD(ls)` на свой ред: не се изпълнява (не е ясно
+# пример ли е), но ходът свършваше тихо, сякаш е отговор (проба 2026-12-30).
+_FOREIGN_FORMAT_RE = re.compile(
+    r"^[ \t]*(?:<{5,9} ?SEARCH[ \t]*\r?$|\*\*\* Begin Patch[ \t]*\r?$|<(?:write_to_file|replace_in_file)>|"
+    r"Action: ?(?:{0})\b|(?:{0})\(.*\)[ \t]*\r?$|"
+    # `RUN_CMD: ls` — само на последния ред: списък на инструментите е отговор.
+    r"(?:{0}): ?\S.*\s*\Z)".replace("{0}", "READ_FILE|WRITE_FILE|EDIT_FILE|RUN_CMD|LIST_DIR|SEARCH_CODE"),
+    re.MULTILINE)
+
+
 def looks_like_attempted_tool_tag(response_text: str) -> bool:
     """True ако текстът съдържа нещо, което прилича на tool tag, но нито един
     истински таг не е разпознат от parse_and_execute_tools за него."""
@@ -2638,6 +2675,8 @@ def looks_like_attempted_tool_tag(response_text: str) -> bool:
     # за инструмент — иначе ходът свършваше тихо (2026-10-12, виж горе).
     if "<invoke name=" in response_text or "<tool_call>" in response_text \
             or "<function=" in response_text or ends_with_fenced_call(response_text):
+        return True
+    if _FOREIGN_FORMAT_RE.search(response_text):
         return True
     quoted = _quoted_spans(response_text, [])
     for m in _ATTEMPTED_TAG_RE.finditer(response_text):
@@ -2673,6 +2712,11 @@ def malformed_tag_note(response_text: str) -> str:
                 "изпълнено. Най-често отговорът е отрязан на изходния таван на модела "
                 "(твърде голям файл). Раздели записа: по-малки файлове или WRITE_FILE с "
                 "началото и EDIT_FILE за останалото — не пиши същия голям блок пак.")
+    if _FOREIGN_FORMAT_RE.search(text) and not _ATTEMPTED_TAG_RE.search(text):
+        return ("[Система]: Това не е формат, който се изпълнява — нищо не е променено. Команда: "
+                "[RUN_CMD: ls]. Нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE]. Редакция:\n"
+                f"[EDIT_FILE: път]\nстарият текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
+                "Без ``` около тях. Ако беше само пример за потребителя, повтори отговора.")
     unknown = unknown_tool_names(unquoted)
     if unknown:
         return (f"[Система]: Няма инструмент {', '.join(f'`{n}`' for n in unknown[:3])} — нищо не е "

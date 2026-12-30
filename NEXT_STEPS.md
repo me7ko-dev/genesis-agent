@@ -55,6 +55,9 @@
   е точно едно (`code_edit._loose_match`, `tests/test_code_edit_loose.py`, 2026-12-28); при съмнение показва точния текст.
 - ~~Отказан EDIT_FILE, после „Готово, смених го“ → `genesis -p` код 0~~ — подкана веднъж, после неуспех
   (`claim_check.RefusedEdits` гледа файла на диска; `tests/test_refused_edit_is_not_done.py`, 2026-12-28).
+- ~~`[WRITE_FILE: "b.py"]` правеше файл с кавички в името, ``` влизаше в .py, `$ ls` падаше, SEARCH/REPLACE и
+  форматите на Mistral/Llama губеха хода~~ — чистят се преди план/hooks/sandbox (`tests/test_wrapped_tool_arguments.py`,
+  2026-12-30). Формат на Aider без таг, `*** Begin Patch`, `RUN_CMD(…)` не се изпълняват, а получават верния синтаксис.
 - ~~`GENESIS_MAX_TOKENS=` (празно/сгрешено) убиваше Genesis при старт~~ → `_int_env`.
 
 ## 2026-12-22 — `.env` настройките и таговете в смесен регистър (клон `claude/charming-babbage-cl5r54`)
