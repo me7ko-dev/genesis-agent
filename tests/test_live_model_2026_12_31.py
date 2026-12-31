@@ -204,6 +204,37 @@ def test_only_the_missing_import(monkeypatch, tmp_path):
     assert "✓" in out and text == "from temp import c\n\n\n" + src
 
 
+@pytest.mark.parametrize("extra, kept", [("", False), ("\n\n\ndef b():\n    return calc(1, 1)", True)])
+def test_a_changed_import_replaces_the_old_one(monkeypatch, tmp_path, extra, kept):
+    src = f"from util import calc\n\n\ndef area(w, h):\n    return calc(w, h){extra}\n"
+    new = "from util import multiply\n\n\ndef area(w, h):\n    return multiply(w, h)"
+    out, text = _edit(monkeypatch, tmp_path, new, src=src)
+    assert "✓" in out and ("import calc" in text) is kept and "import multiply" in text
+    assert kept or text == new + "\n"
+
+
+def test_a_re_exported_import_stays(monkeypatch, tmp_path):
+    src = "from util import public\n\n\ndef area(w, h):\n    return w * h\n"
+    out, text = _edit(monkeypatch, tmp_path, "from util import mul\n\n\ndef area(w, h):\n    return mul(w, h)", src=src)
+    assert "✓" in out and "import public" in text and "import mul" in text
+
+
+def test_the_same_body_under_a_new_name_is_a_rename(monkeypatch, tmp_path):
+    src = "def calc(a, b):\n    return a * b\n\n\ndef other(a):\n    return a\n"
+    out, text = _edit(monkeypatch, tmp_path, "def multiply(a, b):\n    return a * b", src=src)
+    assert "✓" in out and text == src.replace("calc", "multiply")
+
+
+@pytest.mark.parametrize("body", [
+    "def multiply(a, b):\n    return a * b + 1",        # друго тяло: ново или променено?
+    "def calc(a, b):\n    return a * b\n\n\ndef multiply(a, b):\n    return a * b",      # calc остава
+])
+def test_a_new_function_is_not_taken_for_a_rename(monkeypatch, tmp_path, body):
+    src = "def calc(a, b):\n    return a * b\n\n\ndef other(a):\n    return a\n"
+    out, text = _edit(monkeypatch, tmp_path, body, src=src)
+    assert "❌" in out and text == src
+
+
 def test_what_the_edit_leaves_out_stays(monkeypatch, tmp_path):
     src = "# правила\nA = 1\n\n\ndef f():\n    return A\n\n\n# помощна\ndef g():\n    return 2\n"
     out, text = _edit(monkeypatch, tmp_path, "A = 5\n\n\ndef f():\n    return A + 1", src=src)

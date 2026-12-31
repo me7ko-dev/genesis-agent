@@ -791,6 +791,34 @@ def _first_line(n: ast.stmt) -> int:
     return min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", []))])
 
 
+def _nameless(n: ast.stmt) -> str:
+    """Дървото на функция или клас без собственото име (и в рекурсията)."""
+    name = _bound_name(n)
+    return re.sub(rf"(?<=')({re.escape(name)})(?=')", "", ast.dump(n))
+
+
+def _used_names(tree: ast.Module) -> set[str]:
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+
+
+def _drop_replaced_imports(before: str, after: str, new: list[ast.stmt]) -> str:
+    """`from util import multiply` на мястото на `from util import calc`: старият
+    ред остава излишен и гърми, щом calc вече го няма (жив qwen3:4b, 2026-12-31).
+    Маха се само внос от СЪЩИЯ модул, чиито имена бяха ползвани, а вече не са."""
+    fresh = {(n.module, n.level) for n in new if isinstance(n, ast.ImportFrom)}
+    tree = ast.parse(after)
+    was, now = _used_names(ast.parse(before)), _used_names(tree)
+    mine = {ast.dump(n) for n in new}
+    lines = after.split("\n")
+    for n in reversed(tree.body):
+        if isinstance(n, ast.ImportFrom) and (n.module, n.level) in fresh and ast.dump(n) not in mine:
+            names = {a.asname or a.name for a in n.names}
+            if names <= was and not names & now:
+                del lines[n.lineno - 1:n.end_lineno]
+    return "\n".join(lines)
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
@@ -824,6 +852,11 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
                 return None
             imports += text
             continue
+        if not same and isinstance(n, _DEFS):
+            # Само `def multiply(…)` с тялото на calc = преименуване: моделът
+            # прати точно това три пъти поред и ходът спря (2026-12-31).
+            fresh = {_bound_name(m) for m in mine}
+            same = [t for t in theirs if isinstance(t, _DEFS) and t.name not in fresh and _nameless(t) == _nameless(n)]
         if len(same) != 1 or type(same[0]) is not type(n):
             return None
         old = same[0]
@@ -863,7 +896,8 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
         was = "\n".join(lines[a - 1:b])
         if source.count(was) == 1:
             return was, "\n".join(text)
-    return source, "\n".join(out)
+    result = "\n".join(out)
+    return source, _drop_replaced_imports(source, result, mine) if imports else result
 
 
 def edit_list(args: dict) -> list[dict]:
