@@ -356,7 +356,9 @@ def run(argv: list[str]) -> int:
         sandbox.set_policy(policy)
         plan_mode.set_active(plan_on)
 
-    answer = ui.answer or next((str(m.get("content") or "") for m in reversed(messages)
+    # Последните думи на модела — без извикванията: спрян при въртене ход връщаше
+    # суровия `<tool_call>` като отговор (2026-12-30).
+    answer = ui.answer or next((genesis_skills.spoken_text(str(m.get("content") or "")) for m in reversed(messages)
                                 if m.get("role") == "assistant" and m.get("content")), "")
     # Спрян по таван или въртене — отговорът е недовършен, не успех (одит 2026-10-09).
     if ui.question and ui.question not in answer:

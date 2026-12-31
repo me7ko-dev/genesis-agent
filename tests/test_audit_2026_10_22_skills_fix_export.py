@@ -243,3 +243,17 @@ def test_a_skill_with_list_frontmatter_does_not_hide_the_good_one(tmp_path, monk
     assert sl.skill_view("egn_bad")["metadata"]["name"] == "egn_bad"
     knowledge = sl.domain_context("егн проверка контролна цифра")
     assert "def egn_ok" in knowledge
+
+
+def test_base64_data_is_not_a_key(tmp_path) -> None:
+    """`/AIza…` се пада случайно в картинка от 300 KB (9 от 23 800, 2026-12-31):
+    notebook-ът изпадаше от архива, а CI падна на теста по-горе."""
+    blob = "iVBORw0KGgo" + "Qk3x" * 60 + "/AIzaT7MARhi3RUYSb2c9dKqLw8Zt4" + "+Qk3x" * 20
+    google = "AIza" + "SyB7dK2qLw8Zt4mNx1VcRf5GhJp3Ys6Ue9To"[:35]
+    root = _write(tmp_path / "proj", {
+        "plot.ipynb": json.dumps({"image/png": blob}),
+        "url.py": f'URL = "https://maps.example.org/v1/{google}"\n',
+        "both.ipynb": json.dumps({"image/png": blob, "source": [f'key="{google}"']})})
+    keep, withheld = deliver.project_files(root)
+    assert [p.name for p in keep] == ["plot.ipynb"]
+    assert len([w for w in withheld if "съдържа ключ AIza" in w]) == 2
