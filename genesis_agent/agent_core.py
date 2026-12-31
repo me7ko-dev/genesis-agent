@@ -473,7 +473,8 @@ def run_tool_loop(
     # .py, записан и непуснат след последната промяна (code_check).
     # Заявката преди превода: буквалните думи от нея („ред ОБЩО“) се сверяват с кода.
     run_check = RunCheck(next((str(m.get("content") or "") for m in reversed(messages)
-                               if m.get("role") == "user"), ""))
+                               if m.get("role") == "user"), ""),
+                         getattr(core.skills, "_WORKSPACE", None))
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     mismatch = MismatchCheck()
 

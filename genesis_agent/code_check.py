@@ -9,6 +9,7 @@ not), and try a case per rule — harder input, the edges, input to reject.
 """
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -65,15 +66,40 @@ def _runs_python(command: str) -> bool:
                for m in _PYTHON_CMD.finditer(seg))
 
 
+# `python` го няма на гола Ubuntu, `python3` — на Windows.
+PYTHON = "python" if os.name == "nt" else "python3"
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
 
-    def __init__(self, task: str = "") -> None:
+    def __init__(self, task: str = "", root: Path | None = None) -> None:
+        self._root = root
         self._written: dict[str, Path] = {}
         self._unrun: set[str] = set()
         self._nudged = False
         self._literals = literals(task)
+
+    def _tests_command(self) -> str:
+        """Готовата команда за тестовете до записания код (жив qwen3:4b,
+        2026-12-31): „тестовете падат, поправи кода“ → поправи грешната функция,
+        а на общата подкана пак прочете файла и не пусна нищо."""
+        if self._root is None:
+            return ""
+        root = self._root.resolve()
+        found: dict[str, None] = {}
+        for path in self._written.values():
+            folder = path.parent if path.is_absolute() else root / path.parent
+            for name in (f"test_{path.stem}.py", f"{path.stem}_test.py", path.name if path.stem.startswith("test_") else ""):
+                for at in (folder, folder / "tests", root / "tests"):
+                    try:
+                        if name and (at / name).is_file():
+                            found[(at / name).resolve().relative_to(root).as_posix()] = None
+                    except (OSError, ValueError):
+                        continue
+        names = [n for n in found if re.fullmatch(r"[\w./-]+", n)][:5]
+        return f"\nЗапочни с готовите тестове: [RUN_CMD: {PYTHON} -m pytest -q {' '.join(names)}]" if names else ""
 
     def _missing_literals(self) -> str:
         texts = []
@@ -124,7 +150,7 @@ class RunCheck:
             return (f"[проверка на кода] {names}: записан(и), но НЕ пуснат(и) след последната "
                     f"промяна. Преди да кажеш „готово“ — пусни кода (RUN_CMD) с примерите от "
                     f"заявката и с {_CASES}. {_MISMATCH} Ако кодът "
-                    f"наистина не може да се пусне тук, кажи защо. {_ASSUMPTIONS}{words}")
+                    f"наистина не може да се пусне тук, кажи защо. {_ASSUMPTIONS}{words}{self._tests_command()}")
         return ("[проверка на кода] Преди „готово“: примерите от заявката не доказват правилата. "
                 f"Пусни кода с {_CASES}. {_MISMATCH} Ако вече си ги "
                 f"пробвал — кажи в един ред кои и приключи. {_ASSUMPTIONS}{words}")

@@ -27,6 +27,7 @@ CONFIRM/BLOCKED бариерата) и се записва в genesis_agent.memo
 
 from __future__ import annotations
 
+import ast
 import bisect
 import difflib
 import json
@@ -852,7 +853,7 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
                                       [f"запис извън workspace: {path}" + redirect.replace("\n", " ")])
         allowed, reason = sandbox._decide(f"WRITE_FILE {path}", verdict, sandbox.get_policy())
         if not allowed:
-            return f"[WRITE_FILE] {reason}{redirect}"
+            return f"[WRITE_FILE] {reason}{redirect or _workspace_note(path)}"
     # Ruff pre-check преди диска, само за .py (design note, 2026-07-29): не
     # блокираме записа при unfixable проблеми (моделът изрично поиска точно
     # това съдържание) — но ако ruff го оправи автоматично, пишем ФИКСНАТАТА
@@ -872,11 +873,18 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             content = detail
         elif not ok:
             lint_note = f"\n{detail}"
-        lint_note = syntax_note + lint_note
+        lint_note = syntax_note + lint_note + _where_defined(path, lint_note)
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
         lint_note = data_note(path, content)
+    # Всеки ред с два интервала накрая е Markdown пренос, не съдържание (жив
+    # qwen3:4b, 2026-12-31): в CSV последната колона ставаше „age  “.
+    filled = [ln for ln in content.splitlines() if ln.strip()]
+    if not exact and path.suffix.lower() in (".csv", ".tsv") and len(filled) > 1 \
+            and all(ln.endswith("  ") for ln in filled):
+        content = re.sub(r"[ ]+(?=\r?$)", "", content, flags=re.MULTILINE)
+        lint_note += " (махнати са интервалите в края на всеки ред; exact=true ги пази)"
     # Съществуващ файл се записва в СВОЕТО кодиране (одит 2026-10-11): cp1251
     # файл, минал през READ→WRITE, излизаше с U+FFFD на мястото на всяка буква.
     encoding = "utf-8"
@@ -926,7 +934,10 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
                     "ФАЙЛЪТ НЕ Е ПРОМЕНЕН.")
         enc_note += (f" (файлът беше {encoding}, а {content[e.start:e.end]!r} няма място "
                     "в него — записан е като UTF-8)")
+    before = ""
     try:
+        if path.suffix == ".py" and path.is_file():
+            before = read_text_any(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     except OSError as e:
@@ -935,7 +946,8 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     _log_episode(f"WRITE_FILE {path}", f"записани {len(content)} символа",
                  ["tool", "write_file"])
     from genesis_agent.web_check import web_note
-    return (f"[WRITE_FILE: {path}] ✓ записани {len(content)} символа{enc_note}{lint_note}"
+    orphans = _orphans_note(path, before, content)
+    return (f"[WRITE_FILE: {path}] ✓ записани {len(content)} символа{enc_note}{orphans}{lint_note}"
             f"{_scaffold_tests(path)}{web_note(path)}{redirect}")
 
 
@@ -996,6 +1008,60 @@ def _scaffold_tests(path: Path) -> str:
             "модулите до него директно (`from x import y`), без sys.path хакове.")
 
 
+def _workspace_note(path: Path) -> str:
+    """Измислена папка (жив qwen3:4b, 2026-12-31): /tmp/tmpind34w40 вместо
+    работната — отказът не казваше коя е тя и моделът се предаде."""
+    if path.parent.is_dir():
+        return ""
+    return (f"\n[път] Папката {path.parent} не съществува. Работната папка е {_WORKSPACE} — "
+            f"пиши само „{path.name}“, без папката отпред.")
+
+
+def _module_names(text: str) -> set[str]:
+    try:
+        return {n.name for n in ast.parse(text).body
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+
+
+def _orphans_note(path: Path, before: str, after: str) -> str:
+    """Файловете, които още ползват преименувана или махната функция.
+
+    Жив qwen3:4b, 2026-12-31: „преименувай calc навсякъде“ смени само util.py и
+    каза, че другите „са променени автоматично“ — проектът не се внасяше."""
+    now = _module_names(after)
+    gone = sorted(_module_names(before) - now) if now or not after.strip() else []
+    if not gone or path.suffix != ".py":
+        return ""
+    from genesis_agent.repo_map import search_code
+    module = re.escape(path.parent.name if path.name == "__init__.py" else path.stem)
+    uses = re.compile(rf"^\s*(?:from|import)\b.*\b{module}\b", re.MULTILINE)
+    lines: list[str] = []
+    for name in gone[:5]:
+        try:
+            hits = search_code(rf"\b{re.escape(name)}\b", _WORKSPACE, "*.py", max_results=40, top=_WORKSPACE)
+        except (ValueError, OSError):
+            continue
+        by_file: dict[Path, list[int]] = {}
+        for h in hits:
+            by_file.setdefault(Path(h.path), []).append(h.line)
+        for file, at in by_file.items():
+            full = file if file.is_absolute() else _WORKSPACE / file
+            try:
+                if full.resolve() == path.resolve() or sandbox.file_secret_reason(full) \
+                        or not uses.search(read_text_any(full)):
+                    continue
+                shown = full.resolve().relative_to(_WORKSPACE.resolve()).as_posix()
+            except (OSError, ValueError):
+                continue
+            lines.append(f"  {name} — {shown}, ред {', '.join(map(str, at[:8]))}")
+    if not lines:
+        return ""
+    return ("\n⚠ Вече го няма тук, но другаде още се ползва (НЕ е променено автоматично, "
+            "ще гръмне при пускане):\n" + "\n".join(lines[:15]) + "\nПоправи и тези файлове.\n")
+
+
 def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False) -> str:
     """Закотвена замяна в СЪЩЕСТВУВАЩ файл (виж genesis_agent/code_edit.py).
 
@@ -1041,7 +1107,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
                                       [f"редакция извън workspace: {path}" + redirect.replace("\n", " ")])
         allowed, reason = sandbox._decide(f"EDIT_FILE {path}", verdict, sandbox.get_policy())
         if not allowed:
-            return f"[EDIT_FILE] {reason}{redirect}"
+            return f"[EDIT_FILE] {reason}{redirect or _workspace_note(path)}"
 
     from genesis_agent.code_edit import edit_file
     # Успешна редакция брои файла за видян (виж test_write_file_allowed_on_
@@ -1052,6 +1118,10 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     resolved = path.resolve()
     counts_as_seen = not _unseen_reason(path) or (resolved not in _SEEN_PATHS
                                                   and resolved not in _PARTLY_SEEN)
+    try:
+        before = read_text_any(path) if path.suffix == ".py" else ""
+    except (OSError, ValueError):
+        before = ""
     res = edit_file(path, old, new, replace_all=replace_all)
     if not res.ok:
         _log_episode(f"EDIT_FILE {path}", f"отказана: {res.detail[:200]}",
@@ -1070,11 +1140,14 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     # обратна връзка, EDIT_FILE — не, макар да е ПРЕДПОЧИТАНИЯТ инструмент.
     # Нарочно без --fix тук (виж code_validate.lint_note) — auto-fix би пипнал
     # части от файла отвъд самата редакция, което чупи обещанието на EDIT_FILE.
-    ruff_note = ""
+    ruff_note = orphans = ""
     if path.suffix == ".py":
         try:
             from genesis_agent.code_validate import lint_note
-            ruff_note = lint_note(path.read_text(encoding="utf-8", errors="replace"))
+            after = path.read_text(encoding="utf-8", errors="replace")
+            ruff_note = lint_note(after)
+            ruff_note += _where_defined(path, ruff_note)
+            orphans = _orphans_note(path, before, after)
         except OSError:
             pass
     else:
@@ -1084,7 +1157,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
         except OSError:
             pass
     from genesis_agent.web_check import web_note
-    return f"[EDIT_FILE: {path}] {res.detail}\n{diff}{ruff_note}{web_note(path)}{redirect}"
+    return f"[EDIT_FILE: {path}] {res.detail}{orphans}\n{diff}{ruff_note}{web_note(path)}{redirect}"
 
 
 _SEARCH_CAP = 60    # SEARCH_CODE показва толкова; repo_map._DEFAULT_MAX_RESULTS
@@ -1329,9 +1402,56 @@ def _tool_run_cmd(arg: str) -> str:
     hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err)
     if hint:
         parts.append(hint)
+    if res.ok and not (out + err).strip():
+        parts.append(_no_tests_hint(command))
     _log_episode(f"RUN_CMD {command}", "ok" if res.ok else f"rc={res.returncode}",
                  ["tool", "run_cmd"])
-    return "\n".join(parts)
+    return "\n".join(p for p in parts if p)
+
+
+_PY_FILE_RUN_RE = re.compile(r"(?:^|&&|;)\s*(?:\S*[/\\])?(?:python[\d.]*|py)(?:\.exe)?\s+(?:-\w\s+)*"
+                             r"[\"']?(?P<file>[^\s\"';&|]+\.py)[\"']?\s*$", re.IGNORECASE)
+
+
+def _no_tests_hint(command: str) -> str:
+    """`python test_x.py` върху файл с pytest тестове: дефинира ги и излиза с
+    rc=0, без да пусне нито един (жив qwen3:4b, 2026-12-31: файлът нямаше внос
+    на тестваната функция, а rc=0 мина за „всички тестове минават“)."""
+    m = _PY_FILE_RUN_RE.search(command)
+    if not m:
+        return ""
+    try:
+        tree = ast.parse(read_text_any(_resolve(m["file"])))
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return ""
+    tests = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")
+             or isinstance(n, ast.ClassDef) and n.name.startswith("Test")]
+    quiet = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)
+    # Извикване, цикъл или `if __name__` в края може и да пуска тестовете.
+    if not tests or not all(isinstance(n, quiet) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
+                            for n in tree.body):
+        return ""
+    from genesis_agent.claim_check import NO_TESTS_RAN
+    from genesis_agent.code_check import PYTHON
+    return f"{NO_TESTS_RAN}: {m['file']} само ги дефинира. Пусни ги с: {PYTHON} -m pytest -q {m['file']}"
+
+
+def _where_defined(path: Path, note: str) -> str:
+    """`F821 Undefined name` на нещо, което си стои в съседен файл → готовият внос."""
+    lines = []
+    for name in dict.fromkeys(re.findall(r"Undefined name `(\w+)`", note)):
+        found = []
+        for other in sorted(path.parent.glob("*.py"))[:200]:
+            if other.name == path.name or sandbox.file_secret_reason(other):
+                continue
+            try:
+                if name in _module_names(read_text_any(other)):
+                    found.append(other.stem)
+            except (OSError, ValueError):
+                continue
+        if len(found) == 1 and found[0].isidentifier():
+            lines.append(f"  `{name}` е в {found[0]}.py — добави отгоре: from {found[0]} import {name}")
+    return "\n" + "\n".join(lines[:8]) if lines else ""
 
 
 def _import_path_hint(output: str, root: Path) -> str:
@@ -1426,6 +1546,17 @@ def _tool_research(arg: str) -> str:
     return grounded_research(arg.strip())
 
 
+def _outside_note(path: Path) -> str:
+    """Чужда папка вместо работната (жив qwen3:4b, 2026-12-31): „премести .txt
+    файловете“ → списък на друга папка → „няма .txt файлове“."""
+    try:
+        if path.resolve().is_relative_to(_WORKSPACE.resolve()):
+            return ""
+    except (OSError, ValueError):
+        return ""
+    return f"\n[път] Това е ИЗВЪН работната папка ({_WORKSPACE}). Файловете на проекта: [LIST_DIR: .]"
+
+
 def _tool_list_dir(arg: str) -> str:
     path, redirect = _resolve_noted(arg)
     if not path.is_dir():
@@ -1433,7 +1564,7 @@ def _tool_list_dir(arg: str) -> str:
             return f"[LIST_DIR] Не е директория: {path}"
         if path.is_file():
             return f"[LIST_DIR] {path} е файл, не папка — ползвай READ_FILE."
-        return f"[LIST_DIR] Не е директория: {path}.{_did_you_mean(path)}"
+        return f"[LIST_DIR] Не е директория: {path}.{_did_you_mean(path)}{_outside_note(path)}"
     # Изброяването на `~/.ssh` не дава съдържание, но дава ИМЕНАТА на ключовете
     # — първата стъпка на всяко "кое има смисъл да прочета". Същият пазач,
     # който вече стои на READ_FILE и EDIT_FILE (design note, 2026-09-20);
@@ -1453,7 +1584,7 @@ def _tool_list_dir(arg: str) -> str:
         entries = sorted(path.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
     except OSError as e:
         return f"[LIST_DIR] Грешка: {e}"
-    lines = [f"[LIST_DIR: {path}]{redirect}"]
+    lines = [f"[LIST_DIR: {path}]{redirect}{_outside_note(path)}"]
     if not entries:
         # Само заглавието, без нито един ред, моделът чете като „инструментът
         # не отговори“ и пита отново. Измерено 2026-09-28 (bench_projects):
@@ -1849,7 +1980,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
             if whole:
                 return whole
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
-                f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}")
+                f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
+                "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
     if count == 1:
         old_part, new_part = body.split(_EDIT_SEPARATOR, 1)
         return old_part, new_part
@@ -2480,7 +2612,36 @@ def parse_and_execute_tools(response_text: str, results: list[str] | None = None
         results = []
     if not response_text:
         return results
-    return _run_actions(_plan_actions(response_text)[0], results)
+    actions, spans, text = _plan_actions(response_text)
+    _run_actions(actions, results)
+    # Измислен таг до истински се губеше мълчаливо: [MOVE_FILE: …] + [LIST_DIR: …]
+    # → моделът видя само списъка и отчете преместени файлове (2026-12-31).
+    if actions:
+        results.extend(f"[{m[1]}: {m[2].strip()}] ❌ {_file_op_hint(m[1])}"
+                       for m in _invented_file_ops(text, spans))
+    return results
+
+
+# Инструменти, каквито няма, но слабият модел ги вика за работа с файлове
+# (жив qwen3:4b, 2026-12-31: CREATE_DIR, MOVE_FILE).
+_FILE_OP_TAG_RE = re.compile(
+    r"\[((?:CREATE|MAKE|MOVE|RENAME|COPY|DELETE|REMOVE)_(?:FILES?|DIR|DIRECTORY|FOLDER)|MKDIR)"
+    r":[ \t]*([^\]\n]{1,300})\]", re.ASCII)
+
+
+def _invented_file_ops(text: str, spans: list[tuple[int, int]]) -> list[re.Match]:
+    taken = [*spans, *_quoted_spans(text, [])]
+    return [m for m in _FILE_OP_TAG_RE.finditer(text)
+            if not any(s <= m.start() < e for s, e in taken)][:5]
+
+
+def _file_op_hint(name: str) -> str:
+    if name == "CREATE_FILE":
+        how = "[WRITE_FILE: път], съдържанието, [END_WRITE]"
+    else:
+        how = ("[RUN_CMD: mkdir sub && move a.txt sub] (и copy, ren, del)" if os.name == "nt" else
+               "[RUN_CMD: mkdir -p sub && mv a.txt sub/] (и cp, rm)")
+    return f"Няма инструмент {name} — НИЩО не е направено. Ползвай {how}."
 
 
 _CALL_LEFTOVERS_RE = re.compile(
@@ -2786,6 +2947,17 @@ def looks_like_attempted_tool_tag(response_text: str) -> bool:
     return False
 
 
+def _without_quotes(text: str) -> str:
+    """Текстът без таговете в `код` и ограда — те не са извиквания."""
+    cuts = [0, *(p for span in _quoted_spans(text, []) for p in span), len(text)]
+    return "".join(text[a:b] for a, b in zip(cuts[::2], cuts[1::2]))
+
+
+def unfinished_block(response_text: str) -> str:
+    """WRITE_FILE/EDIT_FILE, отворен и незатворен в отговора; иначе празно."""
+    return open_block_tag(_without_quotes(blank_thinking(response_text or "")))
+
+
 def malformed_tag_note(response_text: str) -> str:
     """Системната бележка към модела, когато looks_like_attempted_tool_tag е True.
 
@@ -2797,11 +2969,16 @@ def malformed_tag_note(response_text: str) -> str:
     # Таг, само споменат в `код` (ревю 2026-10-22): „създадох го с
     # `[WRITE_FILE: app.py]`“ не е отрязан запис — „раздели записа“ пращаше
     # модела да пише файла пак. Цитатите се махат, преди да се търси блокът.
-    cuts = [0, *(p for span in _quoted_spans(text, []) for p in span), len(text)]
-    unquoted = "".join(text[a:b] for a, b in zip(cuts[::2], cuts[1::2]))
+    unquoted = _without_quotes(text)
     block = open_block_tag(unquoted)
     if block:
         end = "[END_WRITE]" if block == "WRITE_FILE" else "[END_EDIT]"
+        # Само отварящият таг, без нито ред след него (жив qwen3:4b, 2026-12-31):
+        # „отрязан е, раздели го“ го караше да прати същия празен таг пак.
+        bare = re.search(rf"\[{block}:[ \t]*([^\]\n]+)\]\s*\Z", unquoted, re.IGNORECASE)
+        if bare and block == "WRITE_FILE":
+            return (f"[Система]: Файлът НЕ е записан — след тага няма съдържание. Прати всичко в един отговор:\n"
+                    f"[WRITE_FILE: {bare[1].strip()}]\n(тук цялото съдържание на файла)\n[END_WRITE]")
         return (f"[Система]: Блокът [{block}: …] няма затварящ {end} — нищо не е "
                 "изпълнено. Най-често отговорът е отрязан на изходния таван на модела "
                 "(твърде голям файл). Раздели записа: по-малки файлове или WRITE_FILE с "
@@ -2811,6 +2988,8 @@ def malformed_tag_note(response_text: str) -> str:
                 "[RUN_CMD: ls]. Нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE]. Редакция:\n"
                 f"[EDIT_FILE: път]\nстарият текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Без ``` около тях. Ако беше само пример за потребителя, повтори отговора.")
+    if ops := _invented_file_ops(text, []):
+        return "[Система]: " + " ".join(dict.fromkeys(_file_op_hint(m[1]) for m in ops))
     unknown = unknown_tool_names(unquoted)
     if unknown:
         return (f"[Система]: Няма инструмент {', '.join(f'`{n}`' for n in unknown[:3])} — нищо не е "

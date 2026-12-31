@@ -132,6 +132,7 @@ _CATEGORIES: tuple[tuple[str, re.Pattern[str], frozenset[str], frozenset[str]], 
         _PASS_KIND,
         re.compile(
             r"\b(тестовете (?:вече |сега |успешно )?(?:минаха|минават|преминават|преминаха)|"
+            r"тестовете (?:вече |сега )?се изпълняват (?:коректно|правилно|успешно|без грешки)|"
             r"всички(?:те)? (?:\d+ )?(?:тестове|теста) (?:вече |сега |успешно )?"
             r"(?:минаха|минават|преминават|преминаха)|"
             r"(?:всички(?:те)? (?:\d+ )?(?:тестове|теста)|тестовете) (?:вече |сега )?са "
@@ -742,6 +743,9 @@ def direct_pytest_receipt(name: str, result: str) -> dict[str, int | str | None]
     return {"exit_code": rc, "outcome": outcome}
 
 
+NO_TESTS_RAN = "[подсказка] НИТО ЕДИН тест не е пуснат"
+
+
 def counts_as_executed(name: str, args: str, result: str) -> tuple[str, str] | None:
     """Записът за `executed`, или None, ако резултатът не доказва изпълнение."""
     result = (result or "").lstrip()
@@ -756,6 +760,8 @@ def counts_as_executed(name: str, args: str, result: str) -> tuple[str, str] | N
         # същият като по текстовия път.
         name, args = "RUN_BG", background.group(2).strip()
     head = _HEADER_RE.match(result) if name.upper() == "RUN_CMD" else None
+    if head and NO_TESTS_RAN in result:
+        return None     # `python test_x.py` само дефинира тестовете (2026-12-31)
     if head is None:
         # Без заглавие с rc командата не е тръгнала (отказ на sandbox-а) или е
         # друг инструмент — тогава решават белезите за неуспех в текста.
@@ -1074,6 +1080,11 @@ def unsupported_claims(text: str, executed: list[tuple[str, str]],
             continue
         needed = " / ".join(sorted(ok_tools - {"USE_SKILL", "DELEGATE"}))
         found.append(Claim(kind=kind, quote=_quote(text, match), needed=needed))
+    if not found and _read_only(executed):
+        said = [*_SUCCESS_RE.finditer(text), *(_PASSIVE_RE.finditer(text) if _ALL_DONE_RE.search(text) else ())]
+        done = next((m for m in said if not _not_this_turn(text, m)), None)
+        if done:
+            found.append(Claim(kind=_DONE_KIND, quote=_quote(text, done), needed="EDIT_FILE / RUN_CMD / WRITE_FILE"))
     # „Done — the tests pass.“ след червено е едно твърдение, не две: за тестовете
     # вече има бележка (и тя носи rc-то), „работи/готово“ не се добавя отгоре.
     works = None if any(c.kind in (_PASS_KIND, _RAN_KIND) for c in found) else \
@@ -1141,22 +1152,53 @@ def missing_file_after_claim(claims: list[Claim], text: str, executed: list[tupl
 # (жив qwen3:4b, 2026-12-31: `genesis -p` даде ok:true за непипнат код).
 # Само когато НИЩО, което може да промени или пусне нещо, не е текло.
 NOTHING_DONE_WARNING = "⚠ Отговорът твърди свършена работа, а в този ход нищо не е променено или пуснато"
+# Ходът свърши с отворен [WRITE_FILE: …] и след двете подкани (същата проба):
+# `genesis -p` върна ok:true, а файл няма.
+UNRUN_TAG_WARNING = "⚠ Ходът свърши с недописан"
 _READ_ONLY = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST",
                         "TODO_WRITE", "WEB_SEARCH", "WEB_FETCH", "EXPLORE"})
 
 
+# „Всички .txt файлове са успешно преместени“ след два LIST_DIR (жив qwen3:4b,
+# 2026-12-31). Само конкретно действие и „успешно“: „задачата е изпълнена“ след
+# справка е честно, а „папката е създадена от setup.py“ — описание.
+_DONE_KIND = "свършена работа"
+_SUCCESS_RE = re.compile(
+    r"\b(?:е|са|бяха|беше) успешно (?:създаден|преместен|изтрит|премахнат|преименуван|записан|обновен|променен|"
+    r"поправен|коригиран|добавен|копиран|запазен|инсталиран)[аои]?\b"
+    r"|\b(?:was|were|has been|have been) successfully (?:created|moved|deleted|removed|renamed|written|updated|"
+    r"changed|fixed|added|copied|saved|installed)\b", re.IGNORECASE)
+
+
+# Без „успешно“ — само до „задачата е изпълнена“ (същата проба: „папката е
+# създадена и всички файлове са преместени в нея. Задачата е изпълнена.“).
+_PASSIVE_RE = re.compile(r"\b(?:е|са) (?:създаден|преместен|изтрит|премахнат|преименуван|записан|копиран)[аои]?\b"
+                         r"(?!\s+(?:от|чрез|при|когато)\b)", re.IGNORECASE)
+_MOVED_RE = re.compile(r"\b(?:преместих|изтрих|създадох|преименувах|копирах|инсталирах|moved|deleted|created|"
+                       r"renamed|copied|installed)\b", re.IGNORECASE)
+_ALL_DONE_RE = re.compile(r"\b(?:задачата|работата) е (?:изпълнена|завършена|свършена|готова)\b", re.IGNORECASE)
+
+
+def _read_only(executed: list[tuple[str, str]]) -> bool:
+    return bool(executed) and all(name.upper() in _READ_ONLY for name, _ in executed)
+
+
 def nothing_done(claims: list[Claim], executed: list[tuple[str, str]]) -> str:
     """Твърдението, ако ходът е само чел; иначе ""."""
-    if not executed or any(name.upper() not in _READ_ONLY for name, _ in executed):
+    if not _read_only(executed):
         return ""
-    return next((c.quote for c in claims if c.kind in (_EDIT_KIND, _PASS_KIND, _RAN_KIND, "запис на файл")), "")
+    return next((c.quote for c in claims if c.kind in (
+        _EDIT_KIND, _PASS_KIND, _RAN_KIND, _DONE_KIND, "запис на файл", "преместване/триене")), "")
 
 
 # Отказана редакция, след която ходът свършва като свършен (2026-12-28, e2e с
 # фалшив Ollama): EDIT_FILE върна „❌ Anchor-ът не е намерен“, моделът каза
 # „Готово, смених го.“, а `genesis -p` — код 0. Глаголите в текста не стигат
 # („смених“, „обновен е“), затова се гледа какво е станало с файла.
-REFUSED_EDIT_WARNING = "⚠ Отговорът твърди готово, а последната редакция е отказана"
+REFUSED_EDIT_WARNING = "⚠ Отговорът твърди готово, а последната промяна е отказана"
+# Същото за команда (жив qwen3:4b, 2026-12-31): `mv` получи [SANDBOX DENIED],
+# отговорът беше „файловете са преместени“, а `genesis -p` — код 0.
+_DENIED_CMD_RE = re.compile(r"\[RUN_(?:CMD|BG): ([^\n]*)\]\s*\[SANDBOX (?:DENIED|DECLINED|BLOCKED)\]")
 _REFUSED_FILE_RE = re.compile(r"\[(WRITE_FILE|EDIT_FILE): ([^\n]*?)\] ❌ (.*)", re.DOTALL)
 _WROTE_FILE_RE = re.compile(r"\[(?:WRITE_FILE|EDIT_FILE): ([^\n]*?)\] ✓")
 # Нищо за вършене: текстът вече е там.
@@ -1183,6 +1225,7 @@ class RefusedEdits:
         self._other_work = False
         self._refused_patch = False
         self._asked = False
+        self._denied = ""
 
     @staticmethod
     def _state(path: str) -> tuple[int, int] | None:
@@ -1197,6 +1240,8 @@ class RefusedEdits:
         if result.startswith("[EDIT_FILE] ❌ Пачът не е приложен:"):
             # A parser rejection can have no reliable file target.
             self._refused_patch = True
+        elif denied := _DENIED_CMD_RE.match(result):
+            self._denied = denied.group(1)
         elif refused := _REFUSED_FILE_RE.match(result):
             if not any(m in refused.group(3) for m in _NOTHING_TO_DO):
                 self._refused[refused.group(2)] = (refused.group(1), self._state(refused.group(2)))
@@ -1215,8 +1260,17 @@ class RefusedEdits:
             opened["пач"] = "apply_patch"
         return opened
 
+    def _denied_claim(self, text: str) -> str:
+        """Отказаната команда, ако нищо друго не е свършено, а се твърди готово."""
+        if not self._denied or self._other_work or _ADMITS_REFUSAL_RE.search(text):
+            return ""
+        return self._denied if any(r.search(text) for r in (_DONE_RE, _CHANGED_RE, _PASSIVE_RE, _SUCCESS_RE, _MOVED_RE)) else ""
+
     def due(self, text: str) -> bool:
         """Веднъж на ход: отговорът не споменава отказа."""
+        if not self._asked and self._denied_claim(text or ""):
+            self._asked = True
+            return True
         if self._asked or not self._open() or _ADMITS_REFUSAL_RE.search(text or ""):
             return False
         self._asked = True
@@ -1226,6 +1280,9 @@ class RefusedEdits:
         if self._refused_patch and not self._other_work:
             return ("[Система]: Пачът беше ОТКАЗАН при разчитането и нищо от него не е "
                     "променено. Поправи формата и повтори или обясни отказа.")
+        if not self._open():
+            return (f"[Система]: Командата `{self._denied}` беше ОТКАЗАНА от sandbox-а — не е изпълнена и нищо "
+                    "не е променено. Не я заобикаляй: кажи на оператора какво е отказано и коя команда да пусне.")
         names = ", ".join(f"{tool} на {path}" for path, tool in self._open().items())
         return (f"[Система]: {names} беше ОТКАЗАН и файлът НЕ е променен. Прочети го с READ_FILE и "
                 "повтори редакцията с точния текст. Ако вече не е нужна, кажи го изрично.")
@@ -1234,6 +1291,8 @@ class RefusedEdits:
         """Файлът, ако и след подканата отговорът твърди промяна, а в хода няма
         друга работа, за която да се отнася; иначе ""."""
         text = text or ""
+        if denied := self._denied_claim(text):
+            return f"отказана команда `{denied}`"
         opened = self._open()
         if self._other_work or not opened or _ADMITS_REFUSAL_RE.search(text):
             return ""
