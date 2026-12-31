@@ -16,6 +16,7 @@ genesis_agent/tool_schemas.py — OpenAI-формат tool schemas за native f
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import re
 from typing import Any
@@ -774,49 +775,95 @@ def search_replace_blocks(text: str) -> list[tuple[str, str]]:
     return pairs
 
 
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _bound_name(n: ast.stmt) -> str:
+    """Името, което ред от най-горното ниво дава на модула; "" — друго."""
+    if isinstance(n, _DEFS):
+        return n.name
+    target = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else \
+        n.target if isinstance(n, ast.AnnAssign) else None
+    return target.id if isinstance(target, ast.Name) else ""
+
+
+def _first_line(n: ast.stmt) -> int:
+    return min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", []))])
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
-    """(стар, нов), когато EDIT_FILE носи само новата версия на цяла функция или
-    клас от най-горното ниво (жив qwen3:4b, 2026-12-31: 4 от 4 редакции без стар
-    текст). Само ако е еднозначно: едно такова име във файла и нищо не се губи —
-    нито методи, нито декоратори, нито код, заместен с „…“."""
+    """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
+    или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
+    отказ повтаря същото до края на хода). Само ако е еднозначно: всяко име го има
+    веднъж във файла и нищо не се губи — нито методи, нито декоратори, нито
+    коментари, нито код, заместен с „…“. Каквото липсва в редакцията, си остава."""
     fenced = _WHOLE_FENCE_RE.fullmatch(body)
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
-    if "..." in new or "…" in new:
+    if new.count("...") > source.count("...") or new.count("…") > source.count("…"):
         return None
     try:
         mine, theirs = ast.parse(new).body, ast.parse(source).body
     except (SyntaxError, ValueError, RecursionError):
         return None
-    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    # Вносовете отпред се приемат, само ако вече са във файла.
-    have = {ast.dump(n) for n in theirs if isinstance(n, (ast.Import, ast.ImportFrom))}
-    rest = [n for n in mine if ast.dump(n) not in have]
-    if len(rest) != 1 or not isinstance(rest[0], kinds):
-        return None
-    node = rest[0]
-    same = [n for n in theirs if isinstance(n, kinds) and n.name == node.name]
-    if len(same) != 1 or type(same[0]) is not type(node) or same[0].end_lineno is None:
-        return None
-    old = same[0]
-    if old.decorator_list and not node.decorator_list:
-        return None
-    if isinstance(old, ast.ClassDef) and isinstance(node, ast.ClassDef):
-        def members(c: ast.ClassDef) -> set[str]:
-            return {getattr(n, "name", "") or ast.dump(n) for n in c.body}
-        if {getattr(n, "name", "") for n in old.body} - members(node) - {""}:
+    new_lines, lines = new.split("\n"), source.split("\n")
+    have = {ast.dump(n) for n in theirs}
+    swaps: list[tuple[int, int, list[str]]] = []
+    imports: list[str] = []
+    inside: set[int] = set()
+    for n in mine:
+        first, last = _first_line(n), n.end_lineno or n.lineno
+        inside.update(range(first, last + 1))
+        text = new_lines[first - 1:last]
+        name = _bound_name(n)
+        same = [t for t in theirs if name and _bound_name(t) == name]
+        if ast.dump(n) in have:
+            if not isinstance(n, _DEFS):
+                continue
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            if isinstance(n, ast.ImportFrom) and n.module == "__future__":
+                return None
+            imports += text
+            continue
+        if len(same) != 1 or type(same[0]) is not type(n):
             return None
-
-    def text_of(n: ast.stmt, lines: list[str]) -> str:
-        first = min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", []))])
-        return "\n".join(lines[first - 1:n.end_lineno])
-
-    # Коментар до функцията в редакцията не се пропуска мълчаливо.
-    after = "\n".join(new.split("\n")[node.end_lineno or 0:])
-    before = text_of(node, new.split("\n"))
-    if after.strip() or "#" in new[:new.find(before)]:
+        old = same[0]
+        if getattr(old, "decorator_list", []) and not getattr(n, "decorator_list", []):
+            return None
+        if isinstance(old, ast.ClassDef) and isinstance(n, ast.ClassDef) and \
+                {_bound_name(m) for m in old.body} - {_bound_name(m) for m in n.body} - {""}:
+            return None
+        swaps.append((_first_line(old), old.end_lineno or old.lineno, text))
+    known = {ln.strip() for ln in lines}
+    if not swaps or not (imports or any(lines[a - 1:b] != text for a, b, text in swaps)) or any(
+            "#" in ln and ln.strip() not in known
+            for i, ln in enumerate(new_lines, 1) if i not in inside):
         return None
-    was = text_of(old, source.split("\n"))
-    return (was, before) if source.count(was) == 1 else None
+    # Два израза на един ред (`a = 1; b = 2`) не се делят по редове.
+    swaps.sort(key=lambda w: w[0])
+    if any(a[1] >= b[0] for a, b in itertools.pairwise(swaps)):
+        return None
+    if imports:
+        after = max((t.end_lineno or 0 for t in theirs if isinstance(t, (ast.Import, ast.ImportFrom))), default=0)
+        if not after:       # още няма вносове: след docstring-а или коментара най-отгоре
+            head = theirs[0]
+            if isinstance(head, ast.Expr) and isinstance(head.value, ast.Constant):
+                after = head.end_lineno or 0
+                imports = ["", *imports]
+            else:
+                after = next((i for i, ln in enumerate(lines) if not ln.startswith("#")), 0)
+                imports = [*imports, "", ""]
+        if after >= swaps[0][0]:
+            return None
+        swaps.insert(0, (after + 1, after, imports))
+    out = list(lines)
+    for a, b, text in reversed(swaps):
+        out[a - 1:b] = text
+    if len(swaps) == 1:
+        a, b, text = swaps[0]
+        was = "\n".join(lines[a - 1:b])
+        if source.count(was) == 1:
+            return was, "\n".join(text)
+    return source, "\n".join(out)
 
 
 def edit_list(args: dict) -> list[dict]:

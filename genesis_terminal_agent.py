@@ -2080,7 +2080,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _page_check = _PageCheck(shots=_vision_on())
     # .py, записан и непуснат след последната промяна (genesis_agent.code_check).
     # Със заявката: буквалните думи от нея („ред ОБЩО“) се сверяват с кода.
-    _run_check = _RunCheck(user_input)
+    _run_check = _RunCheck(user_input, genesis_skills._WORKSPACE if genesis_skills else None)
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
@@ -2339,9 +2339,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                             response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                         continue
                 if not _planning and _refused.due(response):
-                    ui.warn("Последната редакция беше отказана — казвам му да я довърши.")
+                    ui.warn("Последната промяна беше отказана — напомням му.")
                     messages.append({"role": "system", "content": _refused.note()})
-                    with ui.thinking("Довършвам редакцията…", "aesthetic"):
+                    with ui.thinking("Довършвам промяната…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 _promise = "" if _planning else claim_check.unfinished_promise(response)
@@ -2381,6 +2381,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _idle = "" if _phantom else claim_check.nothing_done(_unsupported, _executed)
                 if _idle:
                     ui.warn(f"{claim_check.NOTHING_DONE_WARNING}: «{_idle}»")
+                _open_tag = "" if _planning else genesis_skills.unfinished_block(response)
+                if _open_tag:
+                    ui.warn(f"{claim_check.UNRUN_TAG_WARNING} {_open_tag} — файлът НЕ е записан.")
                 _unedited = "" if _planning else _refused.false_done(response)
                 if _unedited:
                     ui.warn(f"{claim_check.REFUSED_EDIT_WARNING}: {_unedited}")
@@ -2457,7 +2460,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     pre_compact = [m for m in messages if m.get("role") in ("user", "assistant")]
     uncompacted = messages
     try:
-        messages = _compact_messages(messages)
+        # `genesis -p` няма следващ ход: резюмето и запомнянето бяха две обръщения
+        # след готовия отговор (120 s от 399 s с жив qwen3:4b, 2026-12-31).
+        if PERSIST_HISTORY:
+            messages = _compact_messages(messages)
         if len(messages) < before_len:
             # Както /compact: „по доставчика“ оставаше на заявката отпреди
             # компресията (прегледът на одита, 2026-11-05).
