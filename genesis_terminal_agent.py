@@ -2103,6 +2103,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     try:
         with ui.thinking("Genesis мисли...", "dots2"):
             response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+        from genesis_agent import local_context
+        _ctx_note = local_context.take_note()
+        if _ctx_note:
+            ui.info(_ctx_note)
 
         while True:
             if not tool_calls and str(response or "").lstrip().startswith("[Грешка"):

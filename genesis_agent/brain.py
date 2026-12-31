@@ -46,7 +46,7 @@ from typing import Any
 import requests
 import yaml
 
-from genesis_agent import anthropic_spend
+from genesis_agent import anthropic_spend, local_context
 from genesis_agent.config import _int_env
 from genesis_agent.paths import (
     CONFIG_PATH,
@@ -1615,33 +1615,6 @@ class Brain:
             log.debug("build_context: memory_search недостъпен, без инжектирани уроци: %s", e, exc_info=True)
         return "\n\n".join(parts)
 
-    def _trim_messages(self, messages: list[dict], max_chars: int = 6000) -> list[dict]:
-        """Ограничава общия размер на историята — само за ЛОКАЛНИЯ модел
-        (виж _call_local). Досега методът беше документиран no-op ("облачните
-        модели имат голям контекст — не режем"), вярно за облака, но пропуска
-        точно случая, за който е кръстен: локалният 3B/7B/14B fallback има
-        МНОГО по-малък прозорец от облачната верига, а нищо на локалния път
-        не проверяваше сериализирания размер преди изпращане (design note,
-        2026-08-11). System съобщението и последното (най-скорошно)
-        съобщение се пазят непокътнати; по-старите се режат до опашката им."""
-        total = sum(len(str(m.get("content") or "")) for m in messages)
-        if total <= max_chars or not messages:
-            return messages
-
-        out = list(messages)
-        system_idx = next((i for i, m in enumerate(out) if m.get("role") == "system"), None)
-        protected = {i for i in (system_idx, len(out) - 1) if i is not None}
-
-        for i in range(len(out)):
-            if i in protected:
-                continue
-            content = str(out[i].get("content") or "")
-            if len(content) > 400:
-                out[i] = {**out[i], "content": "...(съкратено)...\n" + content[-400:]}
-            if sum(len(str(m.get("content") or "")) for m in out) <= max_chars:
-                break
-        return out
-
     @staticmethod
     def trim_round_history(messages: list[dict]) -> list[dict]:
         """
@@ -2468,6 +2441,8 @@ class Brain:
             local_extra = {"reasoning_effort": "none"}
             if extra:
                 local_extra.update(extra)
+            # Ollama реже мълчаливо и маха първо задачата (2026-12-31).
+            messages = local_context.fit(messages, local_context.context_for(model, LOCAL_TIMEOUT), tools)
             return self._http(base_url, None, model, messages, LOCAL_TIMEOUT, tools=tools,
                               extra=local_extra)
 
@@ -2658,10 +2633,9 @@ class Brain:
         loc = self.local
         if not loc:
             return None
-        trimmed = self._trim_messages(messages)
         for _try in range(attempts):
             try:
-                raw_text, _tc = self._call(loc["provider"], loc["model"], trimmed)
+                raw_text, _tc = self._call(loc["provider"], loc["model"], messages)
                 self._fail_count = 0
                 self.current = self.local
                 code = ""
@@ -2711,13 +2685,12 @@ class Brain:
         others = [m for m in installed if m != base_model]
         model_plan = (others + [base_model] * n)[:n]
 
-        trimmed = self._trim_messages(messages)
         temps = [0.2, 0.9, 0.5, 1.1]
         out: list[tuple[str, str, str]] = []
         for i, model in enumerate(model_plan):
             temp = temps[i % len(temps)]
             try:
-                raw_text, _tc = self._call(self.local["provider"], model, trimmed,
+                raw_text, _tc = self._call(self.local["provider"], model, messages,
                                            extra={"temperature": temp})
             except Exception:
                 log.debug("ensemble candidate %s failed, skipping it", model, exc_info=True)
