@@ -73,6 +73,7 @@ from genesis_agent.tool_schemas import (
     text_tool_calls,
     unfenced_content,
     unknown_tool_names,
+    whole_definition,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -1839,7 +1840,16 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         ruled = split_on_ruler(path, body) if path else None
         if ruled:
             return ruled
-        return f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст."
+        if path.strip().lower().endswith((".py", ".pyi")):
+            try:
+                source = read_text_any(_resolve_noted(path.strip(), redirect=False)[0]).replace("\r\n", "\n")
+            except (OSError, ValueError):
+                source = ""
+            whole = whole_definition(body, source)
+            if whole:
+                return whole
+        return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
+                f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}")
     if count == 1:
         old_part, new_part = body.split(_EDIT_SEPARATOR, 1)
         return old_part, new_part

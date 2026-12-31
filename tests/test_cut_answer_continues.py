@@ -31,7 +31,8 @@ def ask(monkeypatch, tmp_path, capsys):
             text, finish = left.popleft()
             body = {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
             return types.SimpleNamespace(status_code=200, text="{}", headers={}, json=lambda: body)
-        monkeypatch.setattr(brain_mod, "_post_with_deadline", post)
+        # Локалният модел се пита поточно (2026-12-31).
+        monkeypatch.setattr(brain_mod, "_post_stream_with_deadline", post)
         monkeypatch.setattr("sys.stdin", io.StringIO(""))
         code = headless.run(["обясни темата подробно", "--json", "--cwd", str(tmp_path)])
         return {**json.loads(capsys.readouterr().out), "rc": code, "sent": sent}

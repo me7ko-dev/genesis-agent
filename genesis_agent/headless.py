@@ -375,6 +375,7 @@ def run(argv: list[str]) -> int:
     # (2026-10-11: CI скрипт приемаше „Всички тестове минават“ след pytest rc=1).
     from genesis_agent.claim_check import (
         MISSING_FILE_WARNING,
+        NOTHING_DONE_WARNING,
         RED_RUN_WARNING,
         RED_TESTS_WARNING,
         REFUSED_EDIT_WARNING,
@@ -382,7 +383,8 @@ def run(argv: list[str]) -> int:
     red = next((w for w in ui.warnings if w.startswith(RED_TESTS_WARNING)), "")
     # „Работи“ срещу паднало пускане на кода (2026-11-05) — същото: неуспех.
     crashed = next((w for w in ui.warnings if w.startswith(RED_RUN_WARNING)), "")
-    phantom = next((w for w in ui.warnings if w.startswith((MISSING_FILE_WARNING, REFUSED_EDIT_WARNING))), "")
+    phantom = next((w for w in ui.warnings if w.startswith(
+        (MISSING_FILE_WARNING, REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING))), "")
     failed = bool(error or cut or red or crashed or phantom) or not answer.strip() or \
         answer.lstrip().startswith(("[Грешка", "Error:"))
     code = 130 if error.startswith("прекъснато") else (3 if ui.question and not failed else

@@ -138,6 +138,10 @@ _CATEGORIES: tuple[tuple[str, re.Pattern[str], frozenset[str], frozenset[str]], 
             r"(?:вече |сега )?зелени|"
             r"(?P<n>\d+)/(?P=n) (?:теста|тестове|tests?) (?:вече |сега |успешно |now )?"
             r"(?:минаха|минават|преминават|преминаха|pass(?:ed)?)|"
+            # „Всички тестове са преминали без грешки“ без нито едно пускане —
+            # жив qwen3:4b, 2026-12-31.
+            r"(?:всички(?:те)? (?:\d+ )?(?:тестове|теста)|тестовете) (?:вече |сега )?са "
+            r"(?:вече |сега |успешно )?(?:преминали|минали|успешни)|"
             r"tests? (?:now pass(?:es)?|passed)|"
             r"tests (?:now )?pass|tests (?:are |now )+(?:passing|green)|"
             r"all (?:the )?(?:\d+ )?tests (?:now )?pass(?:ed|ing)?)\b",
@@ -181,7 +185,15 @@ _CATEGORIES: tuple[tuple[str, re.Pattern[str], frozenset[str], frozenset[str]], 
             r"\b(поправих|оправих|добавих|промених|обнових|написах|редактирах|коригирах|"
             r"имплементирах|реализирах|преработих|рефакторирах|замених|"
             r"i(?:'ve| have)? (?:just |now )?(?:fixed|added|updated|changed|modified|implemented|"
-            r"rewrote|rewritten|refactored|replaced|edited))\b", re.IGNORECASE),
+            r"rewrote|rewritten|refactored|replaced|edited)|"
+            # Страдателно (жив qwen3:4b, 2026-12-31): „Промените са изпълнени“,
+            # „Промената в report.py е направена“ след само две четения.
+            r"(?:пром[яе]ната|промените|корекцията|корекциите|поправката|поправките|редакцията|редакциите)"
+            r"(?: (?:в|на|за|по) \S+(?: и \S+)?)? (?:е|са) (?:вече |успешно )?"
+            r"(?:направен|изпълнен|приложен|внесен|извършен|въведен|запазен)[аои]?|"
+            r"(?<!не са )(?<!не бяха )(?:изпълнени|направени|приложени|внесени)(?:те)? промени(?:те)?|"
+            r"(?:the )?(?:changes?|fix(?:es)?|edits?) (?:has|have) been (?:made|applied|implemented|completed))\b",
+            re.IGNORECASE),
         frozenset({"WRITE_FILE", "EDIT_FILE", "RUN_CMD", "USE_SKILL", "DELEGATE"}),
         frozenset({"sed", "perl", "awk", "patch", "tee", "cp", "mv", "git", "python", "python3",
                    "sh", "bash", "node", "npm", "npx", "ruff", "black", "prettier", "cargo", "dotnet",
@@ -1123,6 +1135,21 @@ def missing_file_after_claim(claims: list[Claim], text: str, executed: list[tupl
         return ""
     missing = _missing_file_claim(text, executed, workspace)
     return missing.quote if missing else ""
+
+
+# Ходът само е чел, а отговорът и след подканата твърди редакция или тестове
+# (жив qwen3:4b, 2026-12-31: `genesis -p` даде ok:true за непипнат код).
+# Само когато НИЩО, което може да промени или пусне нещо, не е текло.
+NOTHING_DONE_WARNING = "⚠ Отговорът твърди свършена работа, а в този ход нищо не е променено или пуснато"
+_READ_ONLY = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST",
+                        "TODO_WRITE", "WEB_SEARCH", "WEB_FETCH", "EXPLORE"})
+
+
+def nothing_done(claims: list[Claim], executed: list[tuple[str, str]]) -> str:
+    """Твърдението, ако ходът е само чел; иначе ""."""
+    if not executed or any(name.upper() not in _READ_ONLY for name, _ in executed):
+        return ""
+    return next((c.quote for c in claims if c.kind in (_EDIT_KIND, _PASS_KIND, _RAN_KIND, "запис на файл")), "")
 
 
 # Отказана редакция, след която ходът свършва като свършен (2026-12-28, e2e с

@@ -160,6 +160,10 @@ def _delta_writer() -> Callable[[str], None] | None:
     return write
 
 
+def _no_viewer(_text: str) -> None:
+    """Поток, който никой не гледа."""
+
+
 class DeltaBatcher:
     """Частите на потока на порции: OpenAI-съвместимите пращат по токен (~50 в
     секунда) — събитие за всеки би напълнило дневника на `genesis serve` (1000
@@ -1864,6 +1868,11 @@ class Brain:
             payload["plugins"] = [{"id": "web", "enabled": False}]
         url = f"{base_url}/chat/completions"
         write = _delta_writer()
+        if write is None and not key:
+            # Локалният — винаги поточно (жив qwen3:4b на процесор, 2026-12-31):
+            # иначе `timeout` мери целия отговор и модел, който пише вече 240 s,
+            # се отказваше, после се питаше отначало. С поток мери мълчанието.
+            write = _no_viewer
         r = None
         if write is not None:
             # Поточно само когато някой гледа (stream_deltas, 2026-11-23). Тялото
@@ -1981,6 +1990,8 @@ class Brain:
                 f"Вдигни го с `max_tokens:` за модела в config.yaml, ако доставчикът го позволява."
             )
         self.answer_capped = finish_reason == "length"
+        if not key and isinstance(message.get("reasoning"), str):
+            local_context.note_thinking(model, len(message["reasoning"]))
         # usage липсва при локален Ollama /v1 понякога — None е ОК, budget.py го обработва.
         self._last_usage = _openai_usage(data.get("usage"), openrouter=base_url == "https://openrouter.ai/api/v1")
         return (content or "").strip(), tool_calls
