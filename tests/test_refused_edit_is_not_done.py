@@ -90,3 +90,26 @@ def test_an_edit_that_was_not_needed_is_not_a_refusal(no):
 def test_another_written_file_gets_the_reminder_but_not_the_failure(no):
     r = _after(no, "[WRITE_FILE: /w/b.py] ✓ записани")
     assert r.due("Готово.") and not r.due("Готово.") and r.false_done("Готово.") == ""
+
+
+def _truncated_patch():
+    return "<tool_call>" + json.dumps({"name": "apply_patch", "arguments": {
+        "input": "*** Begin Patch\n*** Update File: a.txt\n@@\n-едно\n+две\n"
+    }}, ensure_ascii=False) + "</tool_call>"
+
+
+def test_repeated_done_after_pathless_patch_refusal_is_failure(says):
+    r = says(_truncated_patch(), "Готово, смених го.", "Готово, смених го.")
+    assert r["text"] == "едно\n"
+    assert r["rc"] == 1 and not r["ok"], r
+    assert "пач" in r["seen"][2].lower()
+
+
+def test_pathless_patch_refusal_can_be_corrected(says):
+    r = says(_truncated_patch(), "Готово, смених го.", GOOD, "Готово, смених го.")
+    assert r["rc"] == 0 and r["text"] == "две\n" and r["left"] == 0
+
+
+def test_honest_pathless_patch_refusal_is_not_false_done(says):
+    r = says(_truncated_patch(), "Не успях да приложа пача.")
+    assert r["rc"] == 0 and r["text"] == "едно\n" and r["left"] == 0
