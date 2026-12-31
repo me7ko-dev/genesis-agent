@@ -119,13 +119,14 @@ class TurnReport:
     def warning(self, text: str) -> None:
         from genesis_agent.claim_check import (
             MISSING_FILE_WARNING,
+            NOTHING_DONE_WARNING,
             RED_RUN_WARNING,
             RED_TESTS_WARNING,
             REFUSED_EDIT_WARNING,
         )
         if "таван" in text or text.lstrip().startswith((
                 "[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING, MISSING_FILE_WARNING,
-                REFUSED_EDIT_WARNING)):
+                REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING)):
             self.failed = True
 
 

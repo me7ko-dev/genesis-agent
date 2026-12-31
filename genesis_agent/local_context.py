@@ -68,6 +68,18 @@ def context_for(model: str, load_timeout: float) -> int:
         return _known[model]
 
 
+def note_thinking(model: str, chars: int) -> None:
+    """Модел, който размишлява и при изключен размисъл (2026-12-31: под името
+    `qwen3:4b` стои Thinking-2507 — над 3000 токена размисъл преди едно четене,
+    а вариантът instruct отговори за 13 s)."""
+    key = f"think:{model}"
+    with _lock:
+        if chars > 1000 and key not in _noted:
+            _noted.add(key)
+            _pending.append(f"ℹ {model} размишлява дълго преди всеки отговор и това не се изключва. За работа "
+                            "с файлове вариант „instruct“ на същия модел (напр. qwen3:4b-instruct) е много по-бърз.")
+
+
 def take_note() -> str:
     """Чакащата бележка за оператора — веднъж за модел."""
     with _lock:

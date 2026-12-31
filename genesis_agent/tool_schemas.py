@@ -774,6 +774,51 @@ def search_replace_blocks(text: str) -> list[tuple[str, str]]:
     return pairs
 
 
+def whole_definition(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато EDIT_FILE носи само новата версия на цяла функция или
+    клас от най-горното ниво (жив qwen3:4b, 2026-12-31: 4 от 4 редакции без стар
+    текст). Само ако е еднозначно: едно такова име във файла и нищо не се губи —
+    нито методи, нито декоратори, нито код, заместен с „…“."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
+    if "..." in new or "…" in new:
+        return None
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    # Вносовете отпред се приемат, само ако вече са във файла.
+    have = {ast.dump(n) for n in theirs if isinstance(n, (ast.Import, ast.ImportFrom))}
+    rest = [n for n in mine if ast.dump(n) not in have]
+    if len(rest) != 1 or not isinstance(rest[0], kinds):
+        return None
+    node = rest[0]
+    same = [n for n in theirs if isinstance(n, kinds) and n.name == node.name]
+    if len(same) != 1 or type(same[0]) is not type(node) or same[0].end_lineno is None:
+        return None
+    old = same[0]
+    if old.decorator_list and not node.decorator_list:
+        return None
+    if isinstance(old, ast.ClassDef) and isinstance(node, ast.ClassDef):
+        def members(c: ast.ClassDef) -> set[str]:
+            return {getattr(n, "name", "") or ast.dump(n) for n in c.body}
+        if {getattr(n, "name", "") for n in old.body} - members(node) - {""}:
+            return None
+
+    def text_of(n: ast.stmt, lines: list[str]) -> str:
+        first = min([n.lineno, *(d.lineno for d in getattr(n, "decorator_list", []))])
+        return "\n".join(lines[first - 1:n.end_lineno])
+
+    # Коментар до функцията в редакцията не се пропуска мълчаливо.
+    after = "\n".join(new.split("\n")[node.end_lineno or 0:])
+    before = text_of(node, new.split("\n"))
+    if after.strip() or "#" in new[:new.find(before)]:
+        return None
+    was = text_of(old, source.split("\n"))
+    return (was, before) if source.count(was) == 1 else None
+
+
 def edit_list(args: dict) -> list[dict]:
     """Редакциите от `{"path": …, "edits": [{"old_string": …, "new_string": …}]}`
     (MultiEdit), всяка като аргументи на EDIT_FILE. Една непълна → []."""

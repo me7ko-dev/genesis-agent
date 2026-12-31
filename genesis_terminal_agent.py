@@ -2378,6 +2378,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _unsupported, response, _executed, Path(genesis_skills._WORKSPACE))
                 if _phantom:
                     ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
+                _idle = "" if _phantom else claim_check.nothing_done(_unsupported, _executed)
+                if _idle:
+                    ui.warn(f"{claim_check.NOTHING_DONE_WARNING}: «{_idle}»")
                 _unedited = "" if _planning else _refused.false_done(response)
                 if _unedited:
                     ui.warn(f"{claim_check.REFUSED_EDIT_WARNING}: {_unedited}")
