@@ -208,12 +208,22 @@ def _firebase_web_key(data: bytes, at: int) -> bool:
             and _FIREBASE_FIELD_RE.search(_enclosing(data, at)) is not None)
 
 
+_BLOB_RUN = 120
+_BLOB_RE = re.compile(rb"[A-Za-z0-9+/]{%d}" % _BLOB_RUN)
+
+
+def _in_base64(m: re.Match[bytes], data: bytes) -> bool:
+    """Продължение на дълъг base64 ред (картинка в .ipynb). Там `/AIza…` се пада
+    случайно (2026-12-31); истински ключ стои след кавичка, `=`, `/` в адрес."""
+    return bool(_BLOB_RE.fullmatch(data, max(m.start() - _BLOB_RUN, 0), m.start()))
+
+
 def _find_key(data: bytes) -> re.Match[bytes] | None:
     """Първият истински ключ в `data` по който и да е от двата пътя."""
     found = [m for m in (
-        next((m for m in _KEY_SHAPES.finditer(data) if _shaped_key(m, data)), None),
+        next((m for m in _KEY_SHAPES.finditer(data) if _shaped_key(m, data) and not _in_base64(m, data)), None),
         next((m for m in _api_token_bytes().finditer(data)
-              if _real_key(m.group(0), data, m.start())), None),
+              if _real_key(m.group(0), data, m.start()) and not _in_base64(m, data)), None),
     ) if m is not None]
     return min(found, key=lambda m: m.start()) if found else None
 
