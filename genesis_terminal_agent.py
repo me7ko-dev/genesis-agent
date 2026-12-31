@@ -971,10 +971,13 @@ def ask_genesis(messages, tools=None):
     if sink is None:
         return _ask_genesis(messages, tools)
     from genesis_agent.brain import stream_deltas
-    with stream_deltas(sink):
+    from genesis_agent.live_text import LiveText
+    with stream_deltas(LiveText(sink)):
         response, tool_calls = _ask_genesis(messages, tools)
     end = getattr(_TURN_STREAM, "end", None)
-    if end is not None and not str(response or "").strip():
+    # Само извиквания в текста: `assistant` също няма какво да покаже (2026-12-31).
+    said = str(response or "") if tool_calls or not genesis_skills else genesis_skills.spoken_text(str(response or ""))
+    if end is not None and not said.strip():
         # Отговор без текст (само tool_calls), след като лекият модел или отказан
         # опит е писал: иначе отхвърленият текст стоеше с мигащ курсор, докато
         # вървят инструментите (преглед на PR #133). С текст — "assistant" го заменя.
@@ -2103,6 +2106,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     try:
         with ui.thinking("Genesis мисли...", "dots2"):
             response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+        from genesis_agent import local_context
+        _ctx_note = local_context.take_note()
+        if _ctx_note:
+            ui.info(_ctx_note)
 
         while True:
             if not tool_calls and str(response or "").lstrip().startswith("[Грешка"):
