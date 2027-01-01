@@ -42,3 +42,18 @@ def test_a_copy_beside_the_file_is_not_the_change(ws, ask, wrote, due):
     assert c.due("Готово.") is due
     if due:
         assert wrote in c.note() and "emp.csv" in c.note()
+
+
+BAG = "def add(item, bag=[]):\n    bag.append(item)\n    return bag\n"
+
+
+@pytest.mark.parametrize("ask, source, said", [
+    ("add в bag.py помни нещата от предишното извикване. Поправи я.", BAG, True),
+    ("Поправи bag.py: add пази старите неща", BAG.replace("bag=[]", "*, bag=dict()"), True),
+    ("Fix add in bag.py, it remembers previous items", BAG, True),
+    ("add в bag.py помни нещата от предишното извикване. Поправи я.", BAG.replace("[]", "None"), False),
+    ("Добави коментар в bag.py", BAG, False), ("Поправи sub в bag.py", BAG + "\n\ndef sub(a, b):\n    return b - a\n", False)])
+def test_a_list_as_a_default_is_named(ws, ask, source, said):
+    (ws / "bag.py").write_text(source, encoding="utf-8")
+    hint = local_hint(ask, ws)
+    assert ("помни между извикванията" in hint and "if bag is None:" in hint and "bag=None" in hint) is said

@@ -1588,6 +1588,37 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_REMEMBERS_RE = re.compile(r"\b(?:помни|запомня|пази|натрупва|трупа|предишн\w+|стар(?:ите|ия|ото)|споделя\w*|remembers?|keeps?|previous|shared?|leaks?)\b",
+                           re.IGNORECASE)
+
+
+def _mutable_hint(request: str, workspace: Path) -> list[str]:
+    """`def add(item, bag=[])`. Жив qwen3:4b, 2027-01-01: прати два пъти същия файл и
+    „няма необходимост от промяна“ — причината се вижда от кода, не от едно пускане."""
+    import ast
+    names = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if n.endswith(".py")]
+    if len(names) != 1 or not _REMEMBERS_RE.search(request):
+        return []
+    try:
+        tree = ast.parse((workspace / names[0]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return []
+    found = []
+    for f in ast.walk(tree):
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) or not re.search(rf"(?<!\w){re.escape(f.name)}(?!\w)", request):
+            continue
+        plain = [*f.args.posonlyargs, *f.args.args]
+        pairs = [*zip(plain[len(plain) - len(f.args.defaults):], f.args.defaults, strict=True),
+                 *zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True)]
+        found += [(f, a.arg, ast.unparse(d)) for a, d in pairs if isinstance(d, (ast.List, ast.Dict, ast.Set))
+                  or isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id in ("list", "dict", "set")]
+    if len(found) != 1:
+        return []
+    f, arg, value = found[0]
+    return [(f"Причината е {arg}={value} в def {f.name} (ред {f.lineno}): създава се веднъж и се помни между извикванията. "
+             f"Сложи {arg}=None, а като първи редове във функцията: if {arg} is None: {arg} = {value}.")]
+
+
 _DARK_RE = re.compile(r"\b(?:тъмн\w+|тъмен)\s+(?:тема|режим|вариант)\b|\bdark\s+(?:mode|theme)\b", re.IGNORECASE)
 
 
@@ -1628,6 +1659,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
+    hints += _mutable_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
