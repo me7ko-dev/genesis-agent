@@ -2073,7 +2073,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
     # /rewind намира ходовете след точката по самото съобщение (2026-10-15).
-    from genesis_agent import edit_history
+    from genesis_agent import edit_history, plan_mode
     edit_history.mark(operator_msg)
     _remember("user", user_input)
 
@@ -2355,7 +2355,6 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 # модела да изпълнява плана, записът се отказваше и `genesis -p
                 # --plan` печаташе отказа вместо плана. Кодът и приемните тестове
                 # нямат какво да проверят — нищо не е записано.
-                from genesis_agent import plan_mode
                 _planning = plan_mode.active()
                 if not _planning and _test_edit.due(edit_history.turn_originals()):
                     ui.warn("Смени тест, който го имаше преди хода — питам го защо, вместо да поправи кода.")
@@ -2546,11 +2545,14 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 ui.warn(f"Достигнат таван от {_TOOL_ROUND_CAP} инструмент-рунда "
                         "за това съобщение — спирам тук, продължи с ново съобщение.")
                 break
+            _ready_list = ""
+            if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
+                _ready_list = "".join(c.after(tool_results) for c in (_dup, _sort, _extract))
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).
             messages.append({"role": "system",
                               "content": "[Резултат]:\n" +
-                              "\n\n".join(clip_for_context(r) for r in tool_results) +
+                              "\n\n".join(clip_for_context(r) for r in tool_results) + _ready_list +
                               TEXT_RESULT_FOLLOWUP})
             _attach_viewed(messages)
             with ui.thinking("Анализирам...", "aesthetic"):

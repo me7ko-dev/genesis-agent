@@ -56,9 +56,34 @@ def test_other_requests_are_left_alone(ws, request_text, text):
     assert not c.hint() and not c.warning()
 
 
-def test_duplicates_hint_shows_what_stays(ws):
+def test_the_ready_list_follows_the_read_file(ws):
     (ws / "n.txt").write_text("Ана\nБоян\nана\n", encoding="utf-8")
-    assert "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]" in DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws).hint()
+    c = DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws)
+    assert "ред 3 „ана“" in c.hint()
+    assert not c.after(["[READ_FILE: other.txt]\nn.txt"])
+    got = c.after(["[READ_FILE: /x/n.txt]\nАна"])
+    assert "още се повтаря ана" in got and "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]" in got
+    assert c.after(["[EDIT_FILE: n.txt] ❌ Точно това вече е във файла"]) and not c.after(["[READ_FILE: n.txt]\n"])
+    done = DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws)
+    (ws / "n.txt").write_text("Ана\nБоян\n", encoding="utf-8")
+    assert not done.after(["[WRITE_FILE: n.txt] ✓"])
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_ready_list_reaches_a_local_model(ws, monkeypatch, local):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    (ws / "n.txt").write_text("Ана\nБоян\nАна\n", encoding="utf-8")
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1" if local else "0")
+    replies, asked = ["[READ_FILE: n.txt]", "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]"], []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return (replies.pop(0) if replies else "Готово."), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    headless.run(["Махни повторенията от n.txt", "--output-format", "json"])
+    assert ("Прати точно това:\n[WRITE_FILE: n.txt]" in asked[1]) is local
+    assert "Прати точно това" not in asked[2]
 
 
 def test_an_untouched_file_is_not_sorted(ws, monkeypatch, capsys):

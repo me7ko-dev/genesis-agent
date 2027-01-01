@@ -53,7 +53,8 @@ class _ListCheck:
     warn = ""
 
     def __init__(self, request: str, root: Path) -> None:
-        self.name, self._nudged = "", False
+        self.name, self._nudged, self._reminded = "", False, 0
+        self._from = ""
         self._expected: list[str] = []
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         if len(names) != 1:
@@ -98,6 +99,18 @@ class _ListCheck:
         self._nudged = True
         return f"[Система]: {self.wrong()}. Заявката не е изпълнена — поправи файла СЕГА. {self._ready()}".rstrip()
 
+    def after(self, results: list[str]) -> str:
+        """Към резултата: готовият запис, докато файлът още не е наред.
+
+        Само в заявката не стигаше: след READ_FILE жив qwen3:4b (2027-01-01) преписваше
+        стария файл, получаваше „вече е във файла“ и обявяваше край (2 от 3 проби)."""
+        here = [r for r in results if r.startswith(("[READ_FILE", "[EDIT_FILE", "[WRITE_FILE"))
+                and any(n and n in r.split("]", 1)[0] for n in (self.name, self._from))]
+        if not here or self._reminded >= 2 or not (wrong := self.wrong()) or not (ready := self._ready()):
+            return ""
+        self._reminded += 1
+        return f"\n\n({wrong}. {ready})"
+
     def warning(self) -> str:
         return f"{self.warn}: {wrong}" if (wrong := self.wrong()) else ""
 
@@ -127,8 +140,7 @@ class DupCheck(_ListCheck):
         if not self.name or len(self._extra) > 20:
             return ""
         rows = ", ".join(f"ред {n} „{ln[:60]}“" for n, ln in self._extra)
-        ready = f" Първо го прочети, после: {ready}" if (ready := self._ready(_HINT_LINES)) else ""
-        return f"\n\n(Повторени редове в {self.name}: {rows}. Махни точно тях.{ready})"
+        return f"\n\n(Повторени редове в {self.name}: {rows}. Махни точно тях.)"
 
     def _wrong(self, now: list[str]) -> list[str]:
         keys = [self._key(ln) for ln in now]
