@@ -1,5 +1,6 @@
 """Тринадесета проба с жив qwen3:4b-instruct (2027-01-01): средна заплата 1.00 за всеки
 отдел и въпрос към SQLite без инсталирана програма sqlite3."""
+import json
 import re
 import shutil
 import sqlite3
@@ -8,6 +9,7 @@ from contextlib import closing
 import pytest
 
 import genesis_skills as gs
+from genesis_agent.code_check import SilentCheck
 from genesis_agent.code_validate import self_division
 
 
@@ -71,3 +73,53 @@ def test_a_missing_sqlite3_program_gets_the_same_query_through_python(ws, sql, e
 def test_no_sqlite_hint_when_it_cannot_be_exact(monkeypatch, command):
     monkeypatch.setattr(shutil, "which", lambda *a, **k: None)
     assert gs._missing_sqlite_hint(command) == ""
+
+
+ASK = "Направи avg.py, който печата средната заплата."
+TWICE = ("import csv\nwith open('s.csv') as f:\n    reader = csv.DictReader(f)\n    n = [r for r in reader]\n"
+         "    for r in reader:\n        print(r)\n")
+
+
+def _silent(ws, request, source, *results, file="avg.py"):
+    (ws / file).write_text(source, encoding="utf-8")
+    c = SilentCheck(request, ws)
+    c.observe(f"[WRITE_FILE: {ws / file}] ✓ записани 9 символа")
+    for r in results:
+        c.observe(r)
+    return c
+
+
+def test_a_program_asked_to_print_printed_nothing(ws):
+    c = _silent(ws, ASK, TWICE, "[RUN_CMD: python3 avg.py]  (rc=0)")
+    assert c.due() and "list(reader)" in c.note()
+    assert not c.due() and c.still().startswith("⚠ Програмата не печата нищо")
+    c.observe("[RUN_CMD: python3 avg.py]  (rc=0)\n3000.00")
+    assert not c.still()
+
+
+@pytest.mark.parametrize("request_text, source, result", [
+    (ASK, TWICE, "[RUN_CMD: python3 avg.py]  (rc=0)\n5"),
+    (ASK, TWICE, "[RUN_CMD: python3 avg.py > out.txt]  (rc=0)"),                # изходът е другаде
+    (ASK, "def show():\n    print(1)\n", "[RUN_CMD: python3 avg.py]  (rc=0)"),   # само функции
+    (ASK, TWICE, "[RUN_CMD: python3 other.py]  (rc=0)"),
+    (ASK, TWICE, "[RUN_CMD: python3 avg.py]  (rc=1)"),
+    ("Направи avg.py, който записва out.json.", TWICE, "[RUN_CMD: python3 avg.py]  (rc=0)"),
+    ("Нека avg.py да не печата нищо.", TWICE, "[RUN_CMD: python3 avg.py]  (rc=0)")])
+def test_silence_that_is_fine(ws, request_text, source, result):
+    assert not _silent(ws, request_text, source, result).due()
+
+
+def test_invented_results_are_not_ok(ws, monkeypatch, capsys):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    (ws / "s.csv").write_text("a\n1\n", encoding="utf-8")
+    replies, asked = [f"[WRITE_FILE: avg.py]\n{TWICE}[END_WRITE]\n[RUN_CMD: python avg.py]"], []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return (replies.pop(0) if replies else "Изведе правилните резултати: 3000.00."), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    rc = headless.run([ASK, "--output-format", "json"])
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert rc == 1 and not out["ok"] and any("не печата нищо" in w for w in out["warnings"]), out["warnings"]
+    assert sum("не отпечата НИЩО" in a for a in asked) == 1

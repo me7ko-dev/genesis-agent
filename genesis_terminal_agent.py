@@ -148,6 +148,7 @@ from genesis_agent.code_check import CrashCheck as _CrashCheck
 from genesis_agent.code_check import MismatchCheck as _MismatchCheck
 from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
+from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
@@ -2096,6 +2097,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
     _crash = _CrashCheck()
+    _silent = _SilentCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _option_check = _OptionCheck(user_input)
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
     _refused = claim_check.RefusedEdits()
@@ -2215,6 +2217,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _run_check.observe(result)
                     _mismatch.observe(result)
                     _crash.observe(result)
+                    _silent.observe(result)
                     _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
@@ -2296,6 +2299,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _run_check.observe(_r)
                 _mismatch.observe(_r)
                 _crash.observe(_r)
+                _silent.observe(_r)
                 _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
@@ -2367,6 +2371,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn("Смененият код гърми — казвам му да го поправи.")
                     messages.append({"role": "system", "content": _crash.note()})
                     with ui.thinking("Поправям грешката…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if _silent.due() and not _planning:
+                    ui.warn("Програмата не отпечата нищо — казвам му да я поправи.")
+                    messages.append({"role": "system", "content": _silent.note()})
+                    with ui.thinking("Търся защо мълчи…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 if not _planning and _rename.due():
@@ -2448,7 +2458,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                for _line in () if _planning else (_crash.still(), _rename.warning()):
+                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning()):
                     if _line:
                         ui.warn(_line)
                 if not _planning and _commit.missing(response):
