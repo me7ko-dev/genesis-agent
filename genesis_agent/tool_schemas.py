@@ -928,6 +928,43 @@ def same_outline(body: str, source: str) -> tuple[str, str] | None:
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
+_CSS_RULE_RE = re.compile(r"(?P<sel>[^{};/@][^{};/]*?)\s*\{(?P<body>[^{}]*)\}")
+
+
+def css_rules(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията е само новият вид на цели CSS правила, които
+    файлът вече има по веднъж.
+
+    Жив qwen3:4b, 2027-01-01, „направи бутона зелен“: вярното `.button {…}` без
+    разделител беше отказано пет пъти — кръг до края на хода."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip()
+    mine = list(_CSS_RULE_RE.finditer(new))
+    if not mine or _CSS_RULE_RE.sub("", new).strip() or "..." in new or "…" in new:
+        return None
+
+    def key(selector: str) -> str:
+        return re.sub(r"\s+", " ", selector).strip()
+
+    theirs: dict[str, list[re.Match[str]]] = {}
+    for m in _CSS_RULE_RE.finditer(source):
+        theirs.setdefault(key(m["sel"]), []).append(m)
+    names = [key(m["sel"]) for m in mine]
+    if len(set(names)) != len(names) or any(len(theirs.get(n, [])) != 1 for n in names):
+        return None
+    out = source
+    for name, m in sorted(zip(names, mine, strict=True), key=lambda x: -theirs[x[0]][0].start()):
+        old = theirs[name][0]
+        at = old.start("sel") + len(old["sel"]) - len(old["sel"].lstrip())
+        indent = re.search(r"[ \t]*\Z", source[:at])
+        pad = indent[0] if indent else ""
+        text = m[0].strip()
+        if pad and not any(ln.startswith(pad) for ln in text.split("\n")[-1:]):
+            text = text.replace("\n", "\n" + pad)
+        out = out[:at] + text + out[old.end():]
+    return (source, out) if out != source else None
+
+
 def _with_its_imports(new: str, source: str) -> str:
     """Целият файл, само че без вносовете най-горе → със същите вносове отпред.
 
@@ -997,7 +1034,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
-_ASSIGNED_RE = re.compile(r"([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)")
+# И `background: blue;` → `background: green;` в CSS.
+_ASSIGNED_RE = re.compile(r"([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)|(?=([a-z-]+):[^:]*;$)")
 
 
 def _moved_lines(old: str, new: str) -> set[str]:
@@ -1019,8 +1057,8 @@ def lost_lines(old: str, new: str) -> list[str]:
     gone = [ln for ln in dict.fromkeys(was) if ln not in have and re.search(r"\w", ln)]
     fresh = [ln for ln in now if ln not in set(was)]
     # `PORT = 8000` → `PORT = os.environ.get(…)`: сменена стойност, не изгубен ред.
-    given = {m[1] for ln in fresh if (m := _ASSIGNED_RE.match(ln))}
-    gone = [ln for ln in gone if not ((m := _ASSIGNED_RE.match(ln)) and m[1] in given)]
+    given = {m[1] or m[2] for ln in fresh if (m := _ASSIGNED_RE.match(ln))}
+    gone = [ln for ln in gone if not ((m := _ASSIGNED_RE.match(ln)) and (m[1] or m[2]) in given)]
     if len(gone) > 30 or len(fresh) > 200:
         return []       # пренаписан файл, не редакция
     # Едно към едно, най-приликата първа: нов <h1> замества стария <h1>, не и <p> до него.

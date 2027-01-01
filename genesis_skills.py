@@ -63,6 +63,7 @@ from genesis_agent.tool_schemas import (
     blank_thinking,
     clean_command,
     clean_path,
+    css_rules,
     edit_list,
     ends_with_fenced_call,
     fix_arguments,
@@ -903,7 +904,8 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             content = detail
         elif not ok:
             lint_note = f"\n{detail}"
-        lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content) + self_division(content)
+        lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content) + self_division(content) \
+            + _copied_under_test(path, content)
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
@@ -1187,7 +1189,8 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
             from genesis_agent.code_validate import lint_note, self_division
             after = path.read_text(encoding="utf-8", errors="replace")
             ruff_note = lint_note(after)
-            ruff_note += _where_defined(path, ruff_note, after) + self_division(after)
+            ruff_note += _where_defined(path, ruff_note, after) + self_division(after) \
+                + _copied_under_test(path, after)
             orphans = _orphans_note(path, before, after)
         except OSError:
             pass
@@ -1524,6 +1527,45 @@ def _where_defined(path: Path, note: str, code: str = "") -> str:
         elif not found and (ready := _stdlib_import(name, code, path)):
             lines.append(ready)
     return "\n" + "\n".join(lines[:8]) if lines else ""
+
+
+def _copied_under_test(path: Path, code: str) -> str:
+    """Тест, който си носи копие на функцията, вместо да внесе истинската.
+
+    Жив qwen3:4b, 2027-01-01, „напиши тестове за slug“: test_text.py започваше със
+    собствено `def slug` — тестовете минават и когато text.py е счупен."""
+    from genesis_agent.code_check import is_test_file
+    if path.suffix != ".py" or not is_test_file(path.name):
+        return ""
+    try:
+        tree = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    own = [n for n in tree if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+           and not n.name.lower().startswith("test") and not n.decorator_list]
+    rows, out = code.splitlines(), []
+    for n in own[:5]:
+        found = set()
+        for folder in dict.fromkeys((path.parent, Path(_WORKSPACE))):
+            for other in sorted(folder.glob("*.py"))[:200]:
+                if other.resolve() == path.resolve() or is_test_file(other.name) or other.name == "conftest.py" \
+                        or sandbox.file_secret_reason(other):
+                    continue
+                try:
+                    if n.name in _module_names(read_text_any(other)):
+                        found.add(other.stem)
+                except (OSError, ValueError):
+                    continue
+        if len(found) != 1 or not (module := found.pop()).isidentifier():
+            continue
+        try:
+            shown = path.resolve().relative_to(_WORKSPACE.resolve()).as_posix()
+        except (OSError, ValueError):
+            shown = str(path)
+        text = "\n".join(rows[n.lineno - 1:n.end_lineno])
+        out.append(f"\n⚠ `{n.name}` тук е копие: тестовете не проверяват {module}.py. Прати точно това:\n"
+                   f"[EDIT_FILE: {shown}]\n{text}\n{_EDIT_SEPARATOR}\nfrom {module} import {n.name}\n{_END_EDIT}")
+    return "".join(out)
 
 
 def _import_path_hint(output: str, root: Path) -> str:
@@ -2107,6 +2149,30 @@ def _without_markdown_breaks(text: str, path: str) -> str:
         return text
 
 
+def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
+    """EDIT_FILE без стар текст: (стар, нов), когато е ясно какво заменя; низ — отказ."""
+    suffix = Path(path.strip()).suffix.lower()
+    python = suffix in (".py", ".pyi")
+    file = _resolve_noted(path.strip(), redirect=False)[0]
+    try:
+        source = read_text_any(file).replace("\r\n", "\n") if path.strip() and file.is_file() else ""
+    except (OSError, ValueError):
+        source = ""
+    if not source:
+        return None
+    if body.strip() == source.strip():
+        return "Точно това вече е във файла — няма какво да се променя."
+    # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
+    seen = not _unseen_reason(file)
+    whole = same_outline(body, source) if python and seen else None
+    whole = whole or (whole_definition(body, source) if python else None)
+    if not whole and suffix in (".css", ".scss", ".less"):
+        whole = css_rules(body, source)
+    if not whole and seen:
+        whole = whole_file(body, source, json_file=suffix == ".json", python=python)
+    return whole
+
+
 def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     """(стар, нов) от тялото на EDIT_FILE — или защо не може.
 
@@ -2127,21 +2193,7 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     if not count:
         body = _without_markdown_breaks(body, path)
         ruled = split_on_ruler(path, body) if path else None
-        if ruled:
-            return ruled
-        suffix = Path(path.strip()).suffix.lower()
-        file = _resolve_noted(path.strip(), redirect=False)[0]
-        try:
-            source = read_text_any(file).replace("\r\n", "\n") if path.strip() and file.is_file() else ""
-        except (OSError, ValueError):
-            source = ""
-        if source and body.strip() == source.strip():
-            return "Точно това вече е във файла — няма какво да се променя."
-        whole = same_outline(body, source) if suffix in (".py", ".pyi") and source and not _unseen_reason(file) else None
-        whole = whole or (whole_definition(body, source) if suffix in (".py", ".pyi") else None)
-        # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
-        if not whole and source and not _unseen_reason(file):
-            whole = whole_file(body, source, json_file=suffix == ".json", python=suffix in (".py", ".pyi"))
+        whole = ruled or _whole_from_edit(path, body)
         if whole:
             return whole
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
@@ -2149,6 +2201,10 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
     if count == 1:
         old_part, new_part = body.split(_EDIT_SEPARATOR, 1)
+        # Празен стар текст, а новият е целият файл (жив qwen3:4b, 2027-01-01:
+        # „махни повторенията от names.txt“ — верният списък беше отказан).
+        if not old_part.strip() and isinstance(whole := _whole_from_edit(path, new_part), tuple):
+            return whole
         # Интервали след разделителя са край на неговия ред, не ред от новия текст.
         return old_part, re.sub(r"\A[ \t]+(?=\r?\n)", "", new_part)
     own = [i for i in _find_all(body, _EDIT_SEPARATOR)
