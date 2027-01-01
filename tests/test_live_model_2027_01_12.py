@@ -6,7 +6,8 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
-from genesis_agent.list_check import KeyCheck
+from genesis_agent.list_check import KeyCheck, NumberCheck
+from genesis_agent.unchanged_check import _ALREADY
 
 CONFIG = '{\n  "host": "localhost",\n  "port": 8080,\n  "debug": true,\n  "log": {"level": "info", "debug": false}\n}\n'
 ASK = "Махни debug от най-горното ниво в config.json."
@@ -160,3 +161,25 @@ def test_no_change_was_needed(ws, monkeypatch, capsys, request_text, replies, lo
 def test_an_empty_edit_tag_is_not_called_too_long():
     got = gs.malformed_tag_note("[EDIT_FILE: steps.txt]")
     assert "отрязан" not in got and "[WRITE_FILE: steps.txt]" in got and "[END_WRITE]" in got
+
+
+@pytest.mark.parametrize("request_text, first", [
+    ("Номерирай редовете в steps.txt: 1. , 2. и т.н.", "1. Отвори"), ("Номерирай всички редове в steps.txt с 1) 2) 3)", "1) Отвори"),
+    ("Number the lines in steps.txt", "1. Отвори"), ("Номерирай редовете в steps.txt от 5", ""), ("Номерирай само редовете с О в steps.txt", ""),
+    ("Напиши скрипт: номерирай редовете в steps.txt", ""), ("Номерирай редовете в steps.txt и ги подреди", "")])
+def test_lines_are_numbered(ws, request_text, first):
+    (ws / "steps.txt").write_text("Отвори\nПрочети\n", encoding="utf-8")
+    c = NumberCheck(request_text, ws)
+    ready = c.after(["[READ_FILE: steps.txt]\n"])
+    assert bool(c.warning()) is bool(first) and (first in ready if first else not ready)
+    if first:
+        gs.parse_and_execute_tools("[READ_FILE: steps.txt]")
+        gs.parse_and_execute_tools(ready)
+        assert not c.warning() and (ws / "steps.txt").read_text(encoding="utf-8").startswith(first)
+        assert not NumberCheck(request_text, ws).name            # вече е номериран
+
+
+@pytest.mark.parametrize("reply, said", [("Вече е там.", True), ("The line is already there.", True),
+                                         ("Ако вече е въведен, уточнете.", False), ("If already done, tell me.", False)])
+def test_already_there_is_not_if_already(reply, said):
+    assert bool(_ALREADY.search(reply)) is said

@@ -21,7 +21,8 @@ _NO_CHANGE = re.compile(
     r"what|how|why|which|where|who|when|explain|show|check|review)\b|\?\s*$|"
     r"\b(?:не\s+(?:го\s+|я\s+|ги\s+)?(?:променяй|пипай|записвай)|само\s+(?:обясни|покажи|кажи)|без\s+да\s+(?:променяш|пипаш|записваш)|"
     r"(?:do\s+not|don't)\s+(?:change|edit|modify|touch|write)|only\s+(?:explain|show|tell))\b", re.IGNORECASE)
-_ALREADY = re.compile(r"\b(?:вече|already)\b", re.IGNORECASE)
+# „Ако вече е въведен, уточнете…“ не е „вече е там“ (същия ден, „номерирай редовете“).
+_ALREADY = re.compile(r"(?<!\bако\s)(?<!\bif\s)(?<!\bif it is\s)\b(?:вече|already)\b", re.IGNORECASE)
 _HEAD = re.compile(r"\s*\[([A-Z_]+)")
 _READS = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST", "TODO_WRITE"})
 

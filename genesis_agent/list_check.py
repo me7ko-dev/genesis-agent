@@ -17,7 +17,8 @@ DUP_WARNING = "⚠ Повторенията не са махнати както 
 SORT_WARNING = "⚠ Редовете не са подредени както трябва"
 EXTRACT_WARNING = "⚠ Не всички търсени редове са извадени"
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING)
+NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -27,7 +28,8 @@ _SAME_CASE = re.compile(r"\b(?:различни|различават|case[- ]sen
 _OTHER = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|напиши|направи|function|script|write|нов\w*\s+файл|new\s+file|"
                     r"колон\w*|поле\w*|column|field|еднакъв|еднаква|еднакви|същи[ят]\w*\s+(?!ред)\w+|by|по\s+(?!ред)\w+)\b",
                     re.IGNORECASE)
-_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.\w{1,8}\b")
+# „и т.н.“, „т.е.“ и „e.g.“ не са файлове.
+_FILE = re.compile(r"(?<![\w./\\-])(?!(?:т\.[нед]|[ie]\.[eg])\b)[\w./\\-]*\w\.\w{1,8}\b")
 _TYPES = {".txt", ".csv", ".tsv", ".list", ".lst", ".md", ".log"}
 _MAX_BYTES, _READY_LINES, _HINT_LINES = 200_000, 60, 25
 _SORT = re.compile(r"\b(?:подреди|сортирай|нареди|пренареди|sort|order|reorder)\b", re.IGNORECASE)
@@ -206,6 +208,35 @@ class SortCheck(_ListCheck):
         return said + ([f"изчезна {', '.join(lost[:5])}"] if lost else [])
 
 
+_NUMBER_ASK = re.compile(r"\b(?:номерирай|number)\s+(?:(?:всички|всеки|all|the|each|every)\s+){0,2}(?:редове(?:те)?|ред|lines?|rows?)\b", re.IGNORECASE)
+_NUMBER_OTHER = re.compile(r"\b(?:от\s+\d+|започни|започвайки|starting|from\s+\d+|през|само|only|без|except|and|after|след|"
+                           r"и\s+(?!т\.)\w+|функци\w*|скрипт\w*|програм\w*|напиши|function|script|write)\b", re.IGNORECASE)
+
+
+class NumberCheck(_ListCheck):
+    """„Номерирай редовете в steps.txt“: жив qwen3:4b, 2027-01-01, прати само „1. 2. 3.“
+    без текста, а после „файлът е празен“ (0 от 3)."""
+
+    warn = NUMBER_WARNING
+
+    def _plan(self, request: str, lines: list[tuple[int, str]]) -> bool:
+        if not _NUMBER_ASK.search(request) or _NUMBER_OTHER.search(request) or any(_NUMBER.match(ln) for _, ln in lines) \
+                or self._path.suffix.lower() in (".csv", ".tsv", ".md"):
+            return False
+        mark = m[1] if (m := re.search(r"(?<!\d)1\s?([.):])", request)) else "."
+        self._expected = [f"{i}{mark} {ln}" for i, (_, ln) in enumerate(lines, 1)]
+        return True
+
+    def hint(self) -> str:
+        return ""                   # готовият файл идва след READ_FILE
+
+    def _wrong(self, now: list[str]) -> list[str]:
+        want = [" ".join(ln.split()) for ln in self._expected]
+        have = [" ".join(ln.split()) for ln in now]
+        bad = next((w for w in want if w not in have), "")
+        return [f"няма ред „{bad[:80]}“"] if bad else []
+
+
 class ExtractCheck(_ListCheck):
     """„Извади редовете с X от A в B“ — кои са, се знае от A."""
 
@@ -332,4 +363,4 @@ class KeyCheck(_ListCheck):
         return f"{self.name} — " + (f"ключът {self._key} още е вътре" if still else f"сменено е и друго освен {self._key}")
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck)
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck)
