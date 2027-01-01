@@ -1299,6 +1299,35 @@ class RefusedEdits:
         return next(iter(opened)) if _DONE_RE.search(text) or _CHANGED_RE.search(text) else ""
 
 
+WANTED_FILE_WARNING = "⚠ Поисканият файл не е създаден"
+# Тясно: името стои веднага след глагола — „напиши функция, която чете data.csv“ не
+# иска data.csv, нито „напиши тест за calc.py“ — calc.py.
+_WANTED_FILE_RE = re.compile(
+    r"(?:^|[.!?;:\n]\s*|\b(?:и|после|моля|please|and|then)\s+)"
+    r"(?:напиши|създай|направи|генерирай|запиши|write|create|generate|make)(?:\s+(?:ми|един|едно|нов|ново|кратък|"
+    r"кратко|прост|файл|файла|скрипт|документ|me|a|an|the|new|short|simple|file|script))*\s+"
+    r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+
+
+def wanted_file(request: str, text: str, workspace: Path) -> str:
+    """Файлът, който заявката иска да бъде създаден, а го няма; иначе "".
+
+    Жив qwen3:4b, 2027-01-01: „Напиши README.md…“ → целият текст в чата, файл —
+    никакъв, и ходът излизаше с ok. Отказ и въпрос към оператора са честен край."""
+    text = (text or "").strip()
+    if text.endswith("?") or _ADMITS_REFUSAL_RE.search(text):
+        return ""
+    for m in _WANTED_FILE_RE.finditer(request or ""):
+        if not _exists_somewhere(m["name"], workspace):
+            return m["name"]
+    return ""
+
+
+def wanted_file_nudge(name: str) -> str:
+    return (f"[Система]: Заявката иска файл {name}, а такъв няма — написаното в отговора не е на диска. "
+            f"Запиши го СЕГА:\n[WRITE_FILE: {name}]\nцялото съдържание\n[END_WRITE]")
+
+
 LOST_LINES = "⚠ Вече ги няма във файла: "
 _LOST_RE = re.compile(r"\[EDIT_FILE: ([^\n]*?)\] ✓[^\n]*\n" + re.escape(LOST_LINES) + r"([^\n]+)")
 _DELETES_RE = re.compile(r"\b(?:изтри\w*|премахн\w*|(?:из|пре)?махн\w*|маха\w*|без|разкара\w*|замен\w*|презапи\w*|"

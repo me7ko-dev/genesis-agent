@@ -19,11 +19,11 @@ def says(monkeypatch, tmp_path, capsys):
     ws.mkdir()
     monkeypatch.setattr(gs, "_WORKSPACE", ws)
 
-    def script(*replies: str) -> dict:
+    def script(*replies: str, request: str = "направи c.txt") -> dict:
         left = deque(replies)
         monkeypatch.setattr(gta, "ask_genesis", lambda messages, tools=None: (left.popleft(), None))
         monkeypatch.setattr("sys.stdin", io.StringIO(""))
-        code = headless.run(["направи c.txt", "--json", "--cwd", str(ws)])
+        code = headless.run([request, "--json", "--cwd", str(ws)])
         return {**json.loads(capsys.readouterr().out), "rc": code, "ws": ws}
     return script
 
@@ -40,4 +40,10 @@ def test_the_file_written_after_the_nudge_is_a_success(says):
 
 
 def test_an_existing_file_or_no_name_is_not_a_failure(says):
-    assert says("Готово, създадох файла.", "Готово, създадох файла.")["rc"] == 0
+    assert says("Готово, създадох файла.", "Готово, създадох файла.", request="направи файла")["rc"] == 0
+
+
+def test_the_name_in_the_request_is_enough(says):
+    # До 2027-01-01 излизаше с 0: отговорът не назовава файла, но заявката — да.
+    r = says("Готово, създадох файла.", "Готово, създадох файла.")
+    assert r["rc"] == 1 and r["error"].startswith(claim_check.WANTED_FILE_WARNING) and "c.txt" in r["error"]
