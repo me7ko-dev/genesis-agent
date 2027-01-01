@@ -1567,6 +1567,7 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
 
 
 def local_hint(request: str, workspace: Path) -> str:
+    from genesis_agent.file_facts import column_hint
     """Подсказка към самата заявка, само за локален модел; "" — няма нужда.
 
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
@@ -1586,7 +1587,7 @@ def local_hint(request: str, workspace: Path) -> str:
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
-    hints += _count_hint(request or "", workspace)
+    hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)

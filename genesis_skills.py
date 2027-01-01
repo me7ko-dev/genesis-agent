@@ -920,6 +920,11 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             and all(ln.endswith("  ") for ln in filled):
         content = re.sub(r"[ ]+(?=\r?$)", "", content, flags=re.MULTILINE)
         lint_note += " (махнати са интервалите в края на всеки ред; exact=true ги пази)"
+    # Само последният ред: „Дора,18,Варна  “ (2027-01-01) — щом във файла той е без интервали.
+    elif not exact and path.suffix.lower() in (".csv", ".tsv", ".txt", ".list", ".lst", ".log") and len(filled) > 1 \
+            and filled[-1].endswith("  ") and not any(ln.endswith(" ") for ln in filled[:-1]) \
+            and path.is_file() and filled[-1].rstrip(" ") in read_text_any(path).splitlines():
+        content = re.sub(r"[ ]+(\r?\n)?$", r"\1", content)
     # Съществуващ файл се записва в СВОЕТО кодиране (одит 2026-10-11): cp1251
     # файл, минал през READ→WRITE, излизаше с U+FFFD на мястото на всяка буква.
     encoding = "utf-8"

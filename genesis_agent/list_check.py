@@ -8,12 +8,16 @@
 всички ERROR редове от app.log в errors.txt“ записа само „Error lines from app.log:“."""
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 DUP_WARNING = "⚠ Повторенията не са махнати както трябва"
 SORT_WARNING = "⚠ Редовете не са подредени както трябва"
 EXTRACT_WARNING = "⚠ Не всички търсени редове са извадени"
+KEY_WARNING = "⚠ Ключът не е махнат както трябва"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -70,22 +74,30 @@ class _ListCheck:
     def _wrong(self, now: list[str]) -> list[str]:
         raise NotImplementedError
 
-    def _lines(self) -> list[tuple[int, str]]:
+    def hint(self) -> str:
+        raise NotImplementedError
+
+    def _text(self) -> str:
         from genesis_agent import sandbox
         try:
             if not self._path.is_file() or self._path.stat().st_size > _MAX_BYTES or sandbox.file_secret_reason(self._path):
-                return []
-            text = self._path.read_text(encoding="utf-8")
+                return ""
+            return self._path.read_text(encoding="utf-8")
         except (OSError, ValueError):
-            return []
-        return [(i, ln.strip()) for i, ln in enumerate(text.splitlines(), 1) if ln.strip()]
+            return ""
+
+    def _lines(self) -> list[tuple[int, str]]:
+        return [(i, ln.strip()) for i, ln in enumerate(self._text().splitlines(), 1) if ln.strip()]
 
     def _ready(self, limit: int = _READY_LINES) -> str:
         """Готовият запис. Само „остават: Ана | Боян“ не стигаше: първо преписваше стария
         файл и после премисляше до 80 s (жив qwen3:4b, 2027-01-01)."""
+        from genesis_agent.notifier import redact
         if len(self._expected) > limit or any(len(ln) > 200 for ln in self._expected):
             return ""
-        return f"Прати точно това:\n[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
+        body = "\n".join(self._expected)
+        # READ_FILE скрива ключове и пароли; готовият запис не бива да ги издава.
+        return "" if redact(body) != body else f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
 
     def wrong(self) -> str:
         """Какво не е наред във файла сега; "" — всичко е, както трябва."""
@@ -226,3 +238,86 @@ class ExtractCheck(_ListCheck):
         extra = [ln for ln in now if ln in self._others]
         return ([f"липсват {len(lost)} от {len(self._expected)} реда с {self._word}, напр. {lost[0][:80]}"] if lost else []) \
             + ([f"има и редове без {self._word}, напр. {extra[0][:80]}"] if extra else [])
+
+
+_KEY_ASK = re.compile(r"\b(?:(?:пре)?махни|изтрий|remove|delete|drop)\s+(?:(?:ключа|полето|настройката|реда|the|key|field|setting)\s+){0,2}"
+                      r"[\"'`„“]?(?P<k>[^\W\d][\w-]*)[\"'`“”]?\s+(?:от|from|in|в)\b", re.IGNORECASE)
+_KEY_TOP = re.compile(r"най-?горн\w*|главн\w*\s+ниво|top[- ]level|\broot\b", re.IGNORECASE)
+_KEY_OTHER = re.compile(r"\b(?:смени|промени|добави|направи|напиши|преименувай|функци\w*|скрипт\w*|всички|всеки|навсякъде|стойност\w*|"
+                        r"change|set|add|rename|write|function|script|all|every|everywhere|value)\b", re.IGNORECASE)
+
+
+class KeyCheck(_ListCheck):
+    """„Махни debug от config.json“: ключът го няма, а останалото е същото.
+
+    Жив qwen3:4b, 2027-01-01: смени го на false и отговори „успешно изтрит“, ok:true."""
+
+    warn = KEY_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        request = request or ""
+        names = list(dict.fromkeys(_FILE.findall(request)))
+        asked = _KEY_ASK.search(request)
+        if len(names) != 1 or not names[0].lower().endswith(".json") or not asked or _KEY_OTHER.search(request):
+            return
+        self._path, self._key = root / names[0], asked["k"]
+        text = self._text()
+        try:
+            data = json.loads(text)
+            holders = list(self._holders(data))
+            # Един ключ на две места без „най-горното ниво“: не се знае кой.
+            holder = data if _KEY_TOP.search(request) else holders[0] if len(holders) == 1 else None
+            if not isinstance(holder, dict) or self._key not in holder:
+                return
+            del holder[self._key]
+        except (ValueError, RecursionError):
+            return
+        self._want = data
+        self._expected = self._without_line(text) or json.dumps(data, ensure_ascii=False, indent=2).splitlines()
+        self.name = names[0]
+
+    def _holders(self, node: object) -> Iterator[dict[str, object]]:
+        if isinstance(node, dict):
+            if self._key in node:
+                yield node
+            for value in node.values():
+                yield from self._holders(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from self._holders(value)
+
+    def _without_line(self, text: str) -> list[str]:
+        """Същият файл без един ред, за да остане подредбата му; [] — ключът не е на свой ред."""
+        rows = text.splitlines()
+        for i, row in enumerate(rows):
+            if not row.lstrip().startswith(json.dumps(self._key, ensure_ascii=False)):
+                continue
+            left = rows[:i] + rows[i + 1:]
+            last = left[:i - 1] + [left[i - 1].rstrip().removesuffix(",")] + left[i:] if i else left
+            for candidate in (left, last):
+                try:
+                    if json.loads("\n".join(candidate)) == self._want:
+                        return candidate
+                except ValueError:
+                    continue
+        return []
+
+    def hint(self) -> str:
+        """Преди хода, само за локален модел; "" — няма такава заявка."""
+        return f"\n\n(Махни целия ключ {self._key} от {self.name}, не само стойността му.)" if self.name else ""
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        try:
+            now = json.loads(self._text())
+        except (ValueError, RecursionError):
+            return f"{self.name} — не е валиден JSON"
+        if now == self._want:
+            return ""
+        still = sum(1 for _ in self._holders(now)) > sum(1 for _ in self._holders(self._want))
+        return f"{self.name} — " + (f"ключът {self._key} още е вътре" if still else f"сменено е и друго освен {self._key}")
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck)
