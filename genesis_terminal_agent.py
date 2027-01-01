@@ -2399,6 +2399,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     continue
                 if not _planning and _unchanged.due(response, asked=_claim_retries > 0):
                     ui.warn(f"{_unchanged.name} е същият — казвам му да направи промяната.")
+                    _claim_retries += 1         # едно питане стига: това е по-конкретното
                     messages.append({"role": "system", "content": _unchanged.note()})
                     with ui.thinking("Правя промяната…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
