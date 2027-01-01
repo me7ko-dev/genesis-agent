@@ -1180,6 +1180,18 @@ def _insert_point(tree: list[ast.stmt], lines: list[str]) -> int:
     return len(lines) - (lines[-1] == "")
 
 
+def _needed_on_load(node: ast.stmt) -> set[str]:
+    """Имената, които трябва да ги има още докато файлът се чете: анотации, декоратори, бази."""
+    parts: list[ast.expr | None] = [*getattr(node, "decorator_list", [])]
+    if isinstance(node, ast.ClassDef):
+        parts += [*node.bases, *(k.value for k in node.keywords)]
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        every = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x)]
+        parts += [*(x.annotation for x in every), *a.defaults, *a.kw_defaults, node.returns]
+    return {n.id for p in parts if p is not None for n in ast.walk(p) if isinstance(n, ast.Name)}
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
@@ -1223,6 +1235,12 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
             # `def m(self)` най-отгоре е метод на някой клас — не се знае на кой.
             first_arg = next((a.arg for a in n.args.args), "") if not isinstance(n, ast.ClassDef) else ""
             if not same and theirs and first_arg not in ("self", "cls"):
+                # Нужен е на по-горна функция още при четенето (`def dist(p: Point)`): отива над нея.
+                # Най-долу файлът гърмеше с NameError при всеки import (жив qwen3:4b, 2027-01-01).
+                needs = {_bound_name(m) for m in mine if isinstance(m, _DEFS) and n.name in _needed_on_load(m)}
+                if above := [_first_line(t) for t in theirs if isinstance(t, _DEFS) and t.name in needs]:
+                    swaps.append((min(above), min(above) - 1, [*text, "", ""]))
+                    continue
                 added += ["", "", *text]
                 continue
         if len(same) != 1 or type(same[0]) is not type(n):
@@ -1253,7 +1271,7 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
         at = _insert_point(theirs, lines)
         swaps.append((at + 1, at, added))
     # Два израза на един ред (`a = 1; b = 2`) не се делят по редове.
-    swaps.sort(key=lambda w: w[0])
+    swaps.sort(key=lambda w: w[:2])
     if any(a[1] >= b[0] for a, b in itertools.pairwise(swaps)):
         return None
     if imports:

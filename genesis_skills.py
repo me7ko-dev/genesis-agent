@@ -1568,13 +1568,56 @@ def _not_imported_in_command(command: str, output: str) -> str:
     Жив qwen3:4b, 2027-01-01: от NameError извади „средата не може да пуска Python“."""
     name = re.search(r"NameError: name '(\w+)' is not defined", output or "")
     start = re.match(r"""(\s*python[\d.]*\s+-c\s+)(["'])(?=\S)""", command)
-    if not name or not start or not (module := _only_module_with(name[1], (Path(_WORKSPACE),))):
+    if not name or not start:
         return ""
-    fixed = f"{start[0]}from {module} import {name[1]}; {command[start.end():]}"
+    frames = re.findall(r'File "([^"]+)", line (\d+)', output)
+    if frames and frames[-1][0] != "<string>":
+        return _defined_too_late(Path(frames[-1][0]), name[1], int(frames[-1][1]))
+    if module := _only_module_with(name[1], (Path(_WORKSPACE),)):
+        line, where = f"from {module} import {name[1]}", f"`{name[1]}` е в {module}.py"
+    elif (Path(_WORKSPACE) / f"{name[1]}.py").is_file():
+        line, where = f"import {name[1]}", f"`{name[1]}` е файлът {name[1]}.py"
+    elif line := _import_used_by(name[1], command):
+        where = f"`{name[1]}` не е внесен в командата"
+    else:
+        return ""
+    fixed = f"{start[0]}{line}; {command[start.end():]}"
     # `import x; for …` не е валиден Python — тогава само импортът.
     whole = "\n" not in command and not re.match(r"(?:for|while|if|with|def|class|try|async)\b", command[start.end():])
-    return f"⚠ `{name[1]}` е в {module}.py, липсва импортът. " \
-        + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: from {module} import {name[1]}")
+    return f"⚠ {where}, липсва импортът. " + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: {line}")
+
+
+def _defined_too_late(path: Path, name: str, row: int) -> str:
+    """NameError в самия файл: името стои по-надолу. „Липсва импортът“ пращаше
+    `from point import Point` три пъти, докато времето изтече (жив qwen3:4b, 2027-01-01)."""
+    try:
+        if not path.resolve().is_relative_to(Path(_WORKSPACE).resolve()) or sandbox.file_secret_reason(path):
+            return ""
+        at = next((n.lineno for n in ast.parse(read_text_any(path)).body
+                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name), 0)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return ""
+    return (f"⚠ `{name}` се ползва в {path.name} на ред {row}, а е дефиниран по-надолу, на ред {at}. "
+            f"Премести го над ред {row}.") if at > row else ""
+
+
+def _import_used_by(name: str, command: str) -> str:
+    """Вносът на `name` от файла, който командата пробва (`date` за d.age)."""
+    for module in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", command)):
+        path = Path(_WORKSPACE) / f"{module}.py"
+        try:
+            if not path.is_file() or sandbox.file_secret_reason(path):
+                continue
+            tree = ast.parse(read_text_any(path))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            continue
+        for n in tree.body:
+            if isinstance(n, (ast.Import, ast.ImportFrom)) and not getattr(n, "level", 0):
+                for a in n.names:
+                    if (a.asname or a.name) == name:
+                        n.names = [a]
+                        return ast.unparse(n)
+    return ""
 
 
 def _copied_in_command(command: str) -> str:
