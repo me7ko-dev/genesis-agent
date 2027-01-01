@@ -2276,8 +2276,9 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         file = _resolve_noted(path.strip(), redirect=False)[0]
         if path.strip() and file.is_file() and file.resolve() not in _PARTLY_SEEN and _unseen_reason(file):
             # Измислен нов main.py, непрочетен: четири пъти пращаше същото (жив qwen3:4b, 2027-01-01).
-            return (f"Файлът не е прочетен (или е сменен след това) и НЕ Е ПРОМЕНЕН. Първо виж какво има в него: [READ_FILE: {path.strip()}] — "
-                    f"после прати само сменените редове (стар текст, {_EDIT_SEPARATOR}, нов текст).")
+            return (f"Липсва разделителят {_EDIT_SEPARATOR}, а файлът не е прочетен (или е сменен след това). ФАЙЛЪТ НЕ Е "
+                    f"ПРОМЕНЕН. Първо виж какво има в него: [READ_FILE: {path.strip()}] — после прати пак:\n"
+                    f"[EDIT_FILE: {path.strip()}]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}")
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")

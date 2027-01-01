@@ -741,6 +741,15 @@ class _Timeline:
     def __str__(self) -> str:
         return "\n".join(f"{t:7.3f} s  {what}" for t, what in self.rows)
 
+    def after_stop(self) -> tuple[float, float, float, int]:
+        """(Стоп, кога командата се върна, колко трая снимката след нея, колко git процеса)."""
+        at = next(i for i, (_, what) in enumerate(self.rows) if what == "Стоп")
+        later = self.rows[at + 1:]
+        killed = next(t for t, what in later if what.startswith("sandbox._run върна"))
+        label = "снимка за /undo след командата — "
+        snapshot = sum(float(what.removeprefix(label).split()[0]) for _, what in later if what.startswith(label))
+        return self.rows[at][0], killed, snapshot, sum(what.startswith("git ") for _, what in later)
+
     def watch(self, monkeypatch) -> None:
         import os
 
@@ -823,10 +832,18 @@ def _stop_a_running_sleep(monkeypatch, tmp_path, timeline: _Timeline) -> tuple[f
 
 def test_the_phone_stop_interrupts_a_running_command(monkeypatch, tmp_path) -> None:
     """Одит 2026-10-11: ■ на телефона не стигаше до работеща команда — ходът
-    свърши 7.1 s след Стоп, `sleep 8` довърши с rc=0."""
+    свърши 7.1 s след Стоп, `sleep 8` довърши с rc=0.
+
+    Windows CI 2027-01-01 (job 164766095116): 3.02 s, от които 2.50 s снимката за /undo
+    (един `git write-tree` 2.08 s, иначе 0.09) — командата беше спряна за 0.47 s. Снимката
+    трябва (пази какво е сменила спряната команда), а колко е бавен дискът на чуждата машина
+    не е наше: мери се всичко без нея, а за нея — колко git процеса са, не секундите."""
     timeline = _Timeline()
     took, session = _stop_a_running_sleep(monkeypatch, tmp_path, timeline)
-    assert took < 3, f"ходът свърши {took:.2f} s след Стоп:\n{timeline}"
+    stop, killed, snapshot, gits = timeline.after_stop()
+    assert killed - stop < 3, f"командата спря {killed - stop:.2f} s след Стоп:\n{timeline}"
+    assert took - snapshot < 3, f"ходът свърши {took:.2f} s след Стоп, снимката — {snapshot:.2f}:\n{timeline}"
+    assert gits <= 4 and took < 7, timeline
     tools = [e for e in session.events_after(0)["events"] if e["type"] == "tool"]
     assert tools and "Спряно от оператора" in tools[-1]["result"], timeline
 
