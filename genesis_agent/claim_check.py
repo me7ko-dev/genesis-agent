@@ -1323,6 +1323,28 @@ def wanted_file(request: str, text: str, workspace: Path) -> str:
     return ""
 
 
+_MENTIONED_FILE_RE = re.compile(r"(?<![\w./-])(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5}\b(?![/(])")
+_ADD_RE = re.compile(r"\b(?:добави|сложи|вмъкни|add|insert|append)\b", re.IGNORECASE)
+
+
+def local_hint(request: str, workspace: Path) -> str:
+    """Подсказка към самата заявка, само за локален модел; "" — няма нужда.
+
+    Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
+    (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
+    във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
+    hints = []
+    if name := wanted_file(request, "", workspace):
+        # Едното README беше писано, без app.py да е прочетен.
+        about = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != name and (workspace / f).is_file()]
+        if about:
+            hints.append(f"Първо прочети {', '.join(about[:3])}.")
+        hints.append(f"Файлът {name} се записва с [WRITE_FILE: {name}] … [END_WRITE]; текст в чата не е файл.")
+    if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
+        hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
+    return "\n\n(" + " ".join(hints) + ")" if hints else ""
+
+
 def wanted_file_nudge(name: str) -> str:
     return (f"[Система]: Заявката иска файл {name}, а такъв няма — написаното в отговора не е на диска. "
             f"Запиши го СЕГА:\n[WRITE_FILE: {name}]\nцялото съдържание\n[END_WRITE]")

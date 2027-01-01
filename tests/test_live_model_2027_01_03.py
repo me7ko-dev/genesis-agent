@@ -5,7 +5,7 @@ import json
 import pytest
 
 import genesis_skills as gs
-from genesis_agent.claim_check import WANTED_FILE_WARNING, wanted_file
+from genesis_agent.claim_check import WANTED_FILE_WARNING, local_hint, wanted_file
 
 
 @pytest.fixture
@@ -81,3 +81,28 @@ def test_the_text_in_the_chat_is_sent_to_the_file(ws, monkeypatch, capsys):
 def test_a_file_never_written_is_not_ok(ws, monkeypatch, capsys):
     code, out = _turn(monkeypatch, capsys, ["Проектът поздравява по име."] * 2)
     assert code == 1 and not out["ok"] and any(w.startswith(WANTED_FILE_WARNING) for w in out["warnings"])
+
+
+def test_the_hint_goes_with_the_request(ws):
+    (ws / "app.py").write_text("print(1)\n", encoding="utf-8")
+    hint = local_hint("Напиши README.md: какво прави app.py, подобно на other.py.", ws)
+    assert "Първо прочети app.py." in hint and "[WRITE_FILE: README.md]" in hint and "other.py" not in hint
+    assert "остават" in local_hint("В index.html смени h1 и добави под него линк.", ws)
+    for plain in ("Обясни app.py", "Махни h1 и добави линк", "Замени целия файл и добави x", "Колко добавки има?"):
+        assert local_hint(plain, ws) == ""
+
+
+def test_only_a_local_model_gets_the_hint(ws, monkeypatch, capsys):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    seen = []
+
+    def ask(messages, tools=None):
+        seen.append(str([m for m in messages if m["role"] == "user"][-1]["content"]))
+        return "Готово е.", None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    for local in ("1", "0"):
+        monkeypatch.setenv("GENESIS_LOCAL_ONLY", local)
+        headless.run(["добави линк в менюто", "--output-format", "json"])
+    capsys.readouterr()
+    assert "остават" in seen[0] and "остават" not in seen[-1]
