@@ -840,6 +840,21 @@ def unescaped_json(text: str) -> str:
     return fixed
 
 
+_TOKEN_RE = re.compile(r"[^\W\d]\w*|\d+|[^\w\n]|\n")
+
+
+def only_renamed(new: str, source: str) -> bool:
+    """Същият файл, в който е сменено точно едно име, и то навсякъде."""
+    was, now = _TOKEN_RE.findall(source.strip()), _TOKEN_RE.findall(new.strip())
+    if len(was) != len(now):
+        return False
+    pairs = {(a, b) for a, b in zip(was, now) if a != b}
+    if len(pairs) != 1:
+        return False
+    old, fresh = next(iter(pairs))
+    return old.isidentifier() and fresh.isidentifier() and old not in now and fresh not in was
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
@@ -851,6 +866,10 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
     if json_file:
         new = unescaped_json(new) or new
+    # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
+    # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
+    if only_renamed(new, source):
+        return source, new + ("\n" if source.endswith("\n") else "")
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \

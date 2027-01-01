@@ -380,12 +380,14 @@ def run(argv: list[str]) -> int:
         RED_TESTS_WARNING,
         REFUSED_EDIT_WARNING,
         UNRUN_TAG_WARNING,
+        WANTED_FILE_WARNING,
     )
     red = next((w for w in ui.warnings if w.startswith(RED_TESTS_WARNING)), "")
     # „Работи“ срещу паднало пускане на кода (2026-11-05) — същото: неуспех.
     crashed = next((w for w in ui.warnings if w.startswith(RED_RUN_WARNING)), "")
     phantom = next((w for w in ui.warnings if w.startswith(
-        (MISSING_FILE_WARNING, REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING, UNRUN_TAG_WARNING))), "")
+        (MISSING_FILE_WARNING, REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING, UNRUN_TAG_WARNING,
+         WANTED_FILE_WARNING))), "")
     failed = bool(error or cut or red or crashed or phantom) or not answer.strip() or \
         answer.lstrip().startswith(("[Грешка", "Error:"))
     code = 130 if error.startswith("прекъснато") else (3 if ui.question and not failed else

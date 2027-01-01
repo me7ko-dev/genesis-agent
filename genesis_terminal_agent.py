@@ -2088,6 +2088,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _refused = claim_check.RefusedEdits()
     # Редове, изчезнали при редакция, без някой да ги е искал (2027-01-01).
     _lost = claim_check.LostLines(user_input)
+    _file_asked = False     # веднъж: поисканият файл го няма (claim_check.wanted_file)
     # Тест отпреди хода, отслабен в него (code_check, 2026-11-05).
     _test_edit = _TestEditCheck(user_input, Path(genesis_skills._WORKSPACE).resolve())
     # Приемни тестове само от заявката (genesis_agent.acceptance): с безплатен
@@ -2375,6 +2376,16 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Проверявам…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                # След подканите за обещание и твърдение: те назовават същото по-точно.
+                _wanted = "" if _planning else claim_check.wanted_file(
+                    user_input, response, Path(genesis_skills._WORKSPACE))
+                if _wanted and not (_file_asked or _promise_retries or _claim_retries):
+                    _file_asked = True
+                    ui.warn(f"Поисканият {_wanted} го няма — казвам му да го запише.")
+                    messages.append({"role": "system", "content": claim_check.wanted_file_nudge(_wanted)})
+                    with ui.thinking("Записвам файла…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
                 _red_rc = claim_check.green_claim_after_red(_unsupported, _executed)
                 if _red_rc:
                     ui.warn(f"{claim_check.RED_TESTS_WARNING} (rc={_red_rc}).")
@@ -2385,6 +2396,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _unsupported, response, _executed, Path(genesis_skills._WORKSPACE))
                 if _phantom:
                     ui.warn(f"{claim_check.MISSING_FILE_WARNING}: «{_phantom}»")
+                elif _wanted:
+                    ui.warn(f"{claim_check.WANTED_FILE_WARNING}: {_wanted}")
                 _idle = "" if _phantom else claim_check.nothing_done(_unsupported, _executed)
                 if _idle:
                     ui.warn(f"{claim_check.NOTHING_DONE_WARNING}: «{_idle}»")
