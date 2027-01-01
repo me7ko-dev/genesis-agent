@@ -366,6 +366,9 @@ def _did_you_mean(path: Path, *, limit: int = 3) -> str:
     """
     import difflib
     import os
+    if ".git" in path.parts:
+        from genesis_agent.claim_check import GIT_COMMANDS
+        return f" Папката .git не се чете като файлове: {GIT_COMMANDS}."
     found: list[str] = []
     try:
         ws = _WORKSPACE.resolve()
@@ -2005,6 +2008,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     и файлът излизаше повреден с ✓ (мерено). Няколко разделителя: истинският
     е единственият сам на ред; ако няма точно един такъв — отказ, без запис.
     """
+    # Интервали след самия таг: „+  “ влизаше като първи ред на calc.py.
+    body = re.sub(r"\A[ \t]+(?=\r?\n)", "", body)
     # Всеки ред с два интервала накрая е Markdown пренос (жив qwen3:4b, 2027-01-01:
     # „TIMEOUT = 30  “ отиваше във файла; при CSV — от 2026-12-31).
     filled = [ln for ln in body.splitlines() if ln.strip()]
@@ -2826,7 +2831,7 @@ def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, in
             # Само един и само отпред; краят на файла остава какъвто е написан.
             actions.append((start, kind, partial(
                 _safe_tool, "WRITE_FILE", _tool_write_file, cand.path,
-                cand.body.removeprefix("\r\n").removeprefix("\n"))))
+                re.sub(r"\A[ \t]+(?=\r?\n)", "", cand.body).removeprefix("\r\n").removeprefix("\n"))))
         elif isinstance(cand, _Block):
             # SEARCH/REPLACE вместо нашия разделител (Aider, Cline — 2026-12-30):
             # всеки блок е отделна редакция със свой резултат.

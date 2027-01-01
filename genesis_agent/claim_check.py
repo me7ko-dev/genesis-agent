@@ -1324,7 +1324,31 @@ def wanted_file(request: str, text: str, workspace: Path) -> str:
 
 
 _MENTIONED_FILE_RE = re.compile(r"(?<![\w./-])(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5}\b(?![/(])")
+_GIT_ASK_RE = re.compile(r"\b(?:git|ком+ит\w*|commit\w*|diff)\b|\bкакво\s+(?:промених\b|смених\b|(?:съм|сме|е|беше)\s"
+                         r"[^.?!\n]{0,15}?(?:смен|промен)(?:ил\w*|ен[ао]?|ени|ян\w*|[ао])\b)|\bwhat\s+(?:did\s+i|have\s+i|has)\s+change", re.IGNORECASE)
+_CODE_ASK_RE = re.compile(r"\b(?:поправи|оправи|функци\w*|клас\w*|модул\w*|fix|function|class|implement\w*)\b", re.IGNORECASE)
+_WRITE_TESTS_RE = re.compile(r"\b(?:напиши|добави|създай|направи|write|add|create)\s+(?:\w+\s+){0,2}?"
+                             r"(?:тест(?:ове)?|(?:unit\s+)?tests?)\b", re.IGNORECASE)
+_COUNT_LINES_RE = re.compile(r"\b(?:бро[йяи]\w*|преброй\w*)\s+(?:\w+\s+){0,2}?ред(?:а|ове|овете)?\b"
+                             r"|\bcount\w*\s+(?:\w+\s+){0,2}?lines?\b|\blines?\s+count", re.IGNORECASE)
+GIT_COMMANDS = "[RUN_CMD: git status --short] и [RUN_CMD: git diff HEAD] (история: [RUN_CMD: git log --oneline -5])"
 _ADD_RE = re.compile(r"\b(?:добави|сложи|вмъкни|add|insert|append)\b", re.IGNORECASE)
+
+
+def _option_hint(request: str, workspace: Path) -> list[str]:
+    """Нова `--опция` за скрипт, който чете sys.argv направо."""
+    from genesis_agent.code_check import OPTION_RE, option_recipe
+    options = OPTION_RE.findall(request)
+    if not options or not _ADD_RE.search(request):
+        return []
+    for name in _MENTIONED_FILE_RE.findall(request):
+        try:
+            source = (workspace / name).read_text(encoding="utf-8", errors="replace") if name.endswith(".py") else ""
+        except OSError:
+            continue
+        if "sys.argv" in source and "argparse" not in source and options[0] not in source:
+            return [f"Опцията чети с {option_recipe(options[0])}."]
+    return []
 
 
 def local_hint(request: str, workspace: Path) -> str:
@@ -1342,6 +1366,17 @@ def local_hint(request: str, workspace: Path) -> str:
         hints.append(f"Файлът {name} се записва с [WRITE_FILE: {name}] … [END_WRITE]; текст в чата не е файл.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
+    hints += _option_hint(request or "", workspace)
+    if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
+        # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.
+        hints.append("Редовете на текст са len(text.splitlines()).")
+    if _GIT_ASK_RE.search(request or "") and (workspace / ".git").exists():
+        # „Какво съм променил“ → четеше измислени .git/commits/main и „нямам достъп“.
+        hints.append(f"Промените се виждат с {GIT_COMMANDS}.")
+    if _WRITE_TESTS_RE.search(request or "") and not _CODE_ASK_RE.search(request or ""):
+        # Сгреши очакваното в своя тест и три рунда „поправяше“ верния код.
+        hints.append("Ако твой нов тест падне, сметни пак очакваното и поправи теста; кода не го променяй — "
+                     "ако наистина е грешен, кажи го.")
     return "\n\n(" + " ".join(hints) + ")" if hints else ""
 
 

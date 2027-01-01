@@ -855,6 +855,13 @@ def only_renamed(new: str, source: str) -> bool:
     return old.isidentifier() and fresh.isidentifier() and old not in now and fresh not in was
 
 
+def _top_names(source: str) -> set[str]:
+    try:
+        return {n.name for n in ast.parse(source).body if isinstance(n, _DEFS)}
+    except (ValueError, SyntaxError, RecursionError):
+        return {"?"}        # счупен източник: не се знае какво би изчезнало
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
@@ -892,7 +899,10 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
             kept += b - a
         elif op in ("delete", "replace") and b - a > d - c and not only_cut:
             return None
-    if kept * 2 < len(was):
+    if kept * 2 < len(was) and not (python and len(was) <= 12 and len(now) >= len(was) and kept
+                                    and _top_names(source) <= _top_names(new)):
+        # Изключението: скрипт от 3 реда, на който почти всеки ред е нов (жив
+        # qwen3:4b, 2027-01-01: --reverse — три отказа и кръг до края на хода).
         return None
     return source, new + ("\n" if source.endswith("\n") else "")
 
