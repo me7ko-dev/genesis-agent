@@ -908,6 +908,8 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
         if ok and detail:
             lint_note = _autofix_note(content, detail)
             content = detail
+        elif not ok and not exact and (with_import := _with_test_import(path, content, detail)):
+            content, lint_note = with_import
         elif not ok:
             lint_note = f"\n{detail}"
         lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content) + self_division(content) \
@@ -1460,7 +1462,8 @@ def _tool_run_cmd(arg: str) -> str:
     if err:
         parts.append("stderr:\n" + err[:2000])
     hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err) \
-        or ("" if res.ok else _missing_sqlite_hint(command) or _not_imported_in_command(command, err)) or _copied_in_command(command)
+        or ("" if res.ok else _missing_sqlite_hint(command) or _not_imported_in_command(command, err)
+                              or _too_many_args(command, err)) or _copied_in_command(command)
     if hint:
         parts.append(hint)
     if res.ok and not (out + err).strip():
@@ -1545,6 +1548,32 @@ def _where_defined(path: Path, note: str, code: str = "") -> str:
     return "\n" + "\n".join(lines[:8]) if lines else ""
 
 
+def _with_test_import(path: Path, code: str, detail: str) -> tuple[str, str] | None:
+    """Тест без вноса на това, което проверява: (с вноса, бележка).
+
+    Жив qwen3:4b, 2027-01-01: бележката „добави отгоре: from fl import flatten“ струваше
+    цял нов запис на теста — 58 s. Само ако липсват единствено вносове от съседен файл."""
+    from genesis_agent.code_check import is_test_file
+    if not is_test_file(path.name) or set(re.findall(r"\b[A-Z]{1,4}\d{3}\b", detail)) != {"F821"}:
+        return None
+    lines = re.findall(r"добави отгоре: (from \w+ import \w+)", _where_defined(path, detail, code))
+    if len(lines) != len(set(re.findall(r"Undefined name `(\w+)`", detail))) or not lines:
+        return None
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    at, rows = 0, code.split("\n")
+    for i, n in enumerate(body):
+        if (i == 0 and isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)) \
+                or isinstance(n, ast.ImportFrom) and n.module == "__future__":
+            at = n.end_lineno or n.lineno
+    while at < len(rows) and not rows[at].strip():
+        at += 1
+    gap = [] if rows[at].startswith(("import ", "from ")) else ["", ""]
+    return "\n".join([*rows[:at], *lines, *gap, *rows[at:]]), f"\n(добавен е липсващият внос: {'; '.join(lines)})"
+
+
 def _only_module_with(name: str, folders: tuple[Path, ...], skip: Path | None = None) -> str:
     """Единственият модул (не тест) в папките, който дефинира `name`; "" — няма или са няколко."""
     from genesis_agent.code_check import is_test_file
@@ -1585,6 +1614,32 @@ def _not_imported_in_command(command: str, output: str) -> str:
     # `import x; for …` не е валиден Python — тогава само импортът.
     whole = "\n" not in command and not re.match(r"(?:for|while|if|with|def|class|try|async)\b", command[start.end():])
     return f"⚠ {where}, липсва импортът. " + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: {line}")
+
+
+def _too_many_args(command: str, output: str) -> str:
+    """`flatten([[1, 2], [3]], [4])` при flatten(xs): списъкът е без външните си скоби.
+
+    Жив qwen3:4b, 2027-01-01: от TypeError извади „модулът не се поддържа в средата“ и тръгна
+    да преименува fl.py на fl.py — до края на времето."""
+    name = re.search(r"TypeError: (\w+)\(\) takes 1 positional argument but (\d+) were given", output or "")
+    start = re.match(r"""(\s*python[\d.]*\s+-c\s+)(["'])(?P<code>.*)\2\s*$""", command)
+    module = _only_module_with(name[1], (Path(_WORKSPACE),)) if name and start else ""
+    if not name or not start or not module:
+        return ""
+    try:
+        made = next(n for n in ast.parse(read_text_any(Path(_WORKSPACE) / f"{module}.py")).body
+                    if isinstance(n, ast.FunctionDef) and n.name == name[1])
+        code = start["code"]
+        calls = [n for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Call) and len(n.args) == int(name[2]) and not n.keywords
+                 and (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) == name[1]]
+    except (OSError, StopIteration, SyntaxError, ValueError, RecursionError):
+        return ""
+    said = f"⚠ {module}.py: {name[1]}({ast.unparse(made.args)}) приема един аргумент, а командата подава {name[2]}. Файлът е наред."
+    if len(calls) != 1 or not any(isinstance(a, ast.List) for a in calls[0].args) or not code.isascii():
+        return said
+    first, last = calls[0].args[0].col_offset, calls[0].args[-1].end_col_offset or 0
+    fixed = f"{start[1]}{start[2]}{code[:first]}[{code[first:last]}]{code[last:]}{start[2]}"
+    return f"{said} Ако е един списък, липсват външните му скоби. Пусни точно: [RUN_CMD: {fixed}]"
 
 
 def _defined_too_late(path: Path, name: str, row: int) -> str:
@@ -2349,11 +2404,16 @@ _SIMPLE_ARG = r"(?:[^\[\]]|" + _BRACKETS + r")"
 # Some models end RUN_CMD/RUN_BG with [END_CMD], especially after a heredoc.
 # Try the ordinary closer first. The fallback stops before a file or skill block.
 _COMMAND_ARG = r"(?:(?!(?a:\[(?:END_CMD\]|(?:WRITE_FILE|EDIT_FILE|USE_SKILL):)))" + _SIMPLE_ARG + r")"
+# Кавичките в `python -c "…"` казват къде свършва командата и когато скобите вътре не излизат:
+# `print(f([1, [2]], 7]]))` не се разпознаваше като таг и моделът не виждаше грешката си
+# (жив qwen3:4b, 2027-01-01, три еднакви опита).
+_QUOTED_ARG = r"""python[\d.]*[ \t]+-c[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')"""
 _SIMPLE_RE = re.compile(
     r"\[(?P<tool>(?a:(?P<command>RUN_CMD|RUN_BG)|READ_FILE|WEB_SEARCH|LIST_DIR|DELEGATE|RESEARCH|"
     r"BROWSE|ASK_USER|SEARCH_CODE|REPO_MAP|GLOB|BROWSER_CLICK|BROWSER_TYPE|REMEMBER|"
     r"TASK_ADD|TASK_UPDATE|TASK_LIST|BG_OUTPUT|BG_KILL|MCP|EXPLORE|WEB_FETCH|AGENT|TODO_WRITE|VIEW_IMAGE)):"
-    rf"\s*(?:(?P<arg>{_SIMPLE_ARG}+)\]"
+    rf"\s*(?:(?(command)(?P<quoted_arg>{_QUOTED_ARG})\]|(?!))"
+    rf"|(?P<arg>{_SIMPLE_ARG}+)\]"
     rf"|(?(command)(?P<command_arg>{_COMMAND_ARG}+)\[(?a:END_CMD)\]|(?!)))",
     re.IGNORECASE,
 )
@@ -2780,7 +2840,7 @@ def _xml_tag(tool: str, value: str, slots: list[str] | None) -> str:
     if slots is None or tool not in _SIMPLE_DISPATCH:
         return tag
     m = _SIMPLE_RE.fullmatch(tag)
-    if m and m.group("arg") == value.lstrip():
+    if m and value.lstrip() in (m["arg"], m["quoted_arg"]):
         return tag
     slots.append(value)
     return f"[{tool}: \x00{len(slots) - 1}\x00]"
@@ -2844,7 +2904,7 @@ def _normalize_xml_tool_calls(text: str, slots: list[str] | None = None) -> str:
         if re.search(tag, original):
             return ""
         if tool in {"RUN_CMD", "RUN_BG"} and any(
-            match["tool"].upper() == tool and match["command_arg"] == arg
+            match["tool"].upper() == tool and arg in (match["command_arg"], match["quoted_arg"])
             for match in _SIMPLE_RE.finditer(original)
         ):
             return ""
@@ -3173,7 +3233,7 @@ def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, in
         if _inside_block(m.start()) or _quoted(m.start()):
             continue
         tool = m.group("tool").upper()
-        arg = m["arg"] if m["arg"] is not None else m["command_arg"]
+        arg = next(a for a in (m["quoted_arg"], m["arg"], m["command_arg"]) if a is not None)
         slot = _XML_SLOT_RE.fullmatch(arg.strip())
         if slot and int(slot.group(1)) < len(slots):
             arg = slots[int(slot.group(1))]     # дословната XML стойност (виж _xml_tag)

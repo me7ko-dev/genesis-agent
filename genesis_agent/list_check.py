@@ -27,8 +27,9 @@ TIDY_WARNING = "⚠ Файлът не е изчистен както трябв�
 MOVED_WARNING = "⚠ Файлът не е преместен докрай"
 COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
 IMPORT_WARNING = "⚠ Неизползваните import-и не са махнати"
+SECTION_WARNING = "⚠ Разделът не е където се иска"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
-            MOVED_WARNING, IMPORT_WARNING)
+            MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -696,5 +697,72 @@ class ImportCheck(_ListCheck):
         return f"{self.name} — още се внасят, без да се ползват: {', '.join(left)}" if left else ""
 
 
+_TITLE = r"(?:[„\"“'«`](?P<{0}q>[^„“”\"'»`\n]{{1,60}})[“”\"'»`]|(?P<{0}>\w+))"
+_SECTION_ASK = re.compile(
+    r"\b(?:раздел(?:а|ът)?|секция(?:та)?|section)\s+(?:called\s+|named\s+|на\s+име\s+)?" + _TITLE.format("a") + r"(?:\s+(?:в|in)\s+[\w./-]+)?\s+"
+    r"(?P<where>след|преди|after|before)\s+(?:раздел(?:а)?\s+|секция(?:та)?\s+|the\s+)?" + _TITLE.format("b"), re.IGNORECASE)
+
+
+class SectionCheck(_ListCheck):
+    """„Добави раздел „Употреба“ след „Инсталация““. Жив qwen3:4b, 2027-01-01: сложи го най-накрая,
+    след „Лиценз“, и каза „успешно добавен“. Написаното от модела не се пипа — само мястото му."""
+
+    warn = SECTION_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".md", ".markdown"))))
+        m = _SECTION_ASK.search(request or "")
+        if len(names) != 1 or not m:
+            return
+        self._path = root / names[0]
+        self._title, self._near = (m["aq"] or m["a"]).strip(), (m["bq"] or m["b"]).strip()
+        self._after = m["where"].lower() in ("след", "after")
+        heads = self._heads(self._text().splitlines())
+        if sum(t == self._near.casefold() for _, _, t in heads) == 1 and not any(t == self._title.casefold() for _, _, t in heads):
+            self.name = names[0]
+
+    @staticmethod
+    def _heads(rows: list[str]) -> list[tuple[int, int, str]]:
+        """(ред, ниво, заглавие); `# коментар` в ``` не е заглавие."""
+        found, fenced = [], False
+        for i, row in enumerate(rows):
+            if row.lstrip().startswith(("```", "~~~")):
+                fenced = not fenced
+            elif not fenced and (m := re.match(r"(#{1,6})\s+(.+?)\s*#*\s*$", row)):
+                found.append((i, len(m[1]), m[2].strip().casefold()))
+        return found
+
+    def hint(self) -> str:
+        return ""
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        rows = self._text().splitlines()
+        heads = self._heads(rows)
+        mine = [h for h in heads if h[2] == self._title.casefold()]
+        near = [h for h in heads if h[2] == self._near.casefold()]
+        if len(mine) != 1 or len(near) != 1:
+            return ""
+
+        def end(head: tuple[int, int, str]) -> int:
+            return next((i for i, level, _ in heads if i > head[0] and level <= head[1]), len(rows))
+        a, b = mine[0][0], end(mine[0])
+        if near[0][0] in range(a, b) or a in range(near[0][0], end(near[0])):
+            return ""                       # единият е вътре в другия: подраздел
+        if (end(near[0]) == a) if self._after else (b == near[0][0]):
+            return ""
+        block = "\n".join(rows[a:b]).strip("\n").splitlines()
+        at = end(near[0]) if self._after else near[0][0]
+        rest = [*rows[:at], "\0", *rows[at:]]
+        shift = 1 if at <= a else 0
+        del rest[a + shift:b + shift]
+        place = rest.index("\0")
+        top, low = ("\n".join(part).strip("\n") for part in (rest[:place], rest[place + 1:]))
+        self._expected = "\n\n".join(p for p in (top, "\n".join(block), low) if p).splitlines()
+        return f"{self.name} — „{self._title}“ не е {'след' if self._after else 'преди'} „{self._near}“"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
-                                          TidyCheck, FileMoveCheck, ImportCheck)
+                                          TidyCheck, FileMoveCheck, ImportCheck, SectionCheck)
