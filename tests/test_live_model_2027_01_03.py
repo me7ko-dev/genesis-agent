@@ -89,7 +89,8 @@ def test_the_hint_goes_with_the_request(ws):
     assert "Първо прочети app.py." in hint and "[WRITE_FILE: README.md]" in hint and "other.py" not in hint
     assert "остават" in local_hint("В index.html смени h1 и добави под него линк.", ws)
     for plain in ("Обясни app.py", "Махни h1 и добави линк", "Замени целия файл и добави x", "Колко добавки има?"):
-        assert local_hint(plain, ws) == ""
+        hint = local_hint(plain, ws)
+        assert "остават" not in hint and "WRITE_FILE" not in hint
 
 
 def test_only_a_local_model_gets_the_hint(ws, monkeypatch, capsys):

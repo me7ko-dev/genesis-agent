@@ -21,7 +21,7 @@ def ws(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("request_text, hinted", [
     ("Какво съм променил от последния комит? Кажи накратко.", True), ("Какво е сменено днес?", True),
-    ("what did I change?", True), ("направи commit", True),
+    ("what did I change?", True),
     ("Какво е променлива?", False), ("Какво прави a.py?", False)])
 def test_changes_are_read_with_git(ws, request_text, hinted):
     assert "git diff" not in local_hint(request_text, ws)        # няма хранилище

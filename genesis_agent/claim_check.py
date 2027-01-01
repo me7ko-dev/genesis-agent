@@ -1335,6 +1335,98 @@ GIT_COMMANDS = "[RUN_CMD: git status --short] и [RUN_CMD: git diff HEAD] (ис�
 _ADD_RE = re.compile(r"\b(?:добави|сложи|вмъкни|add|insert|append)\b", re.IGNORECASE)
 
 
+_MOVE_RE = re.compile(r"\b(?:премести|изнеси|извади|отдели|move|extract)\s+(?:(?:функци\w*|клас\w*|the|function|class)\s+)*"
+                      r"`?([A-Za-z_]\w*)`?(?:\(\))?\s", re.IGNORECASE)
+
+
+def _imports_used_by(name: str, code: str) -> list[str] | None:
+    """Вносовете на файла, които функцията/класът ползва; None — няма такова име."""
+    import ast
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    found = next((n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                  and n.name == name), None)
+    if found is None:
+        return None
+    used = {n.id for n in ast.walk(found) if isinstance(n, ast.Name)}
+    return [ast.unparse(n) for n in body if isinstance(n, (ast.Import, ast.ImportFrom))
+            and {(a.asname or a.name).split(".")[0] for a in n.names} & used]
+
+
+MOVE_WARNING = "⚠ Преместването не е довършено"
+
+
+def _move_parts(request: str, workspace: Path) -> tuple[str, str, str, str, list[str]] | None:
+    """(име, откъде, накъде, кодът на „откъде“, нужните вносове) от „премести X в нов файл Y“."""
+    match = _MOVE_RE.search(request or "")
+    files = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request or "")) if f.endswith(".py")]
+    if not match or len(files) != 2:
+        return None
+    # Новият файл първо е празен, после и двата имат функцията: „от a.py в b.py“ решава.
+    tail = (request or "")[match.end():]
+    first_is_source = bool(re.match(r"\s*(?:от|from|out\s+of)\s", tail, re.IGNORECASE))
+    for source, target in ((files, files[::-1]) if first_is_source else (files[::-1], files)):
+        try:
+            code = (workspace / source).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        uses = _imports_used_by(match[1], code)
+        if uses is not None:
+            return match[1], source, target, code, uses
+    return None
+
+
+def _module(path: str) -> str:
+    return path.removesuffix(".py").replace("/", ".")
+
+
+def _move_hint(request: str, workspace: Path) -> list[str]:
+    """„Премести area в нов файл geometry.py“: написа новия файл без import math,
+    остави функцията и в стария и не стигна до вноса за 200 s (жив qwen3:4b, 2027-01-01)."""
+    parts = _move_parts(request, workspace)
+    if parts is None:
+        return []
+    name, source, target, _, uses = parts
+    needs = f" и започва с {', '.join(f'`{u}`' for u in uses)}" if uses else ""
+    return [(f"Първо прочети {source}. {name} остава само в {target}{needs}; "
+             f"в {source} на нейно място стои: from {_module(target)} import {name}")]
+
+
+def left_behind(request: str, workspace: Path) -> tuple[str, str]:
+    """(за оператора, подкана с готовите редакции), когато преместената функция я
+    има и в двата файла; ("", "") — наред е. Старата засенчва новата и програмата
+    върви, затова „изходът е същият“ не доказва нищо (жив qwen3:4b, 2 от 4)."""
+    import ast
+    parts = _move_parts(request, workspace)
+    if parts is None:
+        return "", ""
+    name, source, target, code, _ = parts
+    try:
+        there = (workspace / target).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "", ""
+    if _imports_used_by(name, there) is None:
+        return "", ""
+    body = ast.parse(code).body
+    lines = code.splitlines()
+    node = next(n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name)
+    first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    old = "\n".join(lines[first - 1:node.end_lineno])
+    line = f"from {_module(target)} import {name}"
+    have = line in lines
+    imports = [n for n in body if isinstance(n, (ast.Import, ast.ImportFrom)) and n.lineno < first]
+    edits = [(old, "" if have or imports else line)]
+    if imports and not have:
+        last = "\n".join(lines[imports[-1].lineno - 1:imports[-1].end_lineno])
+        edits.append((last, f"{last}\n{line}"))
+    ready = "\n".join(f"[EDIT_FILE: {source}]\n{a}\n---GENESIS-REPLACE-WITH---\n{b}\n[END_EDIT]" for a, b in edits)
+    note = (f"[Система]: {name} е и в {target}, и в {source}: старата засенчва новата и нищо не е преместено. "
+            f"Прати СЕГА точно това:\n{ready}")
+    return f"{name} още е и в {source}", note
+
+
 def _option_hint(request: str, workspace: Path) -> list[str]:
     """Нова `--опция` за скрипт, който чете sys.argv направо."""
     from genesis_agent.code_check import OPTION_RE, option_recipe
@@ -1357,6 +1449,7 @@ def local_hint(request: str, workspace: Path) -> str:
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
+    from genesis_agent.commit_check import asks_commit
     hints = []
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
@@ -1370,13 +1463,21 @@ def local_hint(request: str, workspace: Path) -> str:
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
         # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.
         hints.append("Редовете на текст са len(text.splitlines()).")
-    if _GIT_ASK_RE.search(request or "") and (workspace / ".git").exists():
+    hints += _move_hint(request or "", workspace)
+    commit = asks_commit(request)       # за него си има commit_check.hint
+    if not commit and _GIT_ASK_RE.search(request or "") and (workspace / ".git").exists():
         # „Какво съм променил“ → четеше измислени .git/commits/main и „нямам достъп“.
         hints.append(f"Промените се виждат с {GIT_COMMANDS}.")
     if _WRITE_TESTS_RE.search(request or "") and not _CODE_ASK_RE.search(request or ""):
         # Сгреши очакваното в своя тест и три рунда „поправяше“ верния код.
         hints.append("Ако твой нов тест падне, сметни пак очакваното и поправи теста; кода не го променяй — "
                      "ако наистина е грешен, кажи го.")
+    if not hints and not commit and len((request or "").split()) >= 5 and not any(
+            (workspace / f).is_file() for f in _MENTIONED_FILE_RE.findall(request or "")):
+        # Без посочен файл първо питаше за измислен (withdrawal.py, area.py): рунд от 8 s.
+        from genesis_skills import _few_files
+        if few := _few_files(workspace, 30):
+            hints.append(f"Файлове в проекта: {few}.")
     return "\n\n(" + " ".join(hints) + ")" if hints else ""
 
 
@@ -1399,7 +1500,7 @@ class LostLines:
     изгори 3–4 рунда по 15–30 s и пак не сложи реда (0 от 2)."""
 
     def __init__(self, request: str = "") -> None:
-        self._wanted = bool(_DELETES_RE.search(request or ""))
+        self._wanted = bool(_DELETES_RE.search(request or "") or _MOVE_RE.search(request or ""))
         self._lost: dict[str, list[str]] = {}
 
     def observe(self, result: str) -> None:
