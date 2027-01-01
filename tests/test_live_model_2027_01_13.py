@@ -198,3 +198,18 @@ def test_the_command_to_try_fits_the_function(ws, params, call):
     c = RunCheck("Поправи dsn в db.py", ws, brief=True)
     c.observe(f"[WRITE_FILE: {ws / 'db.py'}] ✓ записани 9 символа")
     assert call in c.note()
+
+
+PEOPLE = "name,city\nАна,София\nБоян,Варна\nВера,София\n"
+
+
+@pytest.mark.parametrize("ask, text, said", [
+    ("Раздели people.csv на отделни файлове по град: София.csv и Варна.csv.", PEOPLE, True),
+    ("Запиши в sofia.csv само хората от София от people.csv.", PEOPLE, True),
+    ("Split people.csv into one file per city", PEOPLE, True),
+    ("Раздели people.csv на отделни файлове по град, без заглавния ред.", PEOPLE, False),
+    ("Раздели people.csv на отделни файлове по град.", "Ана,31\nБоян,40\n", False),
+    ("Колко души има в people.csv?", PEOPLE, False), ("Сортирай people.csv по име.", PEOPLE, False)])
+def test_every_part_of_a_table_keeps_the_header(ws, ask, text, said):
+    (ws / "people.csv").write_text(text, encoding="utf-8")
+    assert ("първият ред е „name,city“" in local_hint(ask, ws)) is said
