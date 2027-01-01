@@ -1530,6 +1530,11 @@ _DELETES_RE = re.compile(r"\b(?:изтри\w*|премахн\w*|(?:из|пре)?
                          r"delet\w*|remov\w*|drop\w*|without|replac\w*|rewrit\w*)\b", re.IGNORECASE)
 
 
+def asks_removal(request: str) -> bool:
+    """Иска ли заявката нещо да изчезне — тогава изчезналите редове не са изненада."""
+    return bool(_DELETES_RE.search(request or "") or _MOVE_RE.search(request or ""))
+
+
 class LostLines:
     """Ред, изчезнал при редакция, за който нито заявката, нито отговорът говори.
 
@@ -1538,7 +1543,7 @@ class LostLines:
     изгори 3–4 рунда по 15–30 s и пак не сложи реда (0 от 2)."""
 
     def __init__(self, request: str = "") -> None:
-        self._wanted = bool(_DELETES_RE.search(request or "") or _MOVE_RE.search(request or ""))
+        self._wanted = asks_removal(request)
         self._lost: dict[str, list[str]] = {}
 
     def observe(self, result: str) -> None:

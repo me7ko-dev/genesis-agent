@@ -99,3 +99,29 @@ def test_python_lines_are_not_shuffled(ws):
     gs.parse_and_execute_tools("[READ_FILE: a.py]")
     gs.parse_and_execute_tools("[EDIT_FILE: a.py]\nprint(x)\ny = 2\nx = 1\n[END_EDIT]")
     assert (ws / "a.py").read_text(encoding="utf-8") == "x = 1\ny = 2\nprint(x)\n"
+
+
+def test_asked_removal_is_not_called_a_loss(ws, monkeypatch):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+
+    def results(request):
+        (ws / "data.csv").write_text("name,phone\nАна,0888\nБоян,0899\nВера,0877\n", encoding="utf-8")
+        replies, asked = ["[READ_FILE: data.csv]", "[EDIT_FILE: data.csv]\nname,phone\nАна,0888\nВера,0877\n[END_EDIT]"], []
+
+        def ask(messages, tools=None):
+            asked.append(str(messages[-1]["content"]))
+            return (replies.pop(0) if replies else "Сменено е."), None
+        monkeypatch.setattr(gta, "ask_genesis", ask)
+        headless.run([request, "--output-format", "json"])
+        return "\n".join(asked)
+    assert "Вече ги няма във файла: Боян,0899" in results("Оправи data.csv, нещо не е наред")
+    assert "Вече ги няма" not in results("Махни Боян от data.csv")
+
+
+@pytest.mark.parametrize("code, noted", [
+    ("def days(m):\n    return 28\nprint(days(2))", True), ("from m import days\nprint(days(2))", False),
+    ("def other(m):\n    return 28\nprint(other(2))", False)])
+def test_a_copy_inside_the_command(ws, code, noted):
+    (ws / "m.py").write_text("def days(m):\n    return 29\n", encoding="utf-8")
+    assert ("копие" in gs._copied_in_command(f'python3 -c "{code}"')) is noted

@@ -2061,6 +2061,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     messages = deque(messages)
     _commit = _CommitCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _rename = _RenameCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    if genesis_skills:
+        genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
     _dup = _DupCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _sort = _SortCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
