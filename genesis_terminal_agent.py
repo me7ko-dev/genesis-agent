@@ -2080,7 +2080,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _page_check = _PageCheck(shots=_vision_on())
     # .py, записан и непуснат след последната промяна (genesis_agent.code_check).
     # Със заявката: буквалните думи от нея („ред ОБЩО“) се сверяват с кода.
-    _run_check = _RunCheck(user_input, genesis_skills._WORKSPACE if genesis_skills else None)
+    _run_check = _RunCheck(user_input, genesis_skills._WORKSPACE if genesis_skills else None,
+                           brief=os.environ.get("GENESIS_LOCAL_ONLY") == "1")
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
