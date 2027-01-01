@@ -80,6 +80,7 @@ from genesis_agent.tool_schemas import (
     unknown_tool_names,
     whole_definition,
     whole_file,
+    whole_in_new,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -2225,6 +2226,19 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     return whole
 
 
+def _not_twice(path: str, old: str, new: str) -> tuple[str, str] | None:
+    """Целият файл на мястото на един свой ред → целият файл, не два пъти същото."""
+    file = _resolve_noted(path.strip(), redirect=False)[0]
+    try:
+        source = read_text_any(file).replace("\r\n", "\n") if path.strip() and file.is_file() else ""
+    except (OSError, ValueError):
+        return None
+    new = new.replace("\r\n", "\n")
+    if not source or _unseen_reason(file) or not whole_in_new(old.replace("\r\n", "\n"), new, source):
+        return None
+    return source, new.strip("\n") + ("\n" if source.endswith("\n") else "")
+
+
 def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     """(стар, нов) от тялото на EDIT_FILE — или защо не може.
 
@@ -2258,7 +2272,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         if not old_part.strip() and isinstance(whole := _whole_from_edit(path, new_part), tuple):
             return whole
         # Интервали след разделителя са край на неговия ред, не ред от новия текст.
-        return old_part, re.sub(r"\A[ \t]+(?=\r?\n)", "", new_part)
+        new_part = re.sub(r"\A[ \t]+(?=\r?\n)", "", new_part)
+        return _not_twice(path, old_part, new_part) or (old_part, new_part)
     own = [i for i in _find_all(body, _EDIT_SEPARATOR)
            if (i == 0 or body[i - 1] == "\n") and _closes_line(body, i + len(_EDIT_SEPARATOR))]
     if len(own) == 1:

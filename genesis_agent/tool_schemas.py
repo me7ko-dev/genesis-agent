@@ -1019,6 +1019,22 @@ def _same_rows(new: str, source: str, table: bool) -> bool:
     return want is None
 
 
+def whole_in_new(old: str, new: str, source: str) -> bool:
+    """Новият текст на редакция носи и всичко останало от файла: буквално сменен, той
+    би стоял два пъти.
+
+    Жив qwen3:4b, 2027-01-01: „добави отгоре import os“ → стар текст първият ред, нов —
+    целият db.py; `dsn` и паролата останаха удвоени, а проверките минаваха."""
+    old = old.strip("\n")
+    if not old.strip() or source.count(old) != 1:
+        return False
+    rest = [ln.strip() for ln in source.replace(old, "", 1).split("\n") if ln.strip()]
+    if sum(any(c.isalnum() for c in ln) for ln in rest) < 2:
+        return False
+    lines = iter(ln.strip() for ln in new.split("\n"))
+    return all(ln in lines for ln in rest)
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
