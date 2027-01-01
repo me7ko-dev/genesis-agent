@@ -9,6 +9,7 @@ not), and try a case per rule — harder input, the edges, input to reject.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 from collections import Counter
@@ -70,11 +71,20 @@ def _runs_python(command: str) -> bool:
 PYTHON = "python" if os.name == "nt" else "python3"
 
 
+def _is_docstring(n: ast.stmt) -> bool:
+    return isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
 
-    def __init__(self, task: str = "", root: Path | None = None) -> None:
+    def __init__(self, task: str = "", root: Path | None = None, *, brief: bool = False) -> None:
+        # brief = локален модел: след зелено пускане не се пита пак. Жив qwen3:4b на
+        # процесор, 2027-01-01: върна 800–1200 знака разсъждение за 71–110 s, без да
+        # пусне нов случай; кодът беше верен и преди това (feat, cli, csv, del).
+        self._brief = brief
+        self._ran_ok = False
         self._root = root
         self._written: dict[str, Path] = {}
         self._unrun: set[str] = set()
@@ -101,6 +111,26 @@ class RunCheck:
         names = [n for n in found if re.fullmatch(r"[\w./-]+", n)][:5]
         return f"\nЗапочни с готовите тестове: [RUN_CMD: {PYTHON} -m pytest -q {' '.join(names)}]" if names else ""
 
+    def _run_command(self) -> str:
+        """Готова команда за записания файл; `<вход>` нарочно не е валиден Python —
+        преписан буквално гърми, а `print(...)` би минал за пускане."""
+        for path in self._written.values():
+            if path.name not in self._unrun:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError, ValueError, RecursionError):
+                continue
+            funcs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")]
+            in_root = self._root is None or path.parent in (Path("."), self._root, self._root.resolve())
+            plain = all(isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign,
+                                       ast.AnnAssign)) or _is_docstring(n) for n in tree.body)
+            if funcs and plain and in_root and path.stem.isidentifier():
+                return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{funcs[-1]}(<вход>))"]'
+            if re.fullmatch(r"[\w./:\\-]+", str(path)):
+                return f"[RUN_CMD: {PYTHON} {path.name if in_root else path}]"
+        return ""
+
     def _missing_literals(self) -> str:
         texts = []
         for path in self._written.values():
@@ -125,6 +155,7 @@ class RunCheck:
             if path.suffix.lower() == ".py":
                 self._written[path.name] = path
                 self._unrun.add(path.name)
+                self._ran_ok = False
         # Пуснат = командата е тръгнала (заглавието завършва с „(rc=“;
         # отказаната от sandbox-а няма rc) и наистина пуска код (bug fix,
         # 2026-10-11). Измерено: `python -m pip install requests` и
@@ -136,8 +167,11 @@ class RunCheck:
         if (self._unrun and _RUN.match(result) and started
                 and _runs_python(command)):
             self._unrun.clear()
+            self._ran_ok = head[1].startswith("0)")
 
     def due(self) -> bool:
+        if self._brief and self._ran_ok and not self._missing_literals():
+            return False
         return bool(self._written) and not self._nudged
 
     def note(self) -> str:
@@ -147,6 +181,12 @@ class RunCheck:
         words = self._missing_literals()
         if self._unrun:
             names = ", ".join(sorted(self._unrun))
+            if self._brief:
+                tests = self._tests_command()
+                command = "" if tests else self._run_command()
+                return (f"[проверка на кода] {names}: записан(и), но НЕ пуснат(и). Пусни кода СЕГА с примерите "
+                        "от заявката — само командата, без обяснения." + tests +
+                        (f"\nНапример: {command}" if command else "") + words)
             return (f"[проверка на кода] {names}: записан(и), но НЕ пуснат(и) след последната "
                     f"промяна. Преди да кажеш „готово“ — пусни кода (RUN_CMD) с примерите от "
                     f"заявката и с {_CASES}. {_MISMATCH} Ако кодът "
