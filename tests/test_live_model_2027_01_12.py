@@ -115,3 +115,48 @@ def test_the_right_file_shown_but_not_written(ws, monkeypatch, capsys, local, bl
     rc = headless.run([ASK, "--output-format", "json"])
     assert (len(json.loads((ws / "config.json").read_text(encoding="utf-8"))) == 3) is written
     assert (rc == 0) is written, capsys.readouterr().out[-600:]
+
+
+NAMES = "ана иванова\nбоян петров\n"
+UPPER = "Направи първите букви на имената в names.txt главни."
+
+
+def _turn(ws, monkeypatch, capsys, request, replies, local="1"):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", local)
+    replies, asked = list(replies), []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return (replies.pop(0) if len(replies) > 1 else replies[0]), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    headless.run([request, "--output-format", "json"])
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    return out, sum("е същият като в началото" in a for a in asked)
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_a_change_that_changed_nothing(ws, monkeypatch, capsys, fixed):
+    (ws / "names.txt").write_text(NAMES, encoding="utf-8")
+    after = ["[WRITE_FILE: names.txt]\nАна Иванова\nБоян Петров\n[END_WRITE]"] if fixed else []
+    out, told = _turn(ws, monkeypatch, capsys, UPPER, [
+        "[READ_FILE: names.txt]", f"[EDIT_FILE: names.txt]\n{NAMES}[END_EDIT]", "Имената са с главни букви.", *after, "Имената са с главни букви."])
+    assert told == 1 and out["ok"] is fixed
+    assert any("файлът е същият" in w for w in out["warnings"]) is not fixed
+
+
+@pytest.mark.parametrize("request_text, replies, local", [
+    ("Защо names.txt е с малки букви? Само обясни, не променяй нищо.", ["Така е записан."], "1"),
+    ("Колко имена има в names.txt?", ["Две."], "1"), ("Направи кратко резюме на names.txt", ["Две имена."], "1"),
+    ("Добави ана иванова в names.txt", ["[READ_FILE: names.txt]", "Името вече е там."], "0"),
+    (UPPER, ["Само първата дума ли, или и фамилията?"], "1"), ("Оправи names.txt", ["[RUN_CMD: echo ok]", "Командата мина."], "1"),
+    ("Добави Вера в other.txt", ["[WRITE_FILE: other.txt]\nВера\n[END_WRITE]", "Записах."], "1")])
+def test_no_change_was_needed(ws, monkeypatch, capsys, request_text, replies, local):
+    (ws / "names.txt").write_text(NAMES, encoding="utf-8")
+    assert _turn(ws, monkeypatch, capsys, request_text, replies, local)[1] == 0
+
+
+def test_an_empty_edit_tag_is_not_called_too_long():
+    got = gs.malformed_tag_note("[EDIT_FILE: steps.txt]")
+    assert "отрязан" not in got and "[WRITE_FILE: steps.txt]" in got and "[END_WRITE]" in got

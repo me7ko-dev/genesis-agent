@@ -168,6 +168,7 @@ from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
 from genesis_agent.terminal_text import safe as _terminal_safe
 from genesis_agent.tool_schemas import load_tool_arguments
+from genesis_agent.unchanged_check import UnchangedCheck as _UnchangedCheck
 
 # load_config проверява и формата (одит 2026-10-22): `workspace: ~/proj` вместо
 # `workspace:` + `path:` убиваше чата по-долу с AttributeError и стектрейс.
@@ -2063,6 +2064,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     if genesis_skills:
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
     _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
+    _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
         content += _commit.hint() + _rename.hint() + "".join(c.hint() for c in _lists)
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
@@ -2225,6 +2227,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
+                    _unchanged.observe(result)
                     _accept.observe(result)
                     _entry = claim_check.counts_as_executed(
                         name, " ".join(str(v) for v in args.values()), result)
@@ -2307,6 +2310,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
+                _unchanged.observe(_r)
                 _accept.observe(_r)
             if not _move_told and any((_r or "").startswith("[EDIT_FILE: ") for _r in tool_results):
                 # Веднага след редакцията на стария файл: накрая на хода моделът вече
@@ -2393,6 +2397,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Довършвам файла…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                if not _planning and _unchanged.due(response, asked=_claim_retries > 0):
+                    ui.warn(f"{_unchanged.name} е същият — казвам му да направи промяната.")
+                    messages.append({"role": "system", "content": _unchanged.note()})
+                    with ui.thinking("Правя промяната…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
                 if not _planning and _rename.due():
                     ui.warn(f"Старото име {_rename.old} още стои — казвам му да го смени и там.")
                     messages.append({"role": "system", "content": _rename.note()})
@@ -2472,7 +2482,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(),
+                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _unchanged.warning(response),
                                                      *(c.warning() for c in _lists)):
                     if _line:
                         ui.warn(_line)

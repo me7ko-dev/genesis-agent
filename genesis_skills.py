@@ -2206,7 +2206,9 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not source:
         return None
     if body.strip() == source.strip():
-        return "Точно това вече е във файла — няма какво да се променя."
+        # „Няма какво да се променя“ малкият модел четеше като „готово“ (2027-01-01, 5 заявки).
+        return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
+                f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
     # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
     seen = not _unseen_reason(file)
     whole = same_outline(body, source) if python and seen else None
@@ -3245,7 +3247,7 @@ def malformed_tag_note(response_text: str) -> str:
         # Само отварящият таг, без нито ред след него (жив qwen3:4b, 2026-12-31):
         # „отрязан е, раздели го“ го караше да прати същия празен таг пак.
         bare = re.search(rf"\[{block}:[ \t]*([^\]\n]+)\]\s*\Z", unquoted, re.IGNORECASE)
-        if bare and block == "WRITE_FILE":
+        if bare:        # и при EDIT_FILE: празният таг дойде два пъти поред (2027-01-01)
             return (f"[Система]: Файлът НЕ е записан — след тага няма съдържание. Прати всичко в един отговор:\n"
                     f"[WRITE_FILE: {bare[1].strip()}]\n(тук цялото съдържание на файла)\n[END_WRITE]")
         return (f"[Система]: Блокът [{block}: …] няма затварящ {end} — нищо не е "
