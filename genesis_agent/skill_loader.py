@@ -378,6 +378,18 @@ def search_skills(query: str, top_n: int = 5, *, use_semantic: bool = True) -> l
     return results[:top_n]
 
 
+_ANY_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.([A-Za-z]{1,8})\b")
+_WEB_FILES = frozenset({"html", "htm", "css", "scss", "less", "js", "jsx", "ts", "tsx", "mjs", "vue", "svelte", "php", "astro"})
+_MAKES = re.compile(r"\b(?:направи|създай|напиши|изгради|построй|измисли|make|create|build|write|design)\b", re.IGNORECASE)
+
+
+def _edits_other_file(query: str) -> bool:
+    """„В docker-compose.yml уеб сайтът да е на порт 8080“ не е правене на сайт: ръководството
+    струваше 63 s четене на процесор и задачата не свърши за 200 s (жив qwen3:4b, 2027-01-01)."""
+    kinds = {k.lower() for k in _ANY_FILE.findall(query)}
+    return bool(kinds) and not kinds & _WEB_FILES and not _MAKES.search(query)
+
+
 def domain_context(query: str) -> str:
     """Провереното знание по темата на заявката — за чата, само категория `domain`.
 
@@ -443,7 +455,7 @@ def domain_context(query: str) -> str:
     guide = ""
     for _, h in ranked:
         if h.get("category") == "web":
-            if guide:
+            if guide or _edits_other_file(query):
                 continue
             body = _guide_body(h)
             if body:

@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import re
+import tokenize
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -20,7 +22,8 @@ EXTRACT_WARNING = "⚠ Не всички търсени редове са изв
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
 NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
 SECRET_WARNING = "⚠ Тайната още е в кода"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING)
+COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -146,7 +149,7 @@ class _ListCheck:
                 return f"[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
         # Същия ден, „паролата да се чете от средата“: получи готовия файл два пъти, отговори
         # „актуализиран е“ и не го прати (3 от 3). Каквото ще му се каже да прати, се записва.
-        ready = "" if self._taken or (reply or "").rstrip().endswith("?") else self._ready()
+        ready = "" if self._taken or (reply or "").rstrip().endswith("?") else self._ready(400)
         if ready:
             self._taken = True
         return ready.partition("\n")[2]
@@ -446,4 +449,62 @@ class SecretCheck(_ListCheck):
         return f"{self.name} — старата стойност още е записана в кода; махни я, и като стойност по подразбиране"
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck)
+# „Махни коментарите от c.py“ и нищо друго: „без“, „и преименувай“ или кой точно — е друга заявка.
+_COMMENT_ASK = re.compile(r"^\s*(?:моля\s+|please\s+)?(?:махни|премахни|изтрий|изчисти|remove|delete|strip)\s+(?:(?:all|the|всички)\s+){0,2}"
+                          r"(?:коментари(?:те)?|comments)\s+(?:от|в|във|from|in)\s+(?:файла\s+|the\s+file\s+)?[\w./\\-]+\.py\W*$", re.IGNORECASE)
+_KEEP_COMMENT = re.compile(r"#!|#.*?coding[:=]")
+
+
+def _comments(source: str) -> list[tuple[int, int]] | None:
+    """(ред, колона) на коментарите; None — не се чете като Python."""
+    try:
+        return [t.start for t in tokenize.generate_tokens(io.StringIO(source).readline)
+                if t.type == tokenize.COMMENT and not (t.start[0] <= 2 and _KEEP_COMMENT.match(t.string))]
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return None
+
+
+class CommentCheck(_ListCheck):
+    """„Махни всички коментари от c.py“. Жив qwen3:4b, 2027-01-01: прати два пъти същия
+    файл и отговори „няма коментари, затова няма какво да се премахне“, ok:true."""
+
+    warn = COMMENT_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1 or not _COMMENT_ASK.search(request or ""):
+            return
+        self._path = root / names[0]
+        text = self._text()
+        found = _comments(text)
+        try:
+            self._code = ast.dump(ast.parse(text))
+        except (SyntaxError, ValueError, RecursionError):
+            return
+        if not found:
+            return
+        rows: list[str | None] = [*text.splitlines()]
+        for row, column in found:
+            left = (rows[row - 1] or "")[:column].rstrip()
+            rows[row - 1] = left or None
+        self._expected = "\n".join(r for r in rows if r is not None).strip("\n").splitlines()
+        self.name = names[0]
+
+    def hint(self) -> str:
+        return ""                   # готовият файл идва след READ_FILE
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        text = self._text()
+        left = _comments(text)
+        try:
+            same = ast.dump(ast.parse(text)) == self._code
+        except (SyntaxError, ValueError, RecursionError):
+            same = False
+        said = f"останаха {len(left)} коментара" if left else "" if same else "сменен е и самият код"
+        return f"{self.name} — {said}" if said else ""
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck)

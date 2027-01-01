@@ -4,7 +4,7 @@ import pytest
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
 from genesis_agent.code_check import RunCheck
-from genesis_agent.list_check import SecretCheck
+from genesis_agent.list_check import CommentCheck, SecretCheck
 from genesis_agent.tool_schemas import css_rules
 from genesis_agent.unchanged_check import UnchangedCheck
 
@@ -213,3 +213,55 @@ PEOPLE = "name,city\nАна,София\nБоян,Варна\nВера,София
 def test_every_part_of_a_table_keeps_the_header(ws, ask, text, said):
     (ws / "people.csv").write_text(text, encoding="utf-8")
     assert ("първият ред е „name,city“" in local_hint(ask, ws)) is said
+
+
+COMPOSE = 'services:\n  web:\n    ports:\n      - "80:80"\n  db:\n    ports:\n      - "5432:5432"\n'
+
+
+def test_a_whole_file_in_triple_quotes(ws):
+    (ws / "docker-compose.yml").write_text(COMPOSE, encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: docker-compose.yml]")
+    new = COMPOSE.replace("80:80", "8080:80")
+    gs.parse_and_execute_tools(f'[EDIT_FILE: docker-compose.yml]\n"""{new}"""\n[END_EDIT]')
+    assert (ws / "docker-compose.yml").read_text(encoding="utf-8") == new
+
+
+@pytest.mark.parametrize("query, guide", [
+    ("В docker-compose.yml уеб сайтът да е на порт 8080 отвън.", False), ("Смени порта на сайта в config.json", False),
+    ("Направи сайт за пекарна", True), ("Направи сайт за пекарна и README.md", True), ("Смени цвета на сайта в index.html", True)])
+def test_the_web_guide_is_for_making_sites(query, guide):
+    from genesis_agent.skill_loader import domain_context
+    assert ("web_site_2026" in domain_context(query)) is guide
+
+
+COMMENTED = "#!/usr/bin/env python3\n# стар код\n# x = 1\n\ndef f():\n    # връща две\n    return '# две'  # тук\n"
+CLEAN = "#!/usr/bin/env python3\n\ndef f():\n    return '# две'\n"
+
+
+def test_comments_that_stayed_are_seen_and_removed(ws):
+    (ws / "c.py").write_text(COMMENTED, encoding="utf-8")
+    c = CommentCheck("Махни всички коментари от c.py.", ws)
+    assert "останаха 4 коментара" in c.warning()
+    gs.parse_and_execute_tools("[READ_FILE: c.py]")
+    gs.parse_and_execute_tools(c.shown("Няма коментари в c.py."))
+    assert (ws / "c.py").read_text(encoding="utf-8").strip() == CLEAN.strip() and not c.wrong()
+    (ws / "c.py").write_text("def f():\n    return 3\n", encoding="utf-8")
+    assert "сменен е и самият код" in c.warning()
+
+
+@pytest.mark.parametrize("request_text", [
+    "Махни всички коментари от c.py без TODO.", "Напиши скрипт c.py, който маха коментарите.", "Добави коментари в c.py.",
+    "Махни коментарите от c.py и преименувай f на g.", "Махни коментара за стария код от c.py.", "Махни коментарите от none.py."])
+def test_other_comment_requests_are_left_alone(ws, request_text):
+    (ws / "c.py").write_text(COMMENTED, encoding="utf-8")
+    assert not CommentCheck(request_text, ws).warning()
+
+
+@pytest.mark.parametrize("ran, due", [
+    ('[RUN_CMD: python3 -c "import names; print(names.f())"]  (rc=0)\n2', True), ("[RUN_CMD: python3 -m pytest -q]  (rc=0)\n1 passed", True),
+    ("[RUN_CMD: python3 fix.py]  (rc=0)\nok", False), ('[RUN_CMD: python3 -c "import os; os.remove(1)"]  (rc=0)\n', False),
+    ("[RUN_CMD: git mv a b]  (rc=0)\n", False)])
+def test_trying_the_code_is_not_changing_it(ws, monkeypatch, ran, due):
+    c = _check(ws, monkeypatch)
+    c.observe(ran)
+    assert c.due("Готово.") is due

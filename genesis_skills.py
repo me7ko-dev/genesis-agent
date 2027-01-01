@@ -2258,6 +2258,10 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     count = body.count(_EDIT_SEPARATOR)
     if not count:
         body = _without_markdown_breaks(body, path)
+        # Целият docker-compose.yml в тройни кавички, два пъти поред (жив qwen3:4b, 2027-01-01).
+        if (quoted := re.fullmatch(r'\s*"""\r?\n?(.*?)\s*"""\s*', body, re.DOTALL)) and '"""' not in quoted[1] \
+                and Path(path.strip()).suffix.lower() not in (".py", ".pyi"):
+            body = quoted[1] + "\n"
         ruled = split_on_ruler(path, body) if path else None
         whole = ruled or _whole_from_edit(path, body)
         if whole:

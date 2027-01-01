@@ -30,6 +30,9 @@ _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _HEAD = re.compile(r"\s*\[([A-Z_]+)")
 _READS = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST", "TODO_WRITE"})
 
+# Пробата на кода нищо не променя: „няма коментари“ + `print(c.f())` минаваше за свършена работа.
+_TRIED = re.compile(r"""\s*\[RUN_CMD: python3? (?:-m pytest\b[^\n;&|>]*|-c "import (?!os\b|shutil\b|subprocess\b|sys\b|pathlib\b)\w+; print\([^\n;&|>]*\)")\]""")
+
 
 class UnchangedCheck:
     """Дискът решава: команда, запис в друг файл или отказ от оператора изключват проверката."""
@@ -53,7 +56,7 @@ class UnchangedCheck:
         head = _HEAD.match(result or "")
         # И записът на самия файл: сменил ли го е, казва дискът.
         idle = head and (head[1] in _READS or head[1] in ("EDIT_FILE", "WRITE_FILE") and (
-            "вече е във файла" in result or "❌" not in result and self._about(result)))
+            "вече е във файла" in result or "❌" not in result and self._about(result)) or _TRIED.match(result))
         if not idle or "[SANDBOX" in result:
             self._worked = True
 
