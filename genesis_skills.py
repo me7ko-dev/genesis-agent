@@ -2000,6 +2000,24 @@ def _ambiguous_block(kind: str, path: str) -> str:
             "съдържанието не оставяй такъв таг в края на ред.")
 
 
+def _without_markdown_breaks(text: str, path: str) -> str:
+    """Python без двата интервала на Markdown в края на редовете.
+
+    Жив qwen3:4b, 2027-01-01: `print(x)  ` на последния ред правеше от непроменен
+    файл „✓ 1 замяна“ и моделът решаваше, че функцията вече е преместена. Само
+    ако кодът остава същият: в многоредов низ интервалите са съдържание."""
+    if Path(path.strip()).suffix.lower() not in (".py", ".pyi"):
+        return text
+    plain = re.sub(r"(?<=\S)  (?=\r?$)", "", text, flags=re.MULTILINE)
+    if plain == text:
+        return text
+    import ast
+    try:
+        return plain if ast.dump(ast.parse(plain)) == ast.dump(ast.parse(text)) else text
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return text
+
+
 def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     """(стар, нов) от тялото на EDIT_FILE — или защо не може.
 
@@ -2018,6 +2036,7 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         body = re.sub(r"[ ]+(?=\r?$)", "", body, flags=re.MULTILINE)
     count = body.count(_EDIT_SEPARATOR)
     if not count:
+        body = _without_markdown_breaks(body, path)
         ruled = split_on_ruler(path, body) if path else None
         if ruled:
             return ruled
@@ -2027,14 +2046,14 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
             source = read_text_any(file).replace("\r\n", "\n") if path.strip() and file.is_file() else ""
         except (OSError, ValueError):
             source = ""
+        if source and body.strip() == source.strip():
+            return "Точно това вече е във файла — няма какво да се променя."
         whole = whole_definition(body, source) if suffix in (".py", ".pyi") else None
         # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
         if not whole and source and not _unseen_reason(file):
             whole = whole_file(body, source, json_file=suffix == ".json", python=suffix in (".py", ".pyi"))
         if whole:
             return whole
-        if source and body.strip() == source.strip():
-            return "Точно това вече е във файла — няма какво да се променя."
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
@@ -2831,7 +2850,8 @@ def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, in
             # Само един и само отпред; краят на файла остава какъвто е написан.
             actions.append((start, kind, partial(
                 _safe_tool, "WRITE_FILE", _tool_write_file, cand.path,
-                re.sub(r"\A[ \t]+(?=\r?\n)", "", cand.body).removeprefix("\r\n").removeprefix("\n"))))
+                _without_markdown_breaks(
+                    re.sub(r"\A[ \t]+(?=\r?\n)", "", cand.body).removeprefix("\r\n").removeprefix("\n"), cand.path))))
         elif isinstance(cand, _Block):
             # SEARCH/REPLACE вместо нашия разделител (Aider, Cline — 2026-12-30):
             # всеки блок е отделна редакция със свой резултат.

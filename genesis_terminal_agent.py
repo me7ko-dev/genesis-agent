@@ -148,6 +148,8 @@ from genesis_agent.code_check import MismatchCheck as _MismatchCheck
 from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
+from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
+from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.paths import (
@@ -2052,6 +2054,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     # системния промпт и самата заявка (виж agent_core.bounded_history).
     limit = getattr(messages, "maxlen", None)
     messages = deque(messages)
+    _commit = _CommitCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
+        content += _commit.hint()
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
@@ -2092,6 +2097,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _refused = claim_check.RefusedEdits()
     # Редове, изчезнали при редакция, без някой да ги е искал (2027-01-01).
     _lost = claim_check.LostLines(user_input)
+    _move_told = False      # готовата редакция е дадена още след неуспешната
+    _move_asked = False     # веднъж: преместената функция е и на старото място
     _file_asked = False     # веднъж: поисканият файл го няма (claim_check.wanted_file)
     # Тест отпреди хода, отслабен в него (code_check, 2026-11-05).
     _test_edit = _TestEditCheck(user_input, Path(genesis_skills._WORKSPACE).resolve())
@@ -2287,6 +2294,14 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _refused.observe(_r)
                 _lost.observe(_r)
                 _accept.observe(_r)
+            if not _move_told and any((_r or "").startswith("[EDIT_FILE: ") for _r in tool_results):
+                # Веднага след редакцията на стария файл: накрая на хода моделът вече
+                # беше изгорил три рунда в същата погрешна редакция (200–240 s).
+                _left, _move_note = claim_check.left_behind(user_input, Path(genesis_skills._WORKSPACE))
+                _old_file = _left.rsplit(" ", 1)[-1]
+                if _left and any(_old_file in (_r or "").split("\n", 1)[0] for _r in tool_results):
+                    _move_told = True
+                    tool_results[-1] += "\n\n" + _move_note
             if not tool_results:
                 # Празно ≠ непременно "приключи" — може да е объркан tool tag
                 # (виж agent_core.run_tool_loop, същият фикс, design note
@@ -2398,6 +2413,25 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Записвам файла…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                _left, _move_note = ("", "") if _planning else claim_check.left_behind(
+                    user_input, Path(genesis_skills._WORKSPACE))
+                if _left and not _move_asked:
+                    _move_asked = True
+                    ui.warn(f"{_left} — казвам му да я махне оттам.")
+                    messages.append({"role": "system", "content": _move_note})
+                    with ui.thinking("Довършвам преместването…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if _left:
+                    ui.warn(f"{claim_check.MOVE_WARNING}: {_left}.")
+                if not _planning and _commit.due(response):
+                    ui.warn("Поисканият комит го няма — казвам му да го направи.")
+                    messages.append({"role": "system", "content": _commit.note()})
+                    with ui.thinking("Правя комита…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if not _planning and _commit.missing(response):
+                    ui.warn(f"{_COMMIT_WARNING}: промените още не са записани в git.")
                 _red_rc = claim_check.green_claim_after_red(_unsupported, _executed)
                 if _red_rc:
                     ui.warn(f"{claim_check.RED_TESTS_WARNING} (rc={_red_rc}).")

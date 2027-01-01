@@ -862,6 +862,37 @@ def _top_names(source: str) -> set[str]:
         return {"?"}        # счупен източник: не се знае какво би изчезнало
 
 
+def _moved_away(mine: list[ast.stmt], theirs: list[ast.stmt]) -> set[str]:
+    """Функции и класове на файла, които новият му вид вече внася отвън: `from
+    geometry import area` или `import geometry` … `geometry.area(…)`."""
+    have = {ast.dump(n) for n in theirs}
+    fresh = [n for n in mine if isinstance(n, (ast.Import, ast.ImportFrom)) and ast.dump(n) not in have]
+    names = {a.asname or a.name for n in fresh if isinstance(n, ast.ImportFrom) for a in n.names}
+    modules = {a.asname or a.name for n in fresh if isinstance(n, ast.Import) for a in n.names}
+    names |= {n.attr for m in mine for n in ast.walk(m)
+              if isinstance(n, ast.Attribute) and ast.unparse(n.value) in modules}
+    return (names & {t.name for t in theirs if isinstance(t, _DEFS)}) - {m.name for m in mine if isinstance(m, _DEFS)}
+
+
+def _whole_after_move(new: str, source: str) -> bool:
+    """Целият файл без функцията, която вече се внася отвън: всичко друго си е там."""
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(source).body
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    moved = _moved_away(mine, theirs)
+    imports = (ast.Import, ast.ImportFrom)
+    rest = [t for t in theirs if not isinstance(t, imports) and not (isinstance(t, _DEFS) and t.name in moved)]
+    now = [m for m in mine if not isinstance(m, imports)]
+    # Редът `print(area(2))` → `print(geometry.area(2))` е другият, който се сменя.
+    return bool(moved) and [_shape(t, moved) for t in rest] == [_shape(m, moved) for m in now]
+
+
+def _shape(node: ast.stmt, moved: set[str]) -> str:
+    return re.sub(rf"\b(?:[A-Za-z_]\w*\.)+(?=(?:{'|'.join(map(re.escape, moved))})\b)" if moved else r"(?!)",
+                  "", ast.unparse(node))
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
@@ -876,6 +907,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
     # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
     if only_renamed(new, source):
+        return source, new + ("\n" if source.endswith("\n") else "")
+    if python and _whole_after_move(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
@@ -907,10 +940,22 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
+def _moved_lines(old: str, new: str) -> set[str]:
+    """Редовете на функции, които новият текст вече внася отвън: не са изгубени.
+    „върни ги СЕГА“ за преместена функция я връщаше на старото място (2027-01-01)."""
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(old).body
+    except (ValueError, SyntaxError, RecursionError):
+        return set()
+    lines = [ln.strip() for ln in old.split("\n")]
+    return {ln for t in theirs if isinstance(t, _DEFS) and t.name in _moved_away(mine, theirs)
+            for ln in lines[_first_line(t) - 1:t.end_lineno]}
+
+
 def lost_lines(old: str, new: str) -> list[str]:
     """Редове от `old`, от които в `new` няма и следа (нито подобен ред)."""
     was, now = ([ln.strip() for ln in t.split("\n") if ln.strip()] for t in (old, new))
-    have = set(now)
+    have = set(now) | _moved_lines(old, new)
     gone = [ln for ln in dict.fromkeys(was) if ln not in have and re.search(r"\w", ln)]
     fresh = [ln for ln in now if ln not in set(was)]
     if len(gone) > 30 or len(fresh) > 200:
@@ -989,6 +1034,16 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
                 {_bound_name(m) for m in old.body} - {_bound_name(m) for m in n.body} - {""}:
             return None
         swaps.append((_first_line(old), old.end_lineno or old.lineno, text))
+    # `from geometry import area` без `def area` в редакцията = преместена функция.
+    # Оставена, старата засенчваше вноса и „преместването“ беше привидно (жив
+    # qwen3:4b, 2027-01-01, 2 от 2); затова тя не „си остава“, а си тръгва.
+    brought = _moved_away(mine, theirs)
+    for t in theirs:
+        if isinstance(t, _DEFS) and t.name in brought:
+            last = t.end_lineno or t.lineno
+            while last < len(lines) and not lines[last].strip():
+                last += 1
+            swaps.append((_first_line(t), last, []))
     known = {ln.strip() for ln in lines}
     if not (swaps or added) or not (imports or added or any(lines[a - 1:b] != text for a, b, text in swaps)) or any(
             "#" in ln and ln.strip() not in known
