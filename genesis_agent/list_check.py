@@ -18,7 +18,8 @@ SORT_WARNING = "⚠ Редовете не са подредени както т�
 EXTRACT_WARNING = "⚠ Не всички търсени редове са извадени"
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
 NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING)
+SECRET_WARNING = "⚠ Тайната още е в кода"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -365,4 +366,44 @@ class KeyCheck(_ListCheck):
         return f"{self.name} — " + (f"ключът {self._key} още е вътре" if still else f"сменено е и друго освен {self._key}")
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck)
+_SECRET_ASK = re.compile(r"\b(?:парол\w*|ключ\w*|токен\w*|тайн\w*|password|secret|token|key|credentials?)\b", re.IGNORECASE)
+_FROM_ENV = re.compile(r"\b(?:среда(?:та)?|environment|env)\b", re.IGNORECASE)
+_DEFAULT_OK = re.compile(r"подразбиране|\bdefault\b|\bако\s+(?:я\s+|го\s+)?(?:няма|липсва)|\bfallback\b|\?\s*$", re.IGNORECASE)
+_SECRET_VALUE = re.compile(r"""\b\w*(?:pass|pwd|secret|token|key|парол)\w*["']?\s*(?::\s*\w+\s*)?[:=]\s*(["'])(?P<v>[^"'\n]{4,})\1""", re.IGNORECASE)
+
+
+class SecretCheck(_ListCheck):
+    """„Паролата в db.py да се чете от средата“: старата стойност я няма в кода.
+
+    Жив qwen3:4b, 2027-01-01: `os.getenv("DB_PASSWORD", "<същата парола>")` и „задачата
+    е изпълнена“ — тайната си остана във файла. Самата стойност не се показва никъде."""
+
+    warn = SECRET_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        request = request or ""
+        names = list(dict.fromkeys(_FILE.findall(request)))
+        if len(names) != 1 or not _SECRET_ASK.search(request) or not _FROM_ENV.search(request) or _DEFAULT_OK.search(request):
+            return
+        self._path = root / names[0]
+        if self._path.suffix.lower() not in {".py", ".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".rb", ".php", ".go"}:
+            return
+        self._values = {m["v"] for m in _SECRET_VALUE.finditer(self._text())}
+        self.name = names[0] if self._values else ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        return (f"\n\n(Старата стойност не остава в {self.name} никъде, и не като стойност по подразбиране.)"
+                if self.name else "")
+
+    def wrong(self) -> str:
+        text = self._text() if self.name else ""
+        if not any(q + v + q in text for v in getattr(self, "_values", ()) for q in ("'", '"', "`")):
+            return ""
+        return f"{self.name} — старата стойност още е записана в кода; махни я, и като стойност по подразбиране"
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck)

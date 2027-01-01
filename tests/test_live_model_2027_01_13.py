@@ -2,6 +2,10 @@
 import pytest
 
 import genesis_skills as gs
+from genesis_agent.claim_check import local_hint
+from genesis_agent.list_check import SecretCheck
+from genesis_agent.tool_schemas import css_rules
+from genesis_agent.unchanged_check import UnchangedCheck
 
 DB = ("HOST = 'localhost'\nPASSWORD = os.environ.get('DB_PASSWORD')\n\n\n"
       "def dsn():\n    return f'postgres://app:{PASSWORD}@{HOST}/shop'\n")
@@ -40,3 +44,103 @@ def test_the_same_in_a_plain_list(ws):
     ("HOST = 'localhost'", "HOST = 'localhost'\n\n\ndef dsn():\n    return 1")])
 def test_a_partial_edit_stays_partial(ws, old, new):
     assert _edit(ws, "db.py", DB, old, new) == DB.replace(old, new)
+
+
+BIG = "".join(f"def f{i}(x):\n    return x + {i}\n\n\n" for i in range(40)) + "def area(w, h):\n    return w + h\n"
+SHOWN = "Промяната е извършена:\n```python\ndef area(w, h):\n    return w * h\n```\nГотово."
+
+
+def _check(ws, monkeypatch, name="many.py", source=BIG, local="1"):
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", local)
+    (ws / name).write_text(source, encoding="utf-8")
+    gs.parse_and_execute_tools(f"[READ_FILE: {name}]")
+    return UnchangedCheck(f"area в {name} връща грешно лице. Поправи я.", ws)
+
+
+def test_a_fix_that_is_only_shown_gets_written(ws, monkeypatch):
+    c = _check(ws, monkeypatch)
+    gs.parse_and_execute_tools(c.shown(SHOWN))
+    assert (ws / "many.py").read_text(encoding="utf-8") == BIG.replace("w + h", "w * h")
+    assert not c.shown(SHOWN)
+
+
+def test_a_css_rule_that_is_only_shown_gets_written(ws, monkeypatch):
+    c = _check(ws, monkeypatch, "a.css", "p {\n  color: red;\n}\n\na {\n  color: blue;\n}\n")
+    gs.parse_and_execute_tools(c.shown("Ето:\n```css\na {\n  color: green;\n}\n```\n"))
+    assert (ws / "a.css").read_text(encoding="utf-8") == "p {\n  color: red;\n}\n\na {\n  color: green;\n}\n"
+
+
+@pytest.mark.parametrize("reply", [
+    SHOWN.replace("w * h", "w + h"), SHOWN.replace("def area", "def lice"), SHOWN + "\n" + SHOWN,
+    SHOWN + " Да го запиша ли?", "```python\nprint(area(2, 3))\n```\n", "```\nне е код (\n```\n"])
+def test_other_blocks_are_not_written(ws, monkeypatch, reply):
+    assert not _check(ws, monkeypatch).shown(reply)
+
+
+def test_a_big_model_is_asked_instead(ws, monkeypatch):
+    assert not _check(ws, monkeypatch, local="0").shown(SHOWN)
+
+
+def test_a_long_file_is_not_asked_for_whole(ws, monkeypatch):
+    assert "WRITE_FILE" not in _check(ws, monkeypatch).note()
+    assert "[WRITE_FILE: s.py]" in _check(ws, monkeypatch, "s.py", "def area(w, h):\n    return w + h\n").note()
+
+
+CSS = "body {\n  background: #fff;\n}\n\na {\n  color: blue;\n}\n"
+DARK = "@media (prefers-color-scheme: dark) {\n  body {\n    background: #111;\n  }\n}"
+
+
+def test_a_dark_theme_is_a_block_of_its_own(ws):
+    (ws / "style.css").write_text(CSS, encoding="utf-8")
+    ask = "Добави тъмна тема в style.css за хора, на които системата е на тъмен режим."
+    assert "@media (prefers-color-scheme: dark)" in local_hint(ask, ws)
+    assert "prefers" not in local_hint("Добави червен бутон в style.css.", ws)
+    (ws / "style.css").write_text(CSS + DARK, encoding="utf-8")
+    assert "prefers" not in local_hint(ask, ws)
+
+
+def test_a_new_media_block_alone_goes_to_the_end(ws):
+    (ws / "style.css").write_text(CSS, encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: style.css]")
+    gs.parse_and_execute_tools(f"[EDIT_FILE: style.css]\n{DARK}\n[END_EDIT]")
+    assert (ws / "style.css").read_text(encoding="utf-8") == CSS + "\n" + DARK + "\n"
+
+
+@pytest.mark.parametrize("body", [DARK[:-1], DARK + "\n}", DARK + "\n\np {\n  color: red;\n}", DARK.replace("#111", "…")])
+def test_an_unclear_media_block_is_refused(body):
+    assert css_rules(body, CSS) is None
+    assert css_rules(DARK, CSS + DARK) is None
+
+
+PW = "HOST = 'localhost'\nPASSWORD = 'tajna123'\n\n\ndef dsn():\n    return f'postgres://app:{PASSWORD}@{HOST}/shop'\n"
+ASK_PW = "Паролата в db.py е записана в кода. Нека се чете от променливата на средата DB_PASSWORD."
+
+
+def test_a_password_left_as_a_default_is_not_moved(ws):
+    (ws / "db.py").write_text(PW, encoding="utf-8")
+    c = SecretCheck(ASK_PW, ws)
+    assert "по подразбиране" in c.hint() and c.due()
+    (ws / "db.py").write_text("import os\n\n" + PW.replace("'tajna123'", "os.getenv('DB_PASSWORD', 'tajna123')"), encoding="utf-8")
+    assert c.due()
+    for said in (c.hint(), c.note(), c.warning(), c.after(["[READ_FILE: db.py]\n"])):
+        assert "tajna123" not in said
+    assert c.warning().startswith("⚠ Тайната още е в кода: db.py")
+    (ws / "db.py").write_text("import os\n\n" + PW.replace("'tajna123'", "os.environ['DB_PASSWORD']"), encoding="utf-8")
+    assert not c.wrong() and not c.warning()
+
+
+@pytest.mark.parametrize("request_text", [
+    "Смени паролата в db.py.", "Какво е PASSWORD в db.py от средата?", "Премести HOST от db.py в променлива на средата.",
+    "Паролата в db.py да се чете от средата, а по подразбиране да остане сегашната.", "Паролата в none.py да е от средата."])
+def test_no_secret_to_move(ws, request_text):
+    (ws / "db.py").write_text(PW, encoding="utf-8")
+    c = SecretCheck(request_text, ws)
+    assert not c.hint() and not c.warning()
+
+
+def test_an_english_request_and_js(ws):
+    (ws / "api.js").write_text('const apiKey = "abcd-1234";\nmodule.exports = { apiKey };\n', encoding="utf-8")
+    c = SecretCheck("Read the API key in api.js from the environment variable API_KEY", ws)
+    assert c.due()
+    (ws / "api.js").write_text("const apiKey = process.env.API_KEY;\nmodule.exports = { apiKey };\n", encoding="utf-8")
+    assert not c.wrong()

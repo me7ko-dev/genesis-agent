@@ -4,9 +4,12 @@
 редовете“ — преписваше файла, какъвто си е, и казваше „готово“ (3 от 3, ok:true)."""
 from __future__ import annotations
 
+import ast
 import os
 import re
 from pathlib import Path
+
+from genesis_agent.tool_schemas import css_rules, whole_definition
 
 WARNING = "⚠ Поискана е промяна, а файлът е същият"
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.\w{1,8}\b")
@@ -23,6 +26,7 @@ _NO_CHANGE = re.compile(
     r"(?:do\s+not|don't)\s+(?:change|edit|modify|touch|write)|only\s+(?:explain|show|tell))\b", re.IGNORECASE)
 # „Ако вече е въведен, уточнете…“ не е „вече е там“ (същия ден, „номерирай редовете“).
 _ALREADY = re.compile(r"(?<!\bако\s)(?<!\bif\s)(?<!\bif it is\s)\b(?:вече|already)\b", re.IGNORECASE)
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _HEAD = re.compile(r"\s*\[([A-Z_]+)")
 _READS = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST", "TODO_WRITE"})
 
@@ -32,6 +36,7 @@ class UnchangedCheck:
 
     def __init__(self, request: str, root: Path) -> None:
         self.name, self._nudged, self._worked, self._request = "", False, False, (request or "").strip()
+        self._taken = False
         names = [n for n in dict.fromkeys(_FILE.findall(self._request)) if (root / n).is_file()]
         if len(names) == 1 and _CHANGE.search(self._request) and not _NO_CHANGE.search(self._request):
             self._path = root / names[0]
@@ -70,8 +75,39 @@ class UnchangedCheck:
         trusted = os.environ.get("GENESIS_LOCAL_ONLY") != "1" and (asked or _ALREADY.search(reply or ""))
         return not self._nudged and not trusted and self._same(reply)
 
+    def shown(self, reply: str) -> str:
+        """Редакцията, ако отговорът показва новия вид на функция или CSS правило, но не го е пратил.
+
+        Жив qwen3:4b, 2027-01-01, `area` във файл с 60 функции: „промяната е извършена:
+        ```python def area…```“, а на „прати целия файл“ преписваше 180 реда над 144 s, до
+        края на времето. Един блок, само неща, които файлът има; пише се по обичайния път."""
+        blocks = re.findall(r"^```[\w-]*[ \t]*\n(.*?)^```", reply or "", re.DOTALL | re.MULTILINE)
+        if self._taken or len(blocks) != 1 or not self._same(reply) or os.environ.get("GENESIS_LOCAL_ONLY") != "1":
+            return ""
+        block, source = blocks[0].strip("\n"), (self._before or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+        suffix = self._path.suffix.lower()
+        if suffix == ".py":
+            try:
+                mine, theirs = ({n.name for n in ast.parse(t).body if isinstance(n, _DEFS)} for t in (block, source))
+            except (SyntaxError, ValueError, RecursionError):
+                return ""
+            ready = bool(mine) and mine <= theirs and whole_definition(block, source) is not None
+        else:
+            ready = suffix in (".css", ".scss", ".less") and css_rules(block, source) is not None
+        if not ready:
+            return ""
+        self._taken = True
+        return f"[EDIT_FILE: {self.name}]\n{block}\n[END_EDIT]"
+
     def note(self) -> str:
         self._nudged = True
+        if (self._before or b"").count(b"\n") > 60:
+            # Целият файл наново е минути на процесор; частта стига.
+            whole = "функция" if self._path.suffix.lower() == ".py" else "част"
+            return (f"[Система]: {self.name} е същият като в началото — нищо не е сменено. Заявката е: „{self._request[:400]}“. "
+                    f"Прати само сменената {whole}, не целия файл:\n[EDIT_FILE: {self.name}]\n(точният стар текст)\n"
+                    "---GENESIS-REPLACE-WITH---\n(новият текст)\n[END_EDIT]\n"
+                    "Само ако наистина няма какво да се сменя, кажи защо.")
         return (f"[Система]: {self.name} е същият като в началото — нищо не е сменено. Заявката е: „{self._request[:400]}“. "
                 f"Прати целия файл, както трябва да стане СЛЕД промяната:\n[WRITE_FILE: {self.name}]\n(новото съдържание)\n[END_WRITE]\n"
                 "Само ако наистина няма какво да се сменя, кажи защо.")

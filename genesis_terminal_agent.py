@@ -2397,6 +2397,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Довършвам файла…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                if not _planning and (_shown := _unchanged.shown(response)):
+                    ui.warn(f"Показа промяната в {_unchanged.name}, без да я запише — записвам я.")
+                    response = _shown
+                    continue
                 if not _planning and _unchanged.due(response, asked=_claim_retries > 0):
                     ui.warn(f"{_unchanged.name} е същият — казвам му да направи промяната.")
                     _claim_retries += 1         # едно питане стига: това е по-конкретното

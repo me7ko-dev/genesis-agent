@@ -940,6 +940,17 @@ def css_rules(body: str, source: str) -> tuple[str, str] | None:
     разделител беше отказано пет пъти — кръг до края на хода."""
     fenced = _WHOLE_FENCE_RE.fullmatch(body)
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip()
+    if new.startswith("@media") and "…" not in new and "..." not in new:
+        # Нов блок сам за себе си („добави тъмна тема“, 2027-01-01) — отива накрая.
+        depth, closed = 0, []
+        for i, ch in enumerate(new):
+            depth += (ch == "{") - (ch == "}")
+            if ch == "}" and depth <= 0:
+                closed.append(i)
+        head = re.sub(r"\s+", " ", new.split("{")[0]).strip()
+        if depth or closed != [len(new) - 1] or head in re.sub(r"\s+", " ", source):
+            return None
+        return source, source.rstrip("\n") + "\n\n" + new + "\n"
     mine = list(_CSS_RULE_RE.finditer(new))
     if not mine or _CSS_RULE_RE.sub("", new).strip() or "..." in new or "…" in new:
         return None
