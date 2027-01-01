@@ -1566,14 +1566,30 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_DARK_RE = re.compile(r"\b(?:тъмн\w+|тъмен)\s+(?:тема|режим|вариант)\b|\bdark\s+(?:mode|theme)\b", re.IGNORECASE)
+
+
+def _dark_hint(request: str, workspace: Path) -> list[str]:
+    """Жив qwen3:4b, 2027-01-01: „добави тъмна тема“ смени светлите цветове и каза „готово“."""
+    for name in _MENTIONED_FILE_RE.findall(request):
+        try:
+            if name.endswith((".css", ".scss")) and _DARK_RE.search(request) and \
+                    "prefers-color-scheme" not in (workspace / name).read_text(encoding="utf-8", errors="replace"):
+                return [("Сегашните цветове остават. Тъмните са нов блок накрая на файла: "
+                         "@media (prefers-color-scheme: dark) { … } със същите селектори.")]
+        except OSError:
+            continue
+    return []
+
+
 def local_hint(request: str, workspace: Path) -> str:
-    from genesis_agent.file_facts import column_hint
     """Подсказка към самата заявка, само за локален модел; "" — няма нужда.
 
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
     from genesis_agent.commit_check import asks_commit
+    from genesis_agent.file_facts import column_hint, header_hint
     hints = []
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
@@ -1588,7 +1604,8 @@ def local_hint(request: str, workspace: Path) -> str:
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
-    hints += _default_hint(request or "", workspace)
+    hints += header_hint(request or "", workspace)
+    hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):

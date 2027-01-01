@@ -2388,7 +2388,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     continue
                 _list = next((c for c in _lists if c.due()), None) if not _planning else None
                 if _list is not None and os.environ.get("GENESIS_LOCAL_ONLY") == "1" and (_shown := _list.shown(response)):
-                    ui.warn(f"Показа верния {_list.name}, без да го запише — записвам го.")
+                    ui.warn(f"{_list.name} още не е какъвто се иска — записвам готовия.")
                     response = _shown
                     continue
                 if _list is not None:
@@ -2396,6 +2396,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     messages.append({"role": "system", "content": _list.note()})
                     with ui.thinking("Довършвам файла…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if not _planning and (_shown := _unchanged.shown(response)):
+                    ui.warn(f"Показа промяната в {_unchanged.name}, без да я запише — записвам я.")
+                    response = _shown
                     continue
                 if not _planning and _unchanged.due(response, asked=_claim_retries > 0):
                     ui.warn(f"{_unchanged.name} е същият — казвам му да направи промяната.")

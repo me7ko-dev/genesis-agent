@@ -106,7 +106,8 @@ def test_breaks_on_the_last_row_only(ws, old, kept):
 
 @pytest.mark.parametrize("local, block, written", [
     ("1", CONFIG.replace('  "debug": true,\n', ""), True), ("0", CONFIG.replace('  "debug": true,\n', ""), False),
-    ("1", '{\n  "host": "localhost"\n}\n', False)])
+    # Показан грешен файл: от 17-ата проба се записва готовият, показаният — никога.
+    ("1", '{\n  "host": "localhost"\n}\n', True)])
 def test_the_right_file_shown_but_not_written(ws, monkeypatch, capsys, local, block, written):
     import genesis_terminal_agent as gta
     from genesis_agent import headless

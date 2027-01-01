@@ -8,8 +8,11 @@
 всички ERROR редове от app.log в errors.txt“ записа само „Error lines from app.log:“."""
 from __future__ import annotations
 
+import ast
+import io
 import json
 import re
+import tokenize
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -18,7 +21,9 @@ SORT_WARNING = "⚠ Редовете не са подредени както т�
 EXTRACT_WARNING = "⚠ Не всички търсени редове са извадени"
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
 NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING)
+SECRET_WARNING = "⚠ Тайната още е в кода"
+COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -99,7 +104,12 @@ class _ListCheck:
             return ""
         body = "\n".join(self._expected)
         # READ_FILE скрива ключове и пароли; готовият запис не бива да ги издава.
-        return "" if redact(body) != body else f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
+        seen = self._seen(body)
+        return "" if redact(seen) != seen else f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
+
+    def _seen(self, body: str) -> str:
+        """Това, в което се търсят тайни преди показване."""
+        return body
 
     def wrong(self) -> str:
         """Какво не е наред във файла сега; "" — всичко е, както трябва."""
@@ -137,7 +147,12 @@ class _ListCheck:
             if not self._taken and want and [ln.rstrip() for ln in (block or "").strip().splitlines()] == want:
                 self._taken = True
                 return f"[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
-        return ""
+        # Същия ден, „паролата да се чете от средата“: получи готовия файл два пъти, отговори
+        # „актуализиран е“ и не го прати (3 от 3). Каквото ще му се каже да прати, се записва.
+        ready = "" if self._taken or (reply or "").rstrip().endswith("?") else self._ready(400)
+        if ready:
+            self._taken = True
+        return ready.partition("\n")[2]
 
     def warning(self) -> str:
         return f"{self.warn}: {wrong}" if (wrong := self.wrong()) else ""
@@ -365,4 +380,131 @@ class KeyCheck(_ListCheck):
         return f"{self.name} — " + (f"ключът {self._key} още е вътре" if still else f"сменено е и друго освен {self._key}")
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck)
+_SECRET_ASK = re.compile(r"\b(?:парол\w*|ключ\w*|токен\w*|тайн\w*|password|secret|token|key|credentials?)\b", re.IGNORECASE)
+_FROM_ENV = re.compile(r"\b(?:среда(?:та)?|environment|env)\b", re.IGNORECASE)
+_DEFAULT_OK = re.compile(r"подразбиране|\bdefault\b|\bако\s+(?:я\s+|го\s+)?(?:няма|липсва)|\bfallback\b|\?\s*$", re.IGNORECASE)
+_SECRET_VALUE = re.compile(r"""\b\w*(?:pass|pwd|secret|token|key|парол)\w*["']?\s*(?::\s*\w+\s*)?[:=]\s*(["'])(?P<v>[^"'\n]{4,})\1""", re.IGNORECASE)
+_VARIABLE = re.compile(r"(?<![\w.])[A-Z][A-Z0-9]*_[A-Z0-9_]+\b")
+
+
+class SecretCheck(_ListCheck):
+    """„Паролата в db.py да се чете от средата“: старата стойност я няма в кода.
+
+    Жив qwen3:4b, 2027-01-01: `os.getenv("DB_PASSWORD", "<същата парола>")` и „задачата
+    е изпълнена“ — тайната си остана във файла. Самата стойност не се показва никъде."""
+
+    warn = SECRET_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        request = request or ""
+        names = list(dict.fromkeys(_FILE.findall(request)))
+        if len(names) != 1 or not _SECRET_ASK.search(request) or not _FROM_ENV.search(request) or _DEFAULT_OK.search(request):
+            return
+        self._path = root / names[0]
+        if self._path.suffix.lower() not in {".py", ".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx", ".rb", ".php", ".go"}:
+            return
+        self._values = {m["v"] for m in _SECRET_VALUE.finditer(self._text())}
+        self.name = names[0] if self._values else ""
+        if self.name:
+            self._expected = self._from_variable(self._text(), set(_VARIABLE.findall(request)))
+
+    def _from_variable(self, text: str, asked: set[str]) -> list[str]:
+        """Целият файл след промяната; [] — не е ясно коя тайна или коя променлива.
+
+        Само забележката не стигаше: на нея прати още веднъж същия файл (1 от 3)."""
+        literals = [f"{q}{v}{q}" for v in self._values for q in "'\"" if f"{q}{v}{q}" in text]
+        if self._path.suffix.lower() != ".py" or len(asked) != 1 or len(self._values) != 1 or \
+                len(literals) != 1 or text.count(literals[0]) != 1:
+            return []
+        new = text.replace(literals[0], f'os.environ.get("{asked.pop()}")')
+        try:
+            body = ast.parse(new).body
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+        lines = new.splitlines()
+        if not any(isinstance(n, ast.Import) and any(a.name == "os" and not a.asname for a in n.names) for n in body):
+            first = next(n for n in body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
+                         and not (isinstance(n, ast.ImportFrom) and n.module == "__future__"))
+            at = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", []))]) - 1
+            lines[at:at] = ["import os"] if isinstance(first, (ast.Import, ast.ImportFrom)) else ["import os", ""]
+        return lines
+
+    def _seen(self, body: str) -> str:
+        # `PASSWORD = os.environ.get(…)` и `app:{PASSWORD}@` не са тайни, само приличат.
+        rows = [ln for ln in body.split("\n") if 'os.environ.get("' not in ln]
+        return re.sub(r":\{\w+\}@", "@", "\n".join(rows))
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def hint(self) -> str:
+        return (f"\n\n(Старата стойност не остава в {self.name} никъде, и не като стойност по подразбиране.)"
+                if self.name else "")
+
+    def wrong(self) -> str:
+        text = self._text() if self.name else ""
+        if not any(q + v + q in text for v in getattr(self, "_values", ()) for q in ("'", '"', "`")):
+            return ""
+        return f"{self.name} — старата стойност още е записана в кода; махни я, и като стойност по подразбиране"
+
+
+# „Махни коментарите от c.py“ и нищо друго: „без“, „и преименувай“ или кой точно — е друга заявка.
+_COMMENT_ASK = re.compile(r"^\s*(?:моля\s+|please\s+)?(?:махни|премахни|изтрий|изчисти|remove|delete|strip)\s+(?:(?:all|the|всички)\s+){0,2}"
+                          r"(?:коментари(?:те)?|comments)\s+(?:от|в|във|from|in)\s+(?:файла\s+|the\s+file\s+)?[\w./\\-]+\.py\W*$", re.IGNORECASE)
+_KEEP_COMMENT = re.compile(r"#!|#.*?coding[:=]")
+
+
+def _comments(source: str) -> list[tuple[int, int]] | None:
+    """(ред, колона) на коментарите; None — не се чете като Python."""
+    try:
+        return [t.start for t in tokenize.generate_tokens(io.StringIO(source).readline)
+                if t.type == tokenize.COMMENT and not (t.start[0] <= 2 and _KEEP_COMMENT.match(t.string))]
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        return None
+
+
+class CommentCheck(_ListCheck):
+    """„Махни всички коментари от c.py“. Жив qwen3:4b, 2027-01-01: прати два пъти същия
+    файл и отговори „няма коментари, затова няма какво да се премахне“, ok:true."""
+
+    warn = COMMENT_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1 or not _COMMENT_ASK.search(request or ""):
+            return
+        self._path = root / names[0]
+        text = self._text()
+        found = _comments(text)
+        try:
+            self._code = ast.dump(ast.parse(text))
+        except (SyntaxError, ValueError, RecursionError):
+            return
+        if not found:
+            return
+        rows: list[str | None] = [*text.splitlines()]
+        for row, column in found:
+            left = (rows[row - 1] or "")[:column].rstrip()
+            rows[row - 1] = left or None
+        self._expected = "\n".join(r for r in rows if r is not None).strip("\n").splitlines()
+        self.name = names[0]
+
+    def hint(self) -> str:
+        return ""                   # готовият файл идва след READ_FILE
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        text = self._text()
+        left = _comments(text)
+        try:
+            same = ast.dump(ast.parse(text)) == self._code
+        except (SyntaxError, ValueError, RecursionError):
+            same = False
+        said = f"останаха {len(left)} коментара" if left else "" if same else "сменен е и самият код"
+        return f"{self.name} — {said}" if said else ""
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck)

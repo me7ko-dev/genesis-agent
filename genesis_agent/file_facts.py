@@ -19,6 +19,9 @@ _CHANGE = re.compile(r"\b(?:напиши|направи|добави|създа�
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
 
+_SPLIT = re.compile(r"\b(?:раздели|разбий|split)\b", re.IGNORECASE)
+_NO_HEADER = re.compile(r"\b(?:без|no|without)\b[^.\n]{0,20}(?:заглав\w+|header)", re.IGNORECASE)
+
 
 def _number(cell: str, comma: bool) -> Decimal | None:
     try:
@@ -32,24 +35,45 @@ def _shown(value: Decimal) -> str:
     return f"{value:f}".rstrip("0").rstrip(".") if "." in f"{value:f}" else f"{value:f}"
 
 
+def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
+    """(разделител, редове) на таблица в проекта; без редове — няма такава или не се чете."""
+    from genesis_agent import sandbox
+    path = workspace / name
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() \
+                or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return "", []
+        text = path.read_text(encoding="utf-8-sig")
+        head = text.split("\n", 1)[0]
+        mark = max((",", ";", "\t"), key=head.count)                # Excel на български пише с „;“ и 12,50
+        return mark, [r for r in csv.reader(io.StringIO(text), delimiter=mark) if any(c.strip() for c in r)]
+    except (OSError, ValueError, csv.Error):
+        return "", []
+
+
+def header_hint(request: str, workspace: Path) -> list[str]:
+    """Жив qwen3:4b, 2027-01-01: „раздели people.csv по град“ → два файла без `name,city`."""
+    names = list(dict.fromkeys(_FILE.findall(request)))
+    here = [n for n in names if (workspace / n).is_file()]
+    if len(here) != 1 or not (_SPLIT.search(request) or len(names) > 1) or _NO_HEADER.search(request):
+        return []
+    mark, rows = _table(here[0], workspace)
+    if len(rows) < 2 or len(rows[0]) < 2 or any(_number(c, mark == ";") is not None or not c.strip() for c in rows[0]):
+        return []
+    # „Ана,София“ може и да е данни: заглавие е, ако е на латиница или под дума стоят числа.
+    words = all(re.fullmatch(r"[A-Za-z_][\w .-]*", c.strip()) for c in rows[0])
+    numbers = any(all(len(r) > i and _number(r[i], mark == ";") is not None for r in rows[1:]) for i in range(len(rows[0])))
+    head = mark.join(rows[0])
+    return [f"Във всеки нов .csv файл първият ред е „{head}“."] if (words or numbers) and len(head) <= 200 else []
+
+
 def column_hint(request: str, workspace: Path) -> list[str]:
     """Само при точно една спомената числова колона и без условие кои редове."""
-    from genesis_agent import sandbox
     names = list(dict.fromkeys(_FILE.findall(request)))
     asked = _FILE.sub(" ", request)
     if len(names) != 1 or not _STAT.search(asked) or _PART.search(asked) or _CHANGE.search(asked):
         return []
-    path = workspace / names[0]
-    try:
-        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() \
-                or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
-            return []
-        text = path.read_text(encoding="utf-8-sig")
-        head = text.split("\n", 1)[0]
-        mark = max((",", ";", "\t"), key=head.count)                # Excel на български пише с „;“ и 12,50
-        rows = [r for r in csv.reader(io.StringIO(text), delimiter=mark) if any(c.strip() for c in r)]
-    except (OSError, ValueError, csv.Error):
-        return []
+    mark, rows = _table(names[0], workspace)
     if len(rows) < 2 or any(len(r) != len(rows[0]) for r in rows):
         return []
     said = [i for i, name in enumerate(rows[0]) if name.strip()

@@ -940,6 +940,17 @@ def css_rules(body: str, source: str) -> tuple[str, str] | None:
     разделител беше отказано пет пъти — кръг до края на хода."""
     fenced = _WHOLE_FENCE_RE.fullmatch(body)
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip()
+    if new.startswith("@media") and "…" not in new and "..." not in new:
+        # Нов блок сам за себе си („добави тъмна тема“, 2027-01-01) — отива накрая.
+        depth, closed = 0, []
+        for i, ch in enumerate(new):
+            depth += (ch == "{") - (ch == "}")
+            if ch == "}" and depth <= 0:
+                closed.append(i)
+        head = re.sub(r"\s+", " ", new.split("{")[0]).strip()
+        if depth or closed != [len(new) - 1] or head in re.sub(r"\s+", " ", source):
+            return None
+        return source, source.rstrip("\n") + "\n\n" + new + "\n"
     mine = list(_CSS_RULE_RE.finditer(new))
     if not mine or _CSS_RULE_RE.sub("", new).strip() or "..." in new or "…" in new:
         return None
@@ -1017,6 +1028,22 @@ def _same_rows(new: str, source: str, table: bool) -> bool:
         if column == want:
             want = next(kept, None)
     return want is None
+
+
+def whole_in_new(old: str, new: str, source: str) -> bool:
+    """Новият текст на редакция носи и всичко останало от файла: буквално сменен, той
+    би стоял два пъти.
+
+    Жив qwen3:4b, 2027-01-01: „добави отгоре import os“ → стар текст първият ред, нов —
+    целият db.py; `dsn` и паролата останаха удвоени, а проверките минаваха."""
+    old = old.strip("\n")
+    if not old.strip() or source.count(old) != 1:
+        return False
+    rest = [ln.strip() for ln in source.replace(old, "", 1).split("\n") if ln.strip()]
+    if sum(any(c.isalnum() for c in ln) for ln in rest) < 2:
+        return False
+    lines = iter(ln.strip() for ln in new.split("\n"))
+    return all(ln in lines for ln in rest)
 
 
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
