@@ -2005,6 +2005,12 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     и файлът излизаше повреден с ✓ (мерено). Няколко разделителя: истинският
     е единственият сам на ред; ако няма точно един такъв — отказ, без запис.
     """
+    # Всеки ред с два интервала накрая е Markdown пренос (жив qwen3:4b, 2027-01-01:
+    # „TIMEOUT = 30  “ отиваше във файла; при CSV — от 2026-12-31).
+    filled = [ln for ln in body.splitlines() if ln.strip()]
+    if len(filled) > 1 and all(ln.endswith("  ") for ln in filled) \
+            and Path(path.strip()).suffix.lower() not in (".md", ".markdown", ".mdx"):
+        body = re.sub(r"[ ]+(?=\r?$)", "", body, flags=re.MULTILINE)
     count = body.count(_EDIT_SEPARATOR)
     if not count:
         ruled = split_on_ruler(path, body) if path else None
@@ -2029,7 +2035,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
     if count == 1:
         old_part, new_part = body.split(_EDIT_SEPARATOR, 1)
-        return old_part, new_part
+        # Интервали след разделителя са край на неговия ред, не ред от новия текст.
+        return old_part, re.sub(r"\A[ \t]+(?=\r?\n)", "", new_part)
     own = [i for i in _find_all(body, _EDIT_SEPARATOR)
            if (i == 0 or body[i - 1] == "\n") and _closes_line(body, i + len(_EDIT_SEPARATOR))]
     if len(own) == 1:
