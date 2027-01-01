@@ -29,7 +29,7 @@ def _sort(ws, request, text):
 
 def test_sorting_is_checked_in_the_file(ws):
     c = _sort(ws, ASK, TODO)
-    assert "1. Дизайн | 2. Код | 3. Плащане | 10. Пускане" in c.hint()
+    assert "[WRITE_FILE: todo.txt]\n1. Дизайн\n2. Код\n3. Плащане\n10. Пускане\n[END_WRITE]" in c.hint()
     assert c.due() and "не са подредени" in c.warning()
     gs.parse_and_execute_tools("[READ_FILE: todo.txt]")
     gs.parse_and_execute_tools(c.note())                                     # копирано дословно
@@ -44,7 +44,7 @@ def test_sorting_is_checked_in_the_file(ws):
     ("Sort todo.txt alphabetically", "b\na\n", "a"),
     ("Подреди редовете в todo.txt по номер, низходящо", TODO, "10. Пускане")])
 def test_the_key_and_direction(ws, request_text, text, first):
-    assert f"Верният ред на редовете: {first}" in _sort(ws, request_text, text).hint()
+    assert f"[WRITE_FILE: todo.txt]\n{first}\n" in _sort(ws, request_text, text).hint()
 
 
 @pytest.mark.parametrize("request_text, text", [
@@ -58,7 +58,7 @@ def test_other_requests_are_left_alone(ws, request_text, text):
 
 def test_duplicates_hint_shows_what_stays(ws):
     (ws / "n.txt").write_text("Ана\nБоян\nана\n", encoding="utf-8")
-    assert "Остават: Ана | Боян)" in DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws).hint()
+    assert "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]" in DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws).hint()
 
 
 def test_an_untouched_file_is_not_sorted(ws, monkeypatch, capsys):

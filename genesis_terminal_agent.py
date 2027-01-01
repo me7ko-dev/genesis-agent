@@ -154,6 +154,7 @@ from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
 from genesis_agent.list_check import DupCheck as _DupCheck
+from genesis_agent.list_check import ExtractCheck as _ExtractCheck
 from genesis_agent.list_check import SortCheck as _SortCheck
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.paths import (
@@ -2065,8 +2066,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
     _dup = _DupCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _sort = _SortCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    _extract = _ExtractCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        content += _commit.hint() + _rename.hint() + _dup.hint() + _sort.hint()
+        content += _commit.hint() + _rename.hint() + _dup.hint() + _sort.hint() + _extract.hint()
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
@@ -2385,7 +2387,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Търся защо мълчи…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                _list = next((c for c in (_dup, _sort) if c.due()), None) if not _planning else None
+                _list = next((c for c in (_dup, _sort, _extract) if c.due()), None) if not _planning else None
                 if _list is not None:
                     ui.warn("Списъкът във файла не е какъвто се иска — казвам му какво липсва.")
                     messages.append({"role": "system", "content": _list.note()})
@@ -2471,7 +2473,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _dup.warning(), _sort.warning()):
+                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _dup.warning(), _sort.warning(),
+                                                     _extract.warning()):
                     if _line:
                         ui.warn(_line)
                 if not _planning and _commit.missing(response):

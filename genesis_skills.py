@@ -915,7 +915,8 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     # Всеки ред с два интервала накрая е Markdown пренос, не съдържание (жив
     # qwen3:4b, 2026-12-31): в CSV последната колона ставаше „age  “.
     filled = [ln for ln in content.splitlines() if ln.strip()]
-    if not exact and path.suffix.lower() in (".csv", ".tsv") and len(filled) > 1 \
+    # В names.txt — „Ана  “ (2027-01-01). Не в код: там интервалите може да са в низ.
+    if not exact and path.suffix.lower() in (".csv", ".tsv", ".txt", ".list", ".lst", ".log") and len(filled) > 1 \
             and all(ln.endswith("  ") for ln in filled):
         content = re.sub(r"[ ]+(?=\r?$)", "", content, flags=re.MULTILINE)
         lint_note += " (махнати са интервалите в края на всеки ред; exact=true ги пази)"
