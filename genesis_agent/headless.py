@@ -383,7 +383,7 @@ def run(argv: list[str]) -> int:
         UNRUN_TAG_WARNING,
         WANTED_FILE_WARNING,
     )
-    from genesis_agent.code_check import CRASH_WARNING
+    from genesis_agent.code_check import CRASH_WARNING, SILENT_WARNING
     from genesis_agent.commit_check import WARNING as COMMIT_WARNING
     from genesis_agent.rename_check import WARNING as RENAME_WARNING
     red = next((w for w in ui.warnings if w.startswith(RED_TESTS_WARNING)), "")
@@ -392,7 +392,7 @@ def run(argv: list[str]) -> int:
     phantom = next((w for w in ui.warnings if w.startswith(
         (MISSING_FILE_WARNING, REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING, UNRUN_TAG_WARNING,
          WANTED_FILE_WARNING, COMMIT_WARNING, MOVE_WARNING,
-         CRASH_WARNING, RENAME_WARNING))), "")
+         CRASH_WARNING, SILENT_WARNING, RENAME_WARNING))), "")
     failed = bool(error or cut or red or crashed or phantom) or not answer.strip() or \
         answer.lstrip().startswith(("[Грешка", "Error:"))
     code = 130 if error.startswith("прекъснато") else (3 if ui.question and not failed else

@@ -548,6 +548,8 @@ def _tool_read_file(arg: str, offset=None, limit=None) -> str:
                 if whole_enc != encoding:
                     encoding = whole_enc
                     text = head.decode(encoding, "surrogateescape")
+            if head.startswith(b"SQLite format 3\x00") and (tables := _sqlite_tables(path)):
+                return f"[READ_FILE] {path} е база SQLite, не текст.{tables}"
             if encoding in ("utf-8", "cp1251", "cp1252") and b"\x00" in head[:8192]:
                 return (f"[READ_FILE] {path} е двоичен файл ({st.st_size} байта, "
                         f"{path.suffix or 'без разширение'}) — не се показва. За "
@@ -890,7 +892,7 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     lint_note = ""
     if path.suffix == ".py":
         content, syntax_note = _python_write_check(path, content)
-        from genesis_agent.code_validate import validate_code_with_ruff
+        from genesis_agent.code_validate import self_division, validate_code_with_ruff
         # Одит 2026-10-22 (мерено): `x is 1` излизаше на диска като `x == 1` и с
         # exact=true, без дума в резултата — следващият EDIT_FILE с текста на
         # модела за anchor падаше „Anchor-ът не е намерен“. exact пише точно
@@ -901,7 +903,7 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             content = detail
         elif not ok:
             lint_note = f"\n{detail}"
-        lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content)
+        lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content) + self_division(content)
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
@@ -1182,10 +1184,10 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     ruff_note = orphans = ""
     if path.suffix == ".py":
         try:
-            from genesis_agent.code_validate import lint_note
+            from genesis_agent.code_validate import lint_note, self_division
             after = path.read_text(encoding="utf-8", errors="replace")
             ruff_note = lint_note(after)
-            ruff_note += _where_defined(path, ruff_note, after)
+            ruff_note += _where_defined(path, ruff_note, after) + self_division(after)
             orphans = _orphans_note(path, before, after)
         except OSError:
             pass
@@ -1438,7 +1440,8 @@ def _tool_run_cmd(arg: str) -> str:
         parts.append(out[:6000])
     if err:
         parts.append("stderr:\n" + err[:2000])
-    hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err)
+    hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err) \
+        or ("" if res.ok else _missing_sqlite_hint(command))
     if hint:
         parts.append(hint)
     if res.ok and not (out + err).strip():
@@ -1541,6 +1544,61 @@ def _import_path_hint(output: str, root: Path) -> str:
     return (f"[подсказка] `{name}` е в корена на проекта, но pytest не го вижда от tests/. "
             "Решение: празен conftest.py в корена (или `pythonpath = .` в pytest.ini) — "
             "не sys.path хакове в тестовете.")
+
+
+def _sqlite_command(db: str, sql: str) -> str:
+    """Заявка без програмата sqlite3 — Python я носи вградена; "" — не може да се цитира сигурно."""
+    from genesis_agent.code_check import PYTHON
+    db = db.replace("\\", "/")
+    if re.search(r"[\"'$`]", db) or re.search(r"[\"$`\\]|'''", sql):
+        return ""
+    return (f"{PYTHON} -c \"import sqlite3; "
+            f"print(*sqlite3.connect('{db}').execute('''{sql.strip().rstrip(';')} '''), sep=chr(10))\"")
+
+
+def _sqlite_tables(path: Path) -> str:
+    """Таблиците и колоните на базата и готова команда за заявка; "" — не се отваря.
+
+    Жив qwen3:4b, 2027-01-01: „сумата на поръчките за София в shop.db“ стигна до
+    `sqlite3: not found` и свърши времето. immutable: без -wal/-shm до файла."""
+    import sqlite3
+    from contextlib import closing
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=2)) as db:
+            names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') "
+                                              "AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 30")]
+            shown = []
+            for name in names:
+                quoted = name.replace('"', '""')
+                columns = db.execute(f'PRAGMA table_info("{quoted}")').fetchall()
+                shown.append(f"  {name}({', '.join(f'{c[1]} {c[2]}'.strip() for c in columns[:40])})")
+    except (sqlite3.Error, OSError, ValueError):
+        return ""
+    if not shown:
+        return " Няма таблици."
+    try:
+        rel = path.resolve().relative_to(_WORKSPACE.resolve()).as_posix()
+    except (OSError, ValueError):
+        rel = str(path)
+    ready = _sqlite_command(rel, f"SELECT * FROM {names[0]} LIMIT 5")
+    return " Таблици:\n" + "\n".join(shown) + (f"\nЗаявка (смени само SELECT-а): [RUN_CMD: {ready}]" if ready else "")
+
+
+_SQLITE_RUN_RE = re.compile(r"""(?:^|&&|;)\s*sqlite3(?:\.exe)?\s+(?:-\w+\s+)*(?P<a>["']?)(?P<db>[^\s"']+)(?P=a)"""
+                            r"""\s+(?P<q>["'])(?P<sql>.+)(?P=q)\s*;?\s*$""", re.IGNORECASE | re.DOTALL)
+
+
+def _missing_sqlite_hint(command: str) -> str:
+    """`sqlite3 shop.db "SELECT …"` без инсталирана програма → същата заявка през Python."""
+    import shutil
+    m = _SQLITE_RUN_RE.search(command)
+    if not m or shutil.which("sqlite3"):
+        return ""
+    sql = m["sql"]
+    if sql.lstrip().startswith("."):
+        sql = "SELECT name, sql FROM sqlite_master"
+    ready = _sqlite_command(m["db"], sql)
+    return f"[подсказка] Програмата sqlite3 я няма тук, но Python я има вградена: [RUN_CMD: {ready}]" if ready else ""
 
 
 def _missing_package_hint(output: str) -> str:

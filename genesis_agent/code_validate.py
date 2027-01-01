@@ -15,6 +15,7 @@ never become a reason the agent can't run at all.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -185,6 +186,53 @@ def lint_note(code: str) -> str:
     if len(errors) > _MAX_ERRORS_SHOWN:
         lines.append(f"  … и още {len(errors) - _MAX_ERRORS_SHOWN}")
     return "\nRuff (само отчет, файлът не е пипнат отвъд редакцията):\n" + "\n".join(lines)
+
+
+def self_division(code: str) -> str:
+    """Делене на число на самото него: резултатът е винаги 1.
+
+    Жив qwen3:4b, 2027-01-01, „средната заплата по отдел“:
+    `for dept, total in sums.items(): total / sums[dept]` печаташе 1.00 за всеки
+    отдел, rc=0 и отговор „изпълнен е успешно“. Ruff няма такова правило."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    rows: dict[int, str] = {}
+
+    def same(left: ast.expr, right: ast.expr) -> bool:
+        return ast.dump(left) == ast.dump(right) and not isinstance(left, ast.Constant) \
+            and not any(isinstance(n, (ast.Call, ast.Await, ast.NamedExpr)) for n in ast.walk(left))
+
+    def scan(nodes: list[ast.AST], value: str, entry: str) -> None:
+        for n in (x for top in nodes for x in ast.walk(top)):
+            if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Div, ast.FloorDiv)) and (
+                    same(n.left, n.right) or value and {ast.unparse(n.left), ast.unparse(n.right)} == {value, entry}):
+                rows[n.lineno] = ast.unparse(n)
+
+    scan([tree], "", "")
+    for loop in ast.walk(tree):
+        if isinstance(loop, ast.For):
+            heads: list[tuple[ast.expr, ast.expr]] = [(loop.target, loop.iter)]
+            body: list[ast.AST] = list(loop.body)
+        elif isinstance(loop, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            heads = [(g.target, g.iter) for g in loop.generators]
+            body = [loop.key, loop.value] if isinstance(loop, ast.DictComp) else [loop.elt]
+        else:
+            continue
+        for target, source in heads:
+            if not (isinstance(target, ast.Tuple) and len(target.elts) == 2 and all(isinstance(e, ast.Name) for e in target.elts)
+                    and isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute)
+                    and source.func.attr == "items" and not source.args):
+                continue
+            key, value, holder = (ast.unparse(x) for x in (*target.elts, source.func.value))
+            # Сменено по пътя — вече не е сигурно, че е същото число.
+            changed = {ast.unparse(n) for top in body for n in ast.walk(top)
+                       if isinstance(n, (ast.Name, ast.Subscript, ast.Attribute)) and isinstance(n.ctx, ast.Store)}
+            if not changed & {key, value, holder, f"{holder}[{key}]"}:
+                scan(body, value, f"{holder}[{key}]")
+    return "".join(f"\n⚠ Ред {row}: `{text}` дели числото на самото него и винаги дава 1. За средно пази списък със "
+                   "стойностите и дели sum(списък) на len(списък). Поправи го СЕГА." for row, text in sorted(rows.items())[:3])
 
 
 # ─── JSON / YAML / TOML при запис (2026-11-05) ────────────────────────────────

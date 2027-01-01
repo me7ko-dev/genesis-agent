@@ -534,6 +534,77 @@ class CrashCheck:
         return f"{CRASH_WARNING}: {self._crash[1]}" if self._crash and self._nudged else ""
 
 
+SILENT_WARNING = "⚠ Програмата не печата нищо"
+_ASKS_OUTPUT = re.compile(r"\b(?:печата\w*|отпечат\w*|принтира\w*|извежда\w*|изведе\w*|изписва\w*|изпише\w*|prints?|outputs?|displays?)\b",
+                          re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:не|без да|not|without|stop|спри да)\s+(?:се\s+)?(?:печат|отпечат|принтир|извежд|изписв|print|output|display)",
+                      re.IGNORECASE)
+_SCRIPT_RUN = re.compile(r"(?:\S*[/\\])?(?:python[\d.]*|py)(?:\.exe)?\s+(?:-[uBEsS]\s+)*[\"']?(?P<file>[^\s\"';&|<>]+\.py)[\"']?"
+                         r"(?P<rest>[^|<>&;]*)", re.IGNORECASE)
+_READER = re.compile(r"(\w+)\s*=\s*csv\.(?:Dict)?[rR]eader\(")
+
+
+class SilentCheck:
+    """Поискано е да печата, скриптът от този ход е пуснат — rc=0 и празен изход.
+
+    Жив qwen3:4b, 2027-01-01, „средната заплата по отдел“: вторият цикъл по същия
+    csv.DictReader беше празен, `python3 avg.py` не отпечата нищо, а отговорът беше
+    „изведе правилните резултати: ИТ 3000.00“ с ok:true."""
+
+    def __init__(self, request: str, root: Path) -> None:
+        self._asked = bool(_ASKS_OUTPUT.search(request or "")) and not _NEGATED.search(request or "")
+        self._root, self._files = root, set[str]()
+        self._silent: tuple[str, Path] | None = None
+        self._nudged = False
+
+    def observe(self, result: str) -> None:
+        if not self._asked:
+            return
+        result = result or ""
+        if edited := re.findall(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", result, re.MULTILINE):
+            self._files |= {Path(p).name for p in edited}
+            self._silent = None
+            return
+        head = _RUN_HEADER.match(result)
+        run = _SCRIPT_RUN.fullmatch(head.group(1).strip()) if head else None
+        if head is None or run is None:
+            return
+        path = self._root / run["file"]
+        self._silent = None
+        if head.group(2) == "0" and not result[head.end():].strip() and path.name in self._files and self._runs(path):
+            self._silent = (head.group(1).strip()[:120], path)
+
+    @staticmethod
+    def _runs(path: Path) -> bool:
+        """Прави ли файлът нещо при пускане — модул само с функции мълчи редно."""
+        try:
+            body = ast.parse(path.read_text(encoding="utf-8")).body
+        except (OSError, ValueError, SyntaxError, RecursionError):
+            return False
+        quiet = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign)
+        return any(not isinstance(n, quiet) and not _is_docstring(n) for n in body)
+
+    def due(self) -> bool:
+        return self._silent is not None and not self._nudged
+
+    def note(self) -> str:
+        self._nudged = True
+        assert self._silent is not None
+        command, path = self._silent
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            source = ""
+        twice = next((n for n in _READER.findall(source) if len(re.findall(rf"\bin {n}\b", source)) > 1), "")
+        why = (f" `{twice}` се обхожда два пъти, а вторият път вече е празен: запази редовете веднъж с list({twice})."
+               if twice else " Виж защо кодът не стига до print.")
+        return (f"[проверка на кода] `{command}` не отпечата НИЩО, а се иска да печата. Числата в отговора ти не са от нея."
+                f"{why} Поправи го СЕГА с EDIT_FILE и пусни същата команда пак.")
+
+    def still(self) -> str:
+        return f"{SILENT_WARNING}: {self._silent[0]}" if self._silent and self._nudged else ""
+
+
 class MismatchCheck:
     """Като RunCheck: `observe` за всеки резултат, `due(отговор)` когато
     моделът спре да вика инструменти. Пази последното разминаване на всяка
