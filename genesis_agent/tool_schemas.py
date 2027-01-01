@@ -893,6 +893,41 @@ def _shape(node: ast.stmt, moved: set[str]) -> str:
                   "", ast.unparse(node))
 
 
+def same_outline(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията има същите части в същия ред като файла —
+    различни са само стойности, тела и вносове.
+
+    Жив qwen3:4b, 2027-01-01: верният цял файл с `import os` най-горе беше отказан
+    четири пъти поред, а `import os`, сложен веднъж под мястото, където се ползва,
+    не можеше да се премести."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
+    if new.count("...") > source.count("...") or new.count("…") > source.count("…"):
+        return None
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(source).body
+    except (ValueError, SyntaxError, RecursionError):
+        return None
+    kinds = (ast.Import, ast.ImportFrom)
+    parts = [[n for n in tree if not isinstance(n, kinds)] for tree in (mine, theirs)]
+    if len(parts[0]) < 2 or len(parts[0]) != len(parts[1]):
+        return None
+    for m, t in zip(*parts, strict=True):
+        if type(m) is not type(t) or _bound_name(m) != _bound_name(t) or not _bound_name(m) and ast.dump(m) != ast.dump(t):
+            return None
+        if isinstance(m, _DEFS) and isinstance(t, _DEFS) and (
+                len(m.decorator_list) < len(t.decorator_list)
+                or {_bound_name(x) for x in t.body} - {_bound_name(x) for x in m.body} and isinstance(t, ast.ClassDef)):
+            return None
+    names = [{(a.asname or a.name).split(".")[0] for n in tree if isinstance(n, kinds) for a in n.names}
+             for tree in (mine, theirs)]
+    used = {n.id for s in mine for n in ast.walk(s) if isinstance(n, ast.Name)}
+    notes = [{ln.strip() for ln in t.split("\n") if ln.strip().startswith("#")} for t in (new, source)]
+    if (names[1] - names[0]) & used or notes[1] - notes[0]:
+        return None
+    return source, new + ("\n" if source.endswith("\n") else "")
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
@@ -940,6 +975,9 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
+_ASSIGNED_RE = re.compile(r"([A-Za-z_][\w.]*)\s*(?::[^=]+)?=(?!=)")
+
+
 def _moved_lines(old: str, new: str) -> set[str]:
     """Редовете на функции, които новият текст вече внася отвън: не са изгубени.
     „върни ги СЕГА“ за преместена функция я връщаше на старото място (2027-01-01)."""
@@ -958,6 +996,9 @@ def lost_lines(old: str, new: str) -> list[str]:
     have = set(now) | _moved_lines(old, new)
     gone = [ln for ln in dict.fromkeys(was) if ln not in have and re.search(r"\w", ln)]
     fresh = [ln for ln in now if ln not in set(was)]
+    # `PORT = 8000` → `PORT = os.environ.get(…)`: сменена стойност, не изгубен ред.
+    given = {m[1] for ln in fresh if (m := _ASSIGNED_RE.match(ln))}
+    gone = [ln for ln in gone if not ((m := _ASSIGNED_RE.match(ln)) and m[1] in given)]
     if len(gone) > 30 or len(fresh) > 200:
         return []       # пренаписан файл, не редакция
     # Едно към едно, най-приликата първа: нов <h1> замества стария <h1>, не и <p> до него.

@@ -1307,6 +1307,13 @@ _WANTED_FILE_RE = re.compile(
     r"(?:напиши|създай|направи|генерирай|запиши|write|create|generate|make)(?:\s+(?:ми|един|едно|нов|ново|кратък|"
     r"кратко|прост|файл|файла|скрипт|документ|me|a|an|the|new|short|simple|file|script))*\s+"
     r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+# „Колко са продажбите… Напиши ги в totals.txt“: между глагола и името стои какво се пише.
+_RESULT_FILE_RE = re.compile(
+    r"\b(?:напиши|запиши|запази|сложи|write|save|put)\s+(?:(?:ги|го|я|всичко|резултат\w*|отговор\w*|сум\w+|"
+    r"списък\w*|them|it|the|results?|answer|list|totals?)\s+){1,2}(?:във|в|in|to|into)\s+(?:нов\s+)?(?:файл\w*\s+|file\s+)?"
+    r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+_AMOUNTS_RE = re.compile(r"\b(?:колко|сум(?:а|и|ата|ите)|общо|средн\w*|брой|how\s+(?:many|much)|totals?|sum|average)\b",
+                         re.IGNORECASE)
 
 
 def wanted_file(request: str, text: str, workspace: Path) -> str:
@@ -1317,7 +1324,7 @@ def wanted_file(request: str, text: str, workspace: Path) -> str:
     text = (text or "").strip()
     if text.endswith("?") or _ADMITS_REFUSAL_RE.search(text):
         return ""
-    for m in _WANTED_FILE_RE.finditer(request or ""):
+    for m in (*_WANTED_FILE_RE.finditer(request or ""), *_RESULT_FILE_RE.finditer(request or "")):
         if not _exists_somewhere(m["name"], workspace):
             return m["name"]
     return ""
@@ -1427,6 +1434,30 @@ def left_behind(request: str, workspace: Path) -> tuple[str, str]:
     return f"{name} още е и в {source}", note
 
 
+_FRAME_RE = re.compile(r'File "([^"\n]+)", line (\d+)')
+
+
+def _trace_hint(request: str, workspace: Path) -> list[str]:
+    """Поставен traceback: редът, на който гърми, от самия файл.
+
+    Жив qwen3:4b, 2027-01-01: „can only concatenate str“ при печатането беше „оправено“
+    с `return str(result)` във функцията — изходът верен, стойността вече не е число."""
+    for name, number in reversed(_FRAME_RE.findall(request)):
+        path = Path(name.replace("\\", "/"))
+        for candidate in (workspace / path, workspace / path.name):
+            try:
+                if not candidate.resolve().is_relative_to(workspace.resolve()):
+                    continue
+                line = candidate.read_text(encoding="utf-8", errors="replace").splitlines()[int(number) - 1].strip()
+            except (OSError, ValueError, IndexError):
+                continue
+            if line:
+                shown = candidate.relative_to(workspace).as_posix()
+                return [(f"Гърми на ред {number} в {shown}: `{line[:160]}`. Поправи причината; функциите да връщат "
+                         "същия вид стойност както досега.")]
+    return []
+
+
 def _option_hint(request: str, workspace: Path) -> list[str]:
     """Нова `--опция` за скрипт, който чете sys.argv направо."""
     from genesis_agent.code_check import OPTION_RE, option_recipe
@@ -1457,8 +1488,13 @@ def local_hint(request: str, workspace: Path) -> str:
         if about:
             hints.append(f"Първо прочети {', '.join(about[:3])}.")
         hints.append(f"Файлът {name} се записва с [WRITE_FILE: {name}] … [END_WRITE]; текст в чата не е файл.")
+        if _RESULT_FILE_RE.search(request) and _AMOUNTS_RE.search(request):
+            # Във файла отиваха само имената; с това — 4 от 5 верни (2027-01-01). Образец
+            # „<име>: <число>“ вместо него: сметката се прескача и сумата е 219.5, не 220.
+            hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
+    hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
         # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.

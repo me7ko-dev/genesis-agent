@@ -144,6 +144,7 @@ from genesis_agent import claim_check
 from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
+from genesis_agent.code_check import CrashCheck as _CrashCheck
 from genesis_agent.code_check import MismatchCheck as _MismatchCheck
 from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
@@ -161,6 +162,7 @@ from genesis_agent.paths import (
     load_config,
     workspace_dir,
 )
+from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
 from genesis_agent.terminal_text import safe as _terminal_safe
 from genesis_agent.tool_schemas import load_tool_arguments
@@ -2055,8 +2057,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     limit = getattr(messages, "maxlen", None)
     messages = deque(messages)
     _commit = _CommitCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    _rename = _RenameCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        content += _commit.hint()
+        content += _commit.hint() + _rename.hint()
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
@@ -2092,6 +2095,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                            brief=os.environ.get("GENESIS_LOCAL_ONLY") == "1")
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
+    _crash = _CrashCheck()
     _option_check = _OptionCheck(user_input)
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
     _refused = claim_check.RefusedEdits()
@@ -2210,6 +2214,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _page_check.observe(result)
                     _run_check.observe(result)
                     _mismatch.observe(result)
+                    _crash.observe(result)
                     _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
@@ -2290,6 +2295,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _page_check.observe(_r)
                 _run_check.observe(_r)
                 _mismatch.observe(_r)
+                _crash.observe(_r)
                 _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
@@ -2355,6 +2361,18 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn("Новата опция не работи — казвам му да я поправи.")
                     messages.append({"role": "system", "content": _option_check.note()})
                     with ui.thinking("Поправям опцията…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if _crash.due() and not _planning:
+                    ui.warn("Смененият код гърми — казвам му да го поправи.")
+                    messages.append({"role": "system", "content": _crash.note()})
+                    with ui.thinking("Поправям грешката…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if not _planning and _rename.due():
+                    ui.warn(f"Старото име {_rename.old} още стои — казвам му да го смени и там.")
+                    messages.append({"role": "system", "content": _rename.note()})
+                    with ui.thinking("Довършвам преименуването…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 if _mismatch.due(response) and not _planning:
@@ -2430,6 +2448,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                for _line in () if _planning else (_crash.still(), _rename.warning()):
+                    if _line:
+                        ui.warn(_line)
                 if not _planning and _commit.missing(response):
                     ui.warn(f"{_COMMIT_WARNING}: промените още не са записани в git.")
                 _red_rc = claim_check.green_claim_after_red(_unsupported, _executed)
