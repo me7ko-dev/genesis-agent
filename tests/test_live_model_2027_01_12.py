@@ -101,3 +101,17 @@ def test_breaks_on_the_last_row_only(ws, old, kept):
     gs.parse_and_execute_tools("[READ_FILE: p.csv]")
     gs.parse_and_execute_tools("[WRITE_FILE: p.csv]\nname,city\nДора,Варна  \n[END_WRITE]")
     assert (ws / "p.csv").read_text(encoding="utf-8").rstrip("\n").endswith(" ") is kept
+
+
+@pytest.mark.parametrize("local, block, written", [
+    ("1", CONFIG.replace('  "debug": true,\n', ""), True), ("0", CONFIG.replace('  "debug": true,\n', ""), False),
+    ("1", '{\n  "host": "localhost"\n}\n', False)])
+def test_the_right_file_shown_but_not_written(ws, monkeypatch, capsys, local, block, written):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", local)
+    replies = ["[READ_FILE: config.json]", f"Ключът е махнат. Съдържанието е:\n```json\n{block}```"]
+    monkeypatch.setattr(gta, "ask_genesis", lambda messages, tools=None: (replies.pop(0) if replies else "Готово.", None))
+    rc = headless.run([ASK, "--output-format", "json"])
+    assert (len(json.loads((ws / "config.json").read_text(encoding="utf-8"))) == 3) is written
+    assert (rc == 0) is written, capsys.readouterr().out[-600:]

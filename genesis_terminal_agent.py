@@ -2383,6 +2383,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 _list = next((c for c in _lists if c.due()), None) if not _planning else None
+                if _list is not None and os.environ.get("GENESIS_LOCAL_ONLY") == "1" and (_shown := _list.shown(response)):
+                    ui.warn(f"Показа верния {_list.name}, без да го запише — записвам го.")
+                    response = _shown
+                    continue
                 if _list is not None:
                     ui.warn("Файлът не е какъвто се иска — казвам му какво липсва.")
                     messages.append({"role": "system", "content": _list.note()})

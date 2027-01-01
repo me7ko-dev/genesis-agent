@@ -58,7 +58,7 @@ class _ListCheck:
 
     def __init__(self, request: str, root: Path) -> None:
         self.name, self._nudged, self._reminded = "", False, 0
-        self._from = ""
+        self._from, self._taken = "", False
         self._expected: list[str] = []
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         if len(names) != 1:
@@ -122,6 +122,18 @@ class _ListCheck:
             return ""
         self._reminded += 1
         return f"\n\n({wrong}. {ready})"
+
+    def shown(self, reply: str) -> str:
+        """Записът, ако отговорът показва точно верния файл в блок, но не го е пратил.
+
+        Жив qwen3:4b, 2027-01-01: „ключът е махнат, съдържанието е: ```json …```“ — и на
+        повторната молба пак същото. Само при пълно съвпадение; пише се по обичайния път."""
+        want = [ln.rstrip() for ln in self._expected]
+        for block in re.findall(r"^```[\w-]*[ \t]*\n(.*?)^```", reply or "", re.DOTALL | re.MULTILINE):
+            if not self._taken and want and [ln.rstrip() for ln in block.strip("\n").splitlines()] == want:
+                self._taken = True
+                return f"[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
+        return ""
 
     def warning(self) -> str:
         return f"{self.warn}: {wrong}" if (wrong := self.wrong()) else ""
