@@ -155,11 +155,9 @@ def test_crlf_stays(monkeypatch, tmp_path):
 @pytest.mark.parametrize("body", [
     "def total(items):\n    ...",                       # заместен код
     "def total(items):\n    return 1  # … останалото",
-    "def other(items):\n    return 1",                  # няма такава
     "from __future__ import annotations\n\n\n" + NEW,
     "def d():\n    return 3",                           # декораторът би се загубил
     "class C:\n    def m(self):\n        return 5",     # метод би се загубил
-    NEW + "\n\n\ndef b():\n    return 2",               # едната я няма
     NEW + "\n\n\nprint(1)",
     "# важно\n" + NEW,
     "return sum(items)",
@@ -226,13 +224,13 @@ def test_the_same_body_under_a_new_name_is_a_rename(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("body", [
-    "def multiply(a, b):\n    return a * b + 1",        # друго тяло: ново или променено?
-    "def calc(a, b):\n    return a * b\n\n\ndef multiply(a, b):\n    return a * b",      # calc остава
+    "def multiply(a, b):\n    return a * b + 1",
+    "def calc(a, b):\n    return a * b\n\n\ndef multiply(a, b):\n    return a * b",
 ])
-def test_a_new_function_is_not_taken_for_a_rename(monkeypatch, tmp_path, body):
+def test_a_new_function_is_added_not_taken_for_a_rename(monkeypatch, tmp_path, body):
     src = "def calc(a, b):\n    return a * b\n\n\ndef other(a):\n    return a\n"
     out, text = _edit(monkeypatch, tmp_path, body, src=src)
-    assert "❌" in out and text == src
+    assert "✓" in out and text == src + "\n\n" + body[body.index("def multiply"):] + "\n"
 
 
 def test_what_the_edit_leaves_out_stays(monkeypatch, tmp_path):

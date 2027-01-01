@@ -72,9 +72,11 @@ from genesis_agent.tool_schemas import (
     search_replace_blocks,
     split_on_ruler,
     text_tool_calls,
+    unescaped_json,
     unfenced_content,
     unknown_tool_names,
     whole_definition,
+    whole_file,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -390,8 +392,29 @@ def _did_you_mean(path: Path, *, limit: int = 3) -> str:
     except OSError:
         return ""
     if not found:
-        return ""
+        # Имената се налучкваха едно след друго (жив qwen3:4b, 2027-01-01:
+        # main.py, a/config.py, b/settings.py → „няма такова нещо в проекта“).
+        few = _few_files(_WORKSPACE)
+        return (f" Файловете в проекта: {few}. Прочети нужния от тях или търси с [SEARCH_CODE: дума]."
+                if few else "")
     return " Може би: " + ", ".join(found[:limit]) + "?"
+
+
+def _few_files(root: Path, cap: int = 40) -> str:
+    """Всички файлове под `root`, ако са малко; иначе празно. Тайните — не."""
+    names: list[str] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            at = Path(dirpath)
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
+                                 and not sandbox.sensitive_path_reason((at / d).as_posix() + "/"))
+            names += [(at / f).relative_to(root).as_posix() for f in sorted(filenames)
+                      if not f.startswith(".") and not sandbox.file_secret_reason(at / f)]
+            if len(names) > cap or len(dirnames) > cap:
+                return ""
+    except (OSError, ValueError):
+        return ""
+    return ", ".join(names)
 
 
 def _sensitive_root_refusal(tool: str, root: Path) -> str | None:
@@ -877,7 +900,9 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
-        lint_note = data_note(path, content)
+        plain = unescaped_json(content) if path.suffix.lower() == ".json" and not exact else ""
+        content = plain or content
+        lint_note = data_note(path, content) + (' (махнати са чертите пред кавичките: \\" → ")' if plain else "")
     # Всеки ред с два интервала накрая е Markdown пренос, не съдържание (жив
     # qwen3:4b, 2026-12-31): в CSV последната колона ставаше „age  “.
     filled = [ln for ln in content.splitlines() if ln.strip()]
@@ -1597,6 +1622,10 @@ def _tool_list_dir(arg: str) -> str:
     for entry in entries[:200]:
         marker = "📁" if entry.is_dir() else "📄"
         lines.append(f"  {marker} {entry.name}")
+    if any(e.is_dir() for e in entries) and not _outside_note(path):
+        few = _few_files(path)
+        if "/" in few:
+            lines.append(f"  (с подпапките: {few})")
     if len(entries) > 200:
         # Съкратеният списък е азбучен, значи цели буквени "опашки" изчезват —
         # в папка с 2157 .md файла `skills.json` (буква "s") просто не се
@@ -1971,14 +2000,18 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         ruled = split_on_ruler(path, body) if path else None
         if ruled:
             return ruled
-        if path.strip().lower().endswith((".py", ".pyi")):
-            try:
-                source = read_text_any(_resolve_noted(path.strip(), redirect=False)[0]).replace("\r\n", "\n")
-            except (OSError, ValueError):
-                source = ""
-            whole = whole_definition(body, source)
-            if whole:
-                return whole
+        suffix = Path(path.strip()).suffix.lower()
+        file = _resolve_noted(path.strip(), redirect=False)[0]
+        try:
+            source = read_text_any(file).replace("\r\n", "\n") if path.strip() and file.is_file() else ""
+        except (OSError, ValueError):
+            source = ""
+        whole = whole_definition(body, source) if suffix in (".py", ".pyi") else None
+        # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
+        if not whole and source and not _unseen_reason(file):
+            whole = whole_file(body, source, json_file=suffix == ".json", python=suffix in (".py", ".pyi"))
+        if whole:
+            return whole
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
