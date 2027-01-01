@@ -61,6 +61,7 @@ from genesis_agent.tool_schemas import (
     ARGUMENT_ALIASES,
     FULL_TOOLS,
     blank_thinking,
+    block_between,
     clean_command,
     clean_path,
     css_rules,
@@ -2223,7 +2224,9 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not whole and seen:
         whole = whole_file(body, source, json_file=suffix == ".json", python=python,
                            table=suffix in (".csv", ".tsv"))
-    return whole
+    # В списък „блокът“ може да е и откъс с нов ред между два познати.
+    return whole or (None if python or suffix in (".json", ".txt", ".md", ".csv", ".tsv", ".log", ".list", ".lst")
+                     else block_between(body, source))
 
 
 def _not_twice(path: str, old: str, new: str) -> tuple[str, str] | None:

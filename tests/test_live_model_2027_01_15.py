@@ -57,3 +57,34 @@ def test_a_list_as_a_default_is_named(ws, ask, source, said):
     (ws / "bag.py").write_text(source, encoding="utf-8")
     hint = local_hint(ask, ws)
     assert ("помни между извикванията" in hint and "if bag is None:" in hint and "bag=None" in hint) is said
+
+
+PAGE = ('<html>\n<body>\n<nav>\n  <a href="index.html">Начало</a>\n  <a href="about.html">За нас</a>\n</nav>\n'
+        "<h1>Начало</h1>\n<ul>\n  <li>а</li>\n</ul>\n<ul>\n  <li>б</li>\n</ul>\n</body>\n</html>\n")
+NAV = '<nav>\n  <a href="index.html">Начало</a>\n  <a href="about.html">За нас</a>\n  <a href="contact.html">Контакти</a>\n</nav>'
+
+
+def _page(ws, body):
+    (ws / "index.html").write_text(PAGE, encoding="utf-8")
+    gs.parse_and_execute_tools(f"[EDIT_FILE: index.html]\n{body}\n[END_EDIT]")
+    return (ws / "index.html").read_text(encoding="utf-8")
+
+
+def test_a_block_with_known_ends_is_replaced(ws):
+    gs.parse_and_execute_tools("[READ_FILE: index.html]")
+    added = '  <a href="contact.html">Контакти</a>\n'
+    assert _page(ws, NAV) == PAGE.replace("</nav>", added + "</nav>")
+    assert _page(ws, f"```html\n{NAV}\n```") == PAGE.replace("</nav>", added + "</nav>")
+
+
+def test_rows_of_a_list_are_not_a_block(ws):
+    (ws / "t.txt").write_text("а\nб\nв\nг\n", encoding="utf-8")
+    gs.parse_and_execute_tools("[EDIT_FILE: t.txt]\nа\nб\nд\nв\n[END_EDIT]")
+    assert (ws / "t.txt").read_text(encoding="utf-8") == "а\nб\nв\nг\n"
+
+
+@pytest.mark.parametrize("body", [
+    NAV.replace('  <a href="about.html">За нас</a>\n', ""), "<ul>\n  <li>а</li>\n  <li>в</li>\n</ul>", NAV.replace("</nav>", "</div>"),
+    "<nav>\n  ...\n  <a>Контакти</a>\n</nav>", "<nav>\n</nav>"])
+def test_an_unclear_block_is_refused(ws, body):
+    assert _page(ws, body) == PAGE

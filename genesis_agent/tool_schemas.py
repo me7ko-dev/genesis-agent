@@ -1046,6 +1046,31 @@ def whole_in_new(old: str, new: str, source: str) -> bool:
     return all(ln in lines for ln in rest)
 
 
+def block_between(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията е новият вид на един блок: първият и последният
+    ѝ ред стоят във файла точно по веднъж, а между тях нищо не изчезва.
+
+    Жив qwen3:4b, 2027-01-01, „добави връзка в менюто“: вярното `<nav>…</nav>` беше
+    отказано два пъти в двата файла — до края на времето."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
+    if "..." in new or "…" in new:
+        return None
+    now, lines = [ln.rstrip() for ln in new.split("\n")], source.split("\n")
+    was = [ln.rstrip() for ln in lines]
+    if len(now) < 3 or now[0] == now[-1] or any(was.count(edge) != 1 or not edge.strip() for edge in (now[0], now[-1])):
+        return None
+    first, last = was.index(now[0]), was.index(now[-1])
+    old = was[first:last + 1]
+    if last <= first or old == now:
+        return None
+    rest = iter(now)
+    if not all(ln in rest for ln in old):
+        return None                 # сменена или махната връзка: не е ясно нарочно ли е
+    out = [*lines[:first], *now, *lines[last + 1:]]
+    return source, "\n".join(out)
+
+
 def _parses(text: str, json_file: bool, python: bool) -> bool:
     try:
         if json_file:
