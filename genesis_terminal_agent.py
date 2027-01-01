@@ -2085,6 +2085,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _mismatch = _MismatchCheck()
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
     _refused = claim_check.RefusedEdits()
+    # Редове, изчезнали при редакция, без някой да ги е искал (2027-01-01).
+    _lost = claim_check.LostLines(user_input)
     # Тест отпреди хода, отслабен в него (code_check, 2026-11-05).
     _test_edit = _TestEditCheck(user_input, Path(genesis_skills._WORKSPACE).resolve())
     # Приемни тестове само от заявката (genesis_agent.acceptance): с безплатен
@@ -2196,6 +2198,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _run_check.observe(result)
                     _mismatch.observe(result)
                     _refused.observe(result)
+                    _lost.observe(result)
                     _accept.observe(result)
                     _entry = claim_check.counts_as_executed(
                         name, " ".join(str(v) for v in args.values()), result)
@@ -2274,6 +2277,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _run_check.observe(_r)
                 _mismatch.observe(_r)
                 _refused.observe(_r)
+                _lost.observe(_r)
                 _accept.observe(_r)
             if not tool_results:
                 # Празно ≠ непременно "приключи" — може да е объркан tool tag
@@ -2389,6 +2393,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _unedited = "" if _planning else _refused.false_done(response)
                 if _unedited:
                     ui.warn(f"{claim_check.REFUSED_EDIT_WARNING}: {_unedited}")
+                _gone = "" if _planning else _lost.unmentioned(response)
+                if _gone:
+                    ui.warn(f"При редакцията изчезнаха и редове, за които не си говорил — {_gone}")
                 if getattr(_TURN_STREAM, "cut", False):
                     # „таван“ в реда → `genesis -p` го отчита като недовършен.
                     ui.warn("Отговорът е отрязан на тавана на изходните токени — "

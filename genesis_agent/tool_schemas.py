@@ -844,7 +844,9 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
     отказа и край на хода). Само ако започва като файла, пази поне половината му
-    редове и никъде не изчезва парче без замяна: откъс от началото не е целият."""
+    редове и никъде не изчезва парче без замяна: откъс от началото не е целият.
+    Изключение: същият файл без нищо друго сменено, само с парче по-малко по
+    средата — това може да значи единствено „изтрий го“."""
     fenced = _WHOLE_FENCE_RE.fullmatch(body)
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
     if json_file:
@@ -863,14 +865,37 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     except (ValueError, SyntaxError, RecursionError):
         return None
     kept = 0
-    for op, a, b, c, d in difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes():
+    steps = difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes()
+    only_cut = was[-1] == now[-1] and {s[0] for s in steps} == {"equal", "delete"} \
+        and steps[0][0] == steps[-1][0] == "equal"
+    for op, a, b, c, d in steps:
         if op == "equal":
             kept += b - a
-        elif op in ("delete", "replace") and b - a > d - c:
+        elif op in ("delete", "replace") and b - a > d - c and not only_cut:
             return None
     if kept * 2 < len(was):
         return None
     return source, new + ("\n" if source.endswith("\n") else "")
+
+
+def lost_lines(old: str, new: str) -> list[str]:
+    """Редове от `old`, от които в `new` няма и следа (нито подобен ред)."""
+    was, now = ([ln.strip() for ln in t.split("\n") if ln.strip()] for t in (old, new))
+    have = set(now)
+    gone = [ln for ln in dict.fromkeys(was) if ln not in have and re.search(r"\w", ln)]
+    fresh = [ln for ln in now if ln not in set(was)]
+    if len(gone) > 30 or len(fresh) > 200:
+        return []       # пренаписан файл, не редакция
+    # Едно към едно, най-приликата първа: нов <h1> замества стария <h1>, не и <p> до него.
+    pairs = sorted(((difflib.SequenceMatcher(None, g, f).ratio(), i, j) for i, g in enumerate(gone)
+                    for j, f in enumerate(fresh)), reverse=True)
+    replaced: set[int] = set()
+    used: set[int] = set()
+    for ratio, i, j in pairs:
+        if ratio >= 0.5 and i not in replaced and j not in used:
+            replaced.add(i)
+            used.add(j)
+    return [g for i, g in enumerate(gone) if i not in replaced]
 
 
 def _insert_point(tree: list[ast.stmt], lines: list[str]) -> int:
