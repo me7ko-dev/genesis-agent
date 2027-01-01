@@ -5,7 +5,9 @@ import json
 import pytest
 
 import genesis_skills as gs
+from genesis_agent.claim_check import local_hint
 from genesis_agent.list_check import DupCheck, SortCheck
+from genesis_agent.rename_check import RenameCheck
 
 TODO = "3. Плащане\n1. Дизайн\n10. Пускане\n2. Код\n"
 ASK = "Подреди редовете в todo.txt по номера отпред."
@@ -125,3 +127,30 @@ def test_asked_removal_is_not_called_a_loss(ws, monkeypatch):
 def test_a_copy_inside_the_command(ws, code, noted):
     (ws / "m.py").write_text("def days(m):\n    return 29\n", encoding="utf-8")
     assert ("копие" in gs._copied_in_command(f'python3 -c "{code}"')) is noted
+
+
+LOG = "".join(f"user{i % 7} login {i * 3 % 11}s\n" for i in range(120)) + "user30 x\n"
+
+
+@pytest.mark.parametrize("request_text, hint", [
+    ("Колко пъти се среща user3 в log.txt?", "„user3“ се среща в log.txt 17 пъти; като част от по-дълга дума — общо 18"),
+    ("How many times does user3 appear in log.txt?", "17 пъти"), ("Колко реда има в log.txt?", "има 121 реда"),
+    ("Колко пъти се среща „login 5s“ в log.txt?", "„login 5s“ се среща в log.txt 11 пъти"),
+    ("Колко пъти се среща User в log.txt?", "без разлика на големи и малки букви — общо 121"),
+    ("Колко потребители има в log.txt?", ""), ("Колко пъти се среща user3 в none.txt?", ""),
+    ("Колко пъти се среща user3 в ../ws2/log.txt?", "")])
+def test_counting_is_done_by_genesis(ws, request_text, hint):
+    (ws.parent / "ws2").mkdir()
+    for folder in (ws, ws.parent / "ws2"):
+        (folder / "log.txt").write_text(LOG, encoding="utf-8")
+    got = local_hint(request_text, ws)
+    assert (hint in got) if hint else "Genesis" not in got
+
+
+@pytest.mark.parametrize("request_text, old", [
+    ("Преименувай функцията total в shop.py на subtotal", "total"),
+    ("Преименувай ключа user_name във shop.py на username", "user_name"),
+    ("Преименувай total в shop.py на subtotal", "")])                # без „функцията“ е и обикновена дума
+def test_a_rename_that_names_the_file(ws, request_text, old):
+    (ws / "shop.py").write_text("def total(user_name): pass\n", encoding="utf-8")
+    assert RenameCheck(request_text, ws).old == old

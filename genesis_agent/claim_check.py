@@ -1434,6 +1434,39 @@ def left_behind(request: str, workspace: Path) -> tuple[str, str]:
     return f"{name} още е и в {source}", note
 
 
+_TIMES_RE = re.compile(r"(?:колко\s+пъти\s+(?:се\s+)?(?:среща|срещат|появява|появяват|има|е)|how\s+many\s+times\s+(?:does|is|do))\s+"
+                       r"(?:думата\s+|името\s+|низът\s+|the\s+word\s+)?(?:[\"'`„“](?P<q>[^\"'`„“”\n]{1,80})[\"'`“”]|(?P<w>[\w.@:-]+))"
+                       r"(?=\s+(?:във|в|из|appears?|occurs?|in|mentioned)\b)", re.IGNORECASE)
+_LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:във|в)\s+)?(?:файла\s+)?(?=[\w./-]+\.\w)|"
+                       r"how\s+many\s+lines\s+(?:are\s+(?:there\s+)?in|does|in)\s+(?=[\w./-]+\.\w)", re.IGNORECASE)
+
+
+def _count_hint(request: str, workspace: Path) -> list[str]:
+    """Броят, сметнат от самия файл: малкият модел брои наум.
+
+    Жив qwen3:4b, 2027-01-01: „колко пъти се среща user3 в log.txt“ (120 реда) → „15“, а са 17."""
+    from genesis_agent import sandbox
+    asked, names = _TIMES_RE.search(request), list(dict.fromkeys(_MENTIONED_FILE_RE.findall(request)))
+    if not asked and not _LINES_RE.search(request) or len(names) != 1:
+        return []
+    path = workspace / names[0]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() \
+                or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return []
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    if not asked:
+        return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
+    what = asked["q"] or asked["w"]
+    exact = len(re.findall(rf"(?<!\w){re.escape(what)}(?!\w)", text))
+    within, any_case = text.count(what), len(re.findall(re.escape(what), text, re.IGNORECASE))
+    more = [f"като част от по-дълга дума — общо {within}"] if within != exact else []
+    more += [f"без разлика на големи и малки букви — общо {any_case}"] if any_case != within else []
+    return [f"Преброено от Genesis: „{what}“ се среща в {names[0]} {exact} пъти{'; ' + '; '.join(more) if more else ''}."]
+
+
 _FRAME_RE = re.compile(r'File "([^"\n]+)", line (\d+)')
 
 
@@ -1494,6 +1527,7 @@ def local_hint(request: str, workspace: Path) -> str:
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
+    hints += _count_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
