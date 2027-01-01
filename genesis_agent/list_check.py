@@ -144,7 +144,12 @@ class _ListCheck:
             if not self._taken and want and [ln.rstrip() for ln in (block or "").strip().splitlines()] == want:
                 self._taken = True
                 return f"[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
-        return ""
+        # Същия ден, „паролата да се чете от средата“: получи готовия файл два пъти, отговори
+        # „актуализиран е“ и не го прати (3 от 3). Каквото ще му се каже да прати, се записва.
+        ready = "" if self._taken or (reply or "").rstrip().endswith("?") else self._ready()
+        if ready:
+            self._taken = True
+        return ready.partition("\n")[2]
 
     def warning(self) -> str:
         return f"{self.warn}: {wrong}" if (wrong := self.wrong()) else ""

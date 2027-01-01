@@ -84,6 +84,14 @@ _CHANGES_FILES = re.compile(r"""(?:,\s*|mode=|\.open\()['"][rbt]*[wax+][rbt+]*['
 OPTION_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
 
 
+def _inputs(f: ast.FunctionDef) -> str:
+    """„<вход>“, ако функцията иска нещо. Иначе жив qwen3:4b (2027-01-01) прати dsn('test') на
+    функция без параметри и TypeError изяде останалото време, при верен код."""
+    a = f.args
+    needs = len(a.posonlyargs) + len(a.args) > len(a.defaults) or a.vararg or any(d is None for d in a.kw_defaults)
+    return "<вход>" if needs else ""
+
+
 def _only_settings(path: Path) -> bool:
     """Само `ИМЕ = стойност` — няма какво да се пусне."""
     try:
@@ -145,12 +153,12 @@ class RunCheck:
                 tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
             except (OSError, SyntaxError, ValueError, RecursionError):
                 continue
-            funcs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")]
+            funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")]
             in_root = self._root is None or path.parent in (Path("."), self._root, self._root.resolve())
             plain = all(isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign,
                                        ast.AnnAssign)) or _is_docstring(n) for n in tree.body)
             if funcs and plain and in_root and path.stem.isidentifier():
-                return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{funcs[-1]}(<вход>))"]'
+                return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{funcs[-1].name}({_inputs(funcs[-1])}))"]'
             if re.fullmatch(r"[\w./:\\-]+", str(path)):
                 # Без аргументи `todo.py` печата само употребата — и това минаваше за проба.
                 source = ast.unparse(tree)

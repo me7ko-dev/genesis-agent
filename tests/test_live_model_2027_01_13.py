@@ -3,6 +3,7 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
+from genesis_agent.code_check import RunCheck
 from genesis_agent.list_check import SecretCheck
 from genesis_agent.tool_schemas import css_rules
 from genesis_agent.unchanged_check import UnchangedCheck
@@ -75,6 +76,17 @@ def test_a_css_rule_that_is_only_shown_gets_written(ws, monkeypatch):
     SHOWN + " Да го запиша ли?", "```python\nprint(area(2, 3))\n```\n", "```\nне е код (\n```\n"])
 def test_other_blocks_are_not_written(ws, monkeypatch, reply):
     assert not _check(ws, monkeypatch).shown(reply)
+
+
+def test_the_shown_fix_reaches_the_disk_in_a_turn(ws, monkeypatch):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    (ws / "many.py").write_text(BIG, encoding="utf-8")
+    replies = ["[READ_FILE: many.py]", SHOWN]
+    monkeypatch.setattr(gta, "ask_genesis", lambda messages, tools=None: (replies.pop(0) if replies else "Готово.", None))
+    headless.run(["area в many.py връща грешно лице. Поправи я.", "--output-format", "json"])
+    assert "return w * h" in (ws / "many.py").read_text(encoding="utf-8")
 
 
 def test_a_big_model_is_asked_instead(ws, monkeypatch):
@@ -169,3 +181,20 @@ def test_without_a_clear_answer_there_is_no_ready_file(ws, source, ask):
 def test_another_secret_in_the_file_is_not_shown(ws):
     (ws / "db.py").write_text(PW + "URL = 'postgres://app:hunter22@db1/x'\n", encoding="utf-8")
     assert "hunter22" not in SecretCheck(ASK_PW, ws).note()
+
+
+def test_done_without_writing_gets_the_ready_file_written(ws):
+    (ws / "db.py").write_text(PW, encoding="utf-8")
+    c = SecretCheck(ASK_PW, ws)
+    gs.parse_and_execute_tools("[READ_FILE: db.py]")
+    assert not c.shown("Да махна ли старата стойност?")
+    gs.parse_and_execute_tools(c.shown("Паролата вече се чете от средата."))
+    assert not c.wrong() and not c.shown("Готово.")
+
+
+@pytest.mark.parametrize("params, call", [("", "db.dsn()"), ("port=5432", "db.dsn()"), ("name", "db.dsn(<вход>)"), ("*names", "db.dsn(<вход>)")])
+def test_the_command_to_try_fits_the_function(ws, params, call):
+    (ws / "db.py").write_text(f"def dsn({params}):\n    return 'x'\n", encoding="utf-8")
+    c = RunCheck("Поправи dsn в db.py", ws, brief=True)
+    c.observe(f"[WRITE_FILE: {ws / 'db.py'}] ✓ записани 9 символа")
+    assert call in c.note()
