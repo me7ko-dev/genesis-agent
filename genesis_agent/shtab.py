@@ -129,11 +129,12 @@ class TurnReport:
         )
         from genesis_agent.code_check import CRASH_WARNING, SILENT_WARNING
         from genesis_agent.commit_check import WARNING as COMMIT_WARNING
+        from genesis_agent.dup_check import WARNING as DUP_WARNING
         from genesis_agent.rename_check import WARNING as RENAME_WARNING
         if "таван" in text or text.lstrip().startswith((
                 "[Грешка", "⏹ Прекъснато", RED_RUN_WARNING, RED_TESTS_WARNING, MISSING_FILE_WARNING,
                 REFUSED_EDIT_WARNING, NOTHING_DONE_WARNING, UNRUN_TAG_WARNING, WANTED_FILE_WARNING,
-                MOVE_WARNING, COMMIT_WARNING, CRASH_WARNING, SILENT_WARNING, RENAME_WARNING)):
+                MOVE_WARNING, COMMIT_WARNING, CRASH_WARNING, SILENT_WARNING, RENAME_WARNING, DUP_WARNING)):
             self.failed = True
 
 

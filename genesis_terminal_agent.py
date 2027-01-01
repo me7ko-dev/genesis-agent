@@ -153,6 +153,7 @@ from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
+from genesis_agent.dup_check import DupCheck as _DupCheck
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.paths import (
     CONFIG_PATH,
@@ -2059,8 +2060,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     messages = deque(messages)
     _commit = _CommitCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _rename = _RenameCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    _dup = _DupCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        content += _commit.hint() + _rename.hint()
+        content += _commit.hint() + _rename.hint() + _dup.hint()
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
@@ -2379,6 +2381,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Търся защо мълчи…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                if not _planning and _dup.due():
+                    ui.warn("Повторенията не са махнати както трябва — казвам му кои.")
+                    messages.append({"role": "system", "content": _dup.note()})
+                    with ui.thinking("Довършвам списъка…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
                 if not _planning and _rename.due():
                     ui.warn(f"Старото име {_rename.old} още стои — казвам му да го смени и там.")
                     messages.append({"role": "system", "content": _rename.note()})
@@ -2458,7 +2466,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning()):
+                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _dup.warning()):
                     if _line:
                         ui.warn(_line)
                 if not _planning and _commit.missing(response):
