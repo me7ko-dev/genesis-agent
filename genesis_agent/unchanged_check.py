@@ -46,12 +46,21 @@ class UnchangedCheck:
 
     def observe(self, result: str) -> None:
         head = _HEAD.match(result or "")
-        idle = head and (head[1] in _READS or head[1] in ("EDIT_FILE", "WRITE_FILE") and "вече е във файла" in result)
+        # И записът на самия файл: сменил ли го е, казва дискът.
+        idle = head and (head[1] in _READS or head[1] in ("EDIT_FILE", "WRITE_FILE") and (
+            "вече е във файла" in result or "❌" not in result and self._about(result)))
         if not idle or "[SANDBOX" in result:
             self._worked = True
 
+    def _about(self, result: str) -> bool:
+        said = re.match(r"\s*\[[A-Z_]+: ([^\n]*?)\]", result)
+        try:
+            return bool(self.name and said) and (self._path.parent / said[1]).resolve() == self._path.resolve()
+        except (OSError, ValueError):
+            return False
+
     def _same(self, reply: str) -> bool:
-        return bool(self.name) and not self._worked and not (reply or "").rstrip().endswith("?") and self._bytes() == self._before
+        return bool(self.name) and not self._worked and not (reply or "").rstrip().endswith("?") and (self._bytes() or b"").rstrip() == (self._before or b"").rstrip()
 
     def due(self, reply: str, asked: bool = False) -> bool:
         """`asked` — друга проверка вече го е върнала в този ход; само малкият има нужда и от тази."""

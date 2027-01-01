@@ -978,6 +978,10 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     try:
         if path.suffix == ".py" and path.is_file():
             before = read_text_any(path)
+        # Старата таблица, пратена пак, получаваше само „✓“ и ходът свършваше с
+        # „размених колоните“ (жив qwen3:4b, 2027-01-01).
+        if path.is_file() and path.read_bytes().rstrip() == data.rstrip():
+            enc_note += " — СЪЩОТО съдържание като преди, нищо не е сменено"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     except OSError as e:

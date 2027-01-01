@@ -183,3 +183,20 @@ def test_lines_are_numbered(ws, request_text, first):
                                          ("Ако вече е въведен, уточнете.", False), ("If already done, tell me.", False)])
 def test_already_there_is_not_if_already(reply, said):
     assert bool(_ALREADY.search(reply)) is said
+
+
+def test_numbered_lines_in_the_reply_are_written(ws, monkeypatch, capsys):
+    (ws / "steps.txt").write_text("Отвори\nПрочети\n", encoding="utf-8")
+    out, _ = _turn(ws, monkeypatch, capsys, "Номерирай редовете в steps.txt: 1. , 2. и т.н.",
+                   ["[READ_FILE: steps.txt]", "1. Отвори  \n2. Прочети", "Номерирани са."])
+    assert (ws / "steps.txt").read_text(encoding="utf-8").split("\n")[:2] == ["1. Отвори", "2. Прочети"] and out["ok"]
+
+
+def test_the_same_file_written_again_is_no_change(ws, monkeypatch, capsys):
+    (ws / "names.txt").write_text(NAMES, encoding="utf-8")
+    out, told = _turn(ws, monkeypatch, capsys, UPPER, [
+        "[READ_FILE: names.txt]", f"[WRITE_FILE: names.txt]\n{NAMES}[END_WRITE]", "Имената са с главни букви."])
+    assert told == 1 and not out["ok"]
+    gs.parse_and_execute_tools("[READ_FILE: names.txt]")
+    assert "СЪЩОТО съдържание" in str(gs.parse_and_execute_tools(f"[WRITE_FILE: names.txt]\n{NAMES}[END_WRITE]"))
+    assert "СЪЩОТО" not in str(gs.parse_and_execute_tools("[WRITE_FILE: names.txt]\nАна\n[END_WRITE]"))

@@ -131,8 +131,10 @@ class _ListCheck:
         Жив qwen3:4b, 2027-01-01: „ключът е махнат, съдържанието е: ```json …```“ — и на
         повторната молба пак същото. Само при пълно съвпадение; пише се по обичайния път."""
         want = [ln.rstrip() for ln in self._expected]
-        for block in re.findall(r"^```[\w-]*[ \t]*\n(.*?)^```", reply or "", re.DOTALL | re.MULTILINE):
-            if not self._taken and want and [ln.rstrip() for ln in block.strip("\n").splitlines()] == want:
+        # И без ```: „1. Отвори файла / 2. …“ направо в отговора (3 от 3 при „номерирай редовете“).
+        bare = reply if len(want) > 1 else ""
+        for block in [*re.findall(r"^```[\w-]*[ \t]*\n(.*?)^```", reply or "", re.DOTALL | re.MULTILINE), bare]:
+            if not self._taken and want and [ln.rstrip() for ln in (block or "").strip().splitlines()] == want:
                 self._taken = True
                 return f"[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
         return ""
