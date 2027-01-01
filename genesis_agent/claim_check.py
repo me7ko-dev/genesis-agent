@@ -1312,6 +1312,14 @@ _RESULT_FILE_RE = re.compile(
     r"\b(?:напиши|запиши|запази|сложи|write|save|put)\s+(?:(?:ги|го|я|всичко|резултат\w*|отговор\w*|сум\w+|"
     r"списък\w*|them|it|the|results?|answer|list|totals?)\s+){1,2}(?:във|в|in|to|into)\s+(?:нов\s+)?(?:файл\w*\s+|file\s+)?"
     r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+# „Запиши във висока.csv само хората…“ и „извади имената от a.csv в имена.txt“: без това моделът
+# превеждаше името (high_salary.csv, жив qwen3:4b, 2027-01-01). Скриптът, който записва, е друго.
+_TARGET_FILE_RE = re.compile(
+    r"(?:^|[.!?;:\n]\s*|\b(?:и|после|моля|please|and|then)\s+)"
+    r"(?:запиши|запази|сложи|извади|извлечи|копирай|отдели|филтрирай|write|save|put|extract|copy|filter)\s+"
+    r"(?:(?:[^.?!\n]|\.(?=\w)){0,80}?\s)?(?:във|в|into|to|in)\s+(?:нов\s+)?(?:файл\w*\s+|(?:the\s+|a\s+)?(?:new\s+)?file\s+)?"
+    r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+_PROGRAM_RE = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|клас\w*|function|script|program|class)\b", re.IGNORECASE)
 _AMOUNTS_RE = re.compile(r"\b(?:колко|сум(?:а|и|ата|ите)|общо|средн\w*|брой|how\s+(?:many|much)|totals?|sum|average)\b",
                          re.IGNORECASE)
 
@@ -1324,7 +1332,8 @@ def wanted_file(request: str, text: str, workspace: Path) -> str:
     text = (text or "").strip()
     if text.endswith("?") or _ADMITS_REFUSAL_RE.search(text):
         return ""
-    for m in (*_WANTED_FILE_RE.finditer(request or ""), *_RESULT_FILE_RE.finditer(request or "")):
+    targets = [] if _PROGRAM_RE.search(request or "") else _TARGET_FILE_RE.finditer(request or "")
+    for m in (*_WANTED_FILE_RE.finditer(request or ""), *_RESULT_FILE_RE.finditer(request or ""), *targets):
         if not _exists_somewhere(m["name"], workspace):
             return m["name"]
     return ""
