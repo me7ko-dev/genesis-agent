@@ -1506,6 +1506,8 @@ def local_hint(request: str, workspace: Path) -> str:
         hints.append(f"Промените се виждат с {GIT_COMMANDS}.")
     if _WRITE_TESTS_RE.search(request or "") and not _CODE_ASK_RE.search(request or ""):
         # Сгреши очакваното в своя тест и три рунда „поправяше“ верния код.
+        # slug("Hello, World!") → "hello-world", а кодът не маха препинателни (2027-01-01).
+        hints.append("Очакваното вземи от това, което кодът наистина прави, не от името на функцията.")
         hints.append("Ако твой нов тест падне, сметни пак очакваното и поправи теста; кода не го променяй — "
                      "ако наистина е грешен, кажи го.")
     if not hints and not commit and len((request or "").split()) >= 5 and not any(
