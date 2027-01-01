@@ -77,3 +77,31 @@ def test_the_terminal_asks_for_the_short_form_only_locally(monkeypatch, tmp_path
         monkeypatch.setenv("GENESIS_LOCAL_ONLY", local)
         headless.run(["здравей", "--output-format", "json"])
     assert seen == [True, False]
+
+
+def test_settings_have_nothing_to_run(tmp_path):
+    source = '"""Настройки."""\nTIMEOUT = 60\nHOSTS: list = ["a", "b"]\n'
+    for brief in (True, False):
+        c, _ = _check(tmp_path, source, name="cfg.py", brief=brief)
+        assert c.due() is not brief
+    for code in ("import os\nPORT = os.environ['P']\n", "X = 1 / 0\n", "X = \n", ""):
+        c, _ = _check(tmp_path, code, name="cfg.py")
+        assert c.due(), code
+    (tmp_path / "test_cfg.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    c, _ = _check(tmp_path, source, name="cfg.py")
+    assert c.due() and "test_cfg.py" in c.note()
+
+
+@pytest.mark.parametrize("name, source, body, saved", [
+    ("cfg.py", "TIMEOUT = 60\nRETRIES = 3\n", "  \nTIMEOUT = 30  \nRETRIES = 5  \n", "TIMEOUT = 30\nRETRIES = 5\n"),
+    ("a.css", "a {\n  color: red;\n}\n",
+     "\n  color: red;  \n---GENESIS-REPLACE-WITH---  \n  color: blue;  \n", "a {\n  color: blue;\n}\n"),
+    ("a.md", "едно  \nдве  \n", "\nедно  \n---GENESIS-REPLACE-WITH---  \nтри  \n", "три  \nдве  \n"),
+    ("b.py", "a = 1\nb = 2\n", "\na = 1\n---GENESIS-REPLACE-WITH---\na = 3  \n", "a = 3  \nb = 2\n")])
+def test_markdown_line_breaks_stay_out_of_the_file(monkeypatch, tmp_path, name, source, body, saved):
+    import genesis_skills as gs
+    monkeypatch.setattr(gs, "_WORKSPACE", tmp_path)
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    gs.parse_and_execute_tools(f"[READ_FILE: {name}]")
+    out = gs.parse_and_execute_tools(f"[EDIT_FILE: {name}]{body}[END_EDIT]")[0]
+    assert "✓" in out and (tmp_path / name).read_text(encoding="utf-8") == saved

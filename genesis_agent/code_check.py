@@ -75,6 +75,20 @@ def _is_docstring(n: ast.stmt) -> bool:
     return isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
 
 
+def _only_settings(path: Path) -> bool:
+    """Само `ИМЕ = стойност` — няма какво да се пусне."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        for n in tree.body:
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+                ast.literal_eval(n.value)
+            elif not _is_docstring(n):
+                return False
+    except (OSError, SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        return False
+    return bool(tree.body)
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
@@ -171,6 +185,11 @@ class RunCheck:
 
     def due(self) -> bool:
         if self._brief and self._ran_ok and not self._missing_literals():
+            return False
+        # `TIMEOUT = 60` в cfg.py: пускането не печата нищо, а струваше 20–37 s на ход
+        # (жив qwen3:4b, 2027-01-01). С готов тест до файла пак се пита.
+        if self._brief and all(_only_settings(p) for p in self._written.values()) \
+                and not self._tests_command() and not self._missing_literals():
             return False
         return bool(self._written) and not self._nudged
 
