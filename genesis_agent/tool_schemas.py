@@ -1046,6 +1046,17 @@ def whole_in_new(old: str, new: str, source: str) -> bool:
     return all(ln in lines for ln in rest)
 
 
+def _parses(text: str, json_file: bool, python: bool) -> bool:
+    try:
+        if json_file:
+            json.loads(text)
+        elif python:
+            ast.parse(text)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    return True
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
@@ -1070,16 +1081,15 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         return source, new + ("\n" if source.endswith("\n") else "")
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
+    # Файл от един ред: сменен път в `print(open('report.txt').read())`, отказан два пъти (същият ден).
+    if len(was) == len(now) == 1 and was != now and difflib.SequenceMatcher(None, was[0], now[0]).ratio() > 0.6 \
+            and "..." not in new and "…" not in new and _parses(new, json_file, python):
+        return source, new + ("\n" if source.endswith("\n") else "")
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
             or len(was) > 2000 or len(now) > 4000 \
             or new.count("...") > source.count("...") or new.count("…") > source.count("…"):
         return None
-    try:
-        if json_file:
-            json.loads(new)
-        elif python:
-            ast.parse(new)
-    except (ValueError, SyntaxError, RecursionError):
+    if not _parses(new, json_file, python):
         return None
     kept = 0
     steps = difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes()

@@ -268,7 +268,70 @@ def _without_thinking(write: Callable[[str], None]) -> tuple[Callable[[str], Non
     return filtered, finish
 
 
-def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) -> _StreamedReply:
+_READ_TAG_RE = re.compile(r"\[READ_FILE:\s*([^|\]]+)\|([^\]]*)\]")
+_TAG_LINE_RE = re.compile(r"\[(?:READ_FILE|LIST_DIR|GLOB|SEARCH_CODE|RUN_CMD):[^\n]*\]")
+
+
+class _LoopGuard:
+    """Усеща, че локалният модел пише едно и също до безкрай.
+
+    Жив qwen3:4b, 2027-01-01: `[READ_FILE: main.py | first line | 1]`, `| 2]`, `| 3]`… —
+    200 s, до края на времето; друг път едно генериране продължи 1013 s. Само за локален
+    модел: там всяка секунда е процесорът на потребителя, а таванът е 4096 токена."""
+
+    SAME_TAGS, SAME_BLOCKS, MIN_CHARS = 8, 20, 1500
+
+    def __init__(self) -> None:
+        self.text, self._checked = "", 0
+        self._rows: list[str] = []
+        self._tail = ""
+        self.tags = False       # спряно заради повторени тагове: първият от тях е добра заявка
+
+    @staticmethod
+    def _tag(row: str) -> str:
+        row = row.strip()
+        if m := _READ_TAG_RE.fullmatch(row):
+            # Само диапазонът расте; f1.py, f2.py… са различни файлове.
+            return f"{m[1].strip()}|{re.sub(r'[0-9]+', '#', m[2])}"
+        return row if _TAG_LINE_RE.fullmatch(row) else ""
+
+    def add(self, part: str) -> str | None:
+        """Текстът до повторението, щом има такова; иначе None."""
+        self.text += part
+        if "\n" in part:
+            *done, self._tail = (self._tail + part).split("\n")
+            self._rows += done
+            if (cut := self._same_rows()) is not None:
+                return cut
+        else:
+            self._tail += part
+        if len(self.text) - self._checked >= 500:
+            self._checked = len(self.text)
+            end = self.text[-self.MIN_CHARS:]
+            if len(end) == self.MIN_CHARS and end.strip():
+                for size in range(1, 80):
+                    if end[size:] == end[:-size]:
+                        return self.text[:len(self.text) - self.MIN_CHARS + size]
+        return None
+
+    def _same_rows(self) -> str | None:
+        rows = self._rows
+        last = [self._tag(r) for r in rows[-self.SAME_TAGS:]]
+        if len(last) == self.SAME_TAGS and last[0] and len(set(last)) == 1:
+            self.tags = True
+            return "\n".join(rows[:len(rows) - self.SAME_TAGS + 1]) + "\n"
+        for size in range(1, 13):
+            need = size * self.SAME_BLOCKS
+            if len(rows) < need or rows[-size:] != rows[-2 * size:-size]:
+                continue
+            end = rows[-need:]
+            if end == end[:size] * self.SAME_BLOCKS and len("\n".join(end)) >= self.MIN_CHARS:
+                return "\n".join(rows[:len(rows) - need + size]) + "\n"
+        return None
+
+
+def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None, *,
+               stop_loops: bool = False) -> _StreamedReply:
     """OpenAI-съвместим поток (`data: {...}` редове) → тяло като без stream:
     {"choices": [{"message": {content, tool_calls}, "finish_reason"}], "usage"}.
     Текстът отива към `write`, докато пристига; tool_calls се сглобяват по
@@ -282,6 +345,7 @@ def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) ->
     seen_choice = False
     raw_head: list[str] = []
     write, flush = _without_thinking(write)
+    guard = _LoopGuard() if stop_loops else None
     for line in lines:
         if isinstance(line, bytes):
             line = line.decode("utf-8", "replace")
@@ -320,6 +384,11 @@ def _sse_reply(lines: Any, write: Callable[[str], None], headers: Any = None) ->
         if isinstance(content, str) and content:
             parts.append(content)
             write(content)
+            if guard is not None and (cut := guard.add(content)) is not None:
+                log.info("локалният модел се повтаря — спрян след %d знака", len(guard.text))
+                # Повторен таг: остава един, изпълнява се. Друго повторение е отрязан отговор.
+                parts, finish = [cut], "stop" if guard.tags else "length"
+                break
         for key in ("reasoning", "reasoning_content"):
             if isinstance(delta.get(key), str):
                 reasoning.append(delta[key])
@@ -390,7 +459,7 @@ def _post_stream_with_deadline(url: str, *, headers: dict, json: dict, timeout: 
                 # Описанието на типовете в requests не го позволява, а самата
                 # библиотека го поддържа (2026-11-23, mypy в CI с types-requests).
                 box["r"] = _sse_reply(r.iter_lines(chunk_size=None),  # type: ignore[call-overload]
-                                      guarded, r.headers)
+                                      guarded, r.headers, stop_loops="Authorization" not in headers)
         except BaseException as e:  # noqa: BLE001 — предава се на викащата нишка, която я хвърля
             box["e"] = e
 

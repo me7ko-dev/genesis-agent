@@ -1,10 +1,12 @@
 """Осемнадесета проба с жив qwen3:4b-instruct (2027-01-01): 13 вместо 14 ERROR реда, изчистен
 списък, слепен в един ред, и преместен файл, който остана и на старото място."""
+import json
 import os
 
 import pytest
 
 import genesis_skills as gs
+from genesis_agent import brain
 from genesis_agent.claim_check import local_hint
 from genesis_agent.list_check import FileMoveCheck, TidyCheck
 
@@ -88,3 +90,49 @@ def test_an_unread_file_is_named_in_the_refusal(ws):
     (ws / "main.py").write_text("print(open('report.txt').read())\n", encoding="utf-8")
     said = gs.parse_and_execute_tools("[EDIT_FILE: main.py]\nimport os\nprint(os.getcwd())\n[END_EDIT]")
     assert "не е прочетен" in str(said) and "[READ_FILE: main.py]" in str(said)
+
+
+def _reply(text, *, local=True, size=7):
+    """Отговорът от поток и колко парчета са прочетени, преди да спре."""
+    parts, read = [text[i:i + size] for i in range(0, len(text), size)], []
+
+    def lines():
+        for part in parts:
+            read.append(part)
+            yield "data: " + json.dumps({"choices": [{"delta": {"content": part}}]})
+        yield 'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}'
+        yield "data: [DONE]"
+    body = brain._sse_reply(lines(), lambda _: None, stop_loops=local).json()["choices"][0]
+    return body["message"]["content"], body["finish_reason"], len(read) < len(parts)
+
+
+READS = "[LIST_DIR: .]\n" + "".join(f"[READ_FILE: main.py | first line | {i}]\n" for i in range(1, 400))
+
+
+def test_the_same_read_forever_is_cut(ws):
+    text, finish, stopped = _reply(READS)
+    assert stopped and finish == "stop" and text == "[LIST_DIR: .]\n[READ_FILE: main.py | first line | 1]\n"
+    assert _reply(READS, local=False)[0] == READS
+
+
+@pytest.mark.parametrize("loop", ["Да проверя пак. Файлът е main.py.\n\nЩе го прочета.\n" * 200, "да " * 3000, "ред\n" * 3000])
+def test_a_loop_in_the_text_is_cut(loop):
+    text, finish, stopped = _reply("Начало.\n" + loop)
+    assert stopped and finish == "length" and text.startswith("Начало.") and len(text) < 2500
+
+
+@pytest.mark.parametrize("text", [
+    "".join(f"[READ_FILE: f{i}.py]\n" for i in range(30)), "".join(f"[READ_FILE: a.py | {i}00 | 100]\n" for i in range(5)),
+    "[WRITE_FILE: m.csv]\n" + "0,0,0,0\n" * 60 + "[END_WRITE]", "[WRITE_FILE: n.txt]\n" + "".join(f"ред номер {i}\n" for i in range(500)) + "[END_WRITE]",
+    "Заглавие\n" + "=" * 120 + "\n" + "| a | b |\n" * 15, "x" * 900])
+def test_ordinary_repetition_is_not_a_loop(text):
+    assert _reply(text) == (text, "stop", False)
+
+
+def test_a_one_line_file_is_replaced_whole(ws):
+    (ws / "main.py").write_text("print(open('report.txt').read())\n", encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: main.py]")
+    gs.parse_and_execute_tools("[EDIT_FILE: main.py]\nprint(open('data/report.txt').read())\n[END_EDIT]")
+    assert (ws / "main.py").read_text(encoding="utf-8") == "print(open('data/report.txt').read())\n"
+    gs.parse_and_execute_tools("[EDIT_FILE: main.py]\nimport os\n[END_EDIT]")
+    assert (ws / "main.py").read_text(encoding="utf-8") == "print(open('data/report.txt').read())\n"
