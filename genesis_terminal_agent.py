@@ -2090,7 +2090,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     # Приемни тестове само от заявката (genesis_agent.acceptance): с безплатен
     # модел — включени, с Claude/платен — не; GENESIS_ACCEPTANCE=1/0 решава изрично.
     _accept = _AcceptanceCheck(user_input, Path(genesis_skills._WORKSPACE), rules=knowledge,
-                               on=_acceptance_enabled(_free_turn()))
+                               # Не и с локален модел: qwen3:4b измисля входове, каквито заявката няма,
+                               # 30–140 s на ход (2027-01-01: 1 от 1 тест грешен, другите пъти SKIP).
+                               on=_acceptance_enabled(_free_turn() and os.environ.get("GENESIS_LOCAL_ONLY") != "1"))
     # Въртене на място: същият извик, същият резултат, пореден път.
     # Таванът го ограничава по цена, но не го разпознава — виж
     # genesis_agent.repeat_guard.

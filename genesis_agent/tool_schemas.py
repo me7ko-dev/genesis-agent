@@ -16,6 +16,7 @@ genesis_agent/tool_schemas.py — OpenAI-формат tool schemas за native f
 from __future__ import annotations
 
 import ast
+import difflib
 import itertools
 import json
 import re
@@ -751,7 +752,9 @@ def clean_command(command: str) -> str:
 
 def unfenced_content(path: str, content: str) -> str:
     """Съдържанието без ``` около ЦЕЛИЯ файл; ограда вътре в него остава."""
-    if path.strip().lower().endswith(_FENCES_BELONG):
+    # .txt само от една ограда е обвивка, не съдържание: „test.txt“ с три реда
+    # излизаше с пет и моделът обясняваше разминаването (жив qwen3:4b, 2027-01-01).
+    if path.strip().lower().endswith(tuple(e for e in _FENCES_BELONG if e != ".txt")):
         return content
     m = _WHOLE_FENCE_RE.fullmatch(content)
     return m[1] + "\n" if m and "```" not in m[1] else content
@@ -819,6 +822,65 @@ def _drop_replaced_imports(before: str, after: str, new: list[ast.stmt]) -> str:
     return "\n".join(lines)
 
 
+def unescaped_json(text: str) -> str:
+    """JSON, писан като низ в низ: `{\\"port\\": 9090}` (жив qwen3:4b, 2027-01-01).
+    Поправя се само ако така е невалиден, а без чертите е валиден; иначе празно."""
+    if '\\"' not in text:
+        return ""
+    fixed = text.replace('\\"', '"')
+    try:
+        json.loads(text)
+        return ""
+    except ValueError:
+        pass
+    try:
+        json.loads(fixed)
+    except ValueError:
+        return ""
+    return fixed
+
+
+def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
+    """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
+    qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
+    отказа и край на хода). Само ако започва като файла, пази поне половината му
+    редове и никъде не изчезва парче без замяна: откъс от началото не е целият."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
+    if json_file:
+        new = unescaped_json(new) or new
+    was = [ln.strip() for ln in source.split("\n") if ln.strip()]
+    now = [ln.strip() for ln in new.split("\n") if ln.strip()]
+    if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
+            or len(was) > 2000 or len(now) > 4000 \
+            or new.count("...") > source.count("...") or new.count("…") > source.count("…"):
+        return None
+    try:
+        if json_file:
+            json.loads(new)
+        elif python:
+            ast.parse(new)
+    except (ValueError, SyntaxError, RecursionError):
+        return None
+    kept = 0
+    for op, a, b, c, d in difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes():
+        if op == "equal":
+            kept += b - a
+        elif op in ("delete", "replace") and b - a > d - c:
+            return None
+    if kept * 2 < len(was):
+        return None
+    return source, new + ("\n" if source.endswith("\n") else "")
+
+
+def _insert_point(tree: list[ast.stmt], lines: list[str]) -> int:
+    """След кой ред отива нова функция: след последната, пред кода, който ги вика."""
+    defs = [n.end_lineno or n.lineno for n in tree if isinstance(n, _DEFS)]
+    if defs:
+        return max(defs)
+    return len(lines) - (lines[-1] == "")
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
@@ -837,6 +899,7 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     have = {ast.dump(n) for n in theirs}
     swaps: list[tuple[int, int, list[str]]] = []
     imports: list[str] = []
+    added: list[str] = []
     inside: set[int] = set()
     for n in mine:
         first, last = _first_line(n), n.end_lineno or n.lineno
@@ -857,6 +920,12 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
             # прати точно това три пъти поред и ходът спря (2026-12-31).
             fresh = {_bound_name(m) for m in mine}
             same = [t for t in theirs if isinstance(t, _DEFS) and t.name not in fresh and _nameless(t) == _nameless(n)]
+            # Нова функция: добавя се, нищо не се маха („добави discount“, 2027-01-01).
+            # `def m(self)` най-отгоре е метод на някой клас — не се знае на кой.
+            first_arg = next((a.arg for a in n.args.args), "") if not isinstance(n, ast.ClassDef) else ""
+            if not same and theirs and first_arg not in ("self", "cls"):
+                added += ["", "", *text]
+                continue
         if len(same) != 1 or type(same[0]) is not type(n):
             return None
         old = same[0]
@@ -867,10 +936,13 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
             return None
         swaps.append((_first_line(old), old.end_lineno or old.lineno, text))
     known = {ln.strip() for ln in lines}
-    if not swaps or not (imports or any(lines[a - 1:b] != text for a, b, text in swaps)) or any(
+    if not (swaps or added) or not (imports or added or any(lines[a - 1:b] != text for a, b, text in swaps)) or any(
             "#" in ln and ln.strip() not in known
             for i, ln in enumerate(new_lines, 1) if i not in inside):
         return None
+    if added:
+        at = _insert_point(theirs, lines)
+        swaps.append((at + 1, at, added))
     # Два израза на един ред (`a = 1; b = 2`) не се делят по редове.
     swaps.sort(key=lambda w: w[0])
     if any(a[1] >= b[0] for a, b in itertools.pairwise(swaps)):
