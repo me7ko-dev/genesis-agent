@@ -8,6 +8,7 @@
 всички ERROR редове от app.log в errors.txt“ записа само „Error lines from app.log:“."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections.abc import Iterator
@@ -100,7 +101,12 @@ class _ListCheck:
             return ""
         body = "\n".join(self._expected)
         # READ_FILE скрива ключове и пароли; готовият запис не бива да ги издава.
-        return "" if redact(body) != body else f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
+        seen = self._seen(body)
+        return "" if redact(seen) != seen else f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
+
+    def _seen(self, body: str) -> str:
+        """Това, в което се търсят тайни преди показване."""
+        return body
 
     def wrong(self) -> str:
         """Какво не е наред във файла сега; "" — всичко е, както трябва."""
@@ -370,6 +376,7 @@ _SECRET_ASK = re.compile(r"\b(?:парол\w*|ключ\w*|токен\w*|тайн
 _FROM_ENV = re.compile(r"\b(?:среда(?:та)?|environment|env)\b", re.IGNORECASE)
 _DEFAULT_OK = re.compile(r"подразбиране|\bdefault\b|\bако\s+(?:я\s+|го\s+)?(?:няма|липсва)|\bfallback\b|\?\s*$", re.IGNORECASE)
 _SECRET_VALUE = re.compile(r"""\b\w*(?:pass|pwd|secret|token|key|парол)\w*["']?\s*(?::\s*\w+\s*)?[:=]\s*(["'])(?P<v>[^"'\n]{4,})\1""", re.IGNORECASE)
+_VARIABLE = re.compile(r"(?<![\w.])[A-Z][A-Z0-9]*_[A-Z0-9_]+\b")
 
 
 class SecretCheck(_ListCheck):
@@ -391,9 +398,37 @@ class SecretCheck(_ListCheck):
             return
         self._values = {m["v"] for m in _SECRET_VALUE.finditer(self._text())}
         self.name = names[0] if self._values else ""
+        if self.name:
+            self._expected = self._from_variable(self._text(), set(_VARIABLE.findall(request)))
+
+    def _from_variable(self, text: str, asked: set[str]) -> list[str]:
+        """Целият файл след промяната; [] — не е ясно коя тайна или коя променлива.
+
+        Само забележката не стигаше: на нея прати още веднъж същия файл (1 от 3)."""
+        literals = [f"{q}{v}{q}" for v in self._values for q in "'\"" if f"{q}{v}{q}" in text]
+        if self._path.suffix.lower() != ".py" or len(asked) != 1 or len(self._values) != 1 or \
+                len(literals) != 1 or text.count(literals[0]) != 1:
+            return []
+        new = text.replace(literals[0], f'os.environ.get("{asked.pop()}")')
+        try:
+            body = ast.parse(new).body
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+        lines = new.splitlines()
+        if not any(isinstance(n, ast.Import) and any(a.name == "os" and not a.asname for a in n.names) for n in body):
+            first = next(n for n in body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
+                         and not (isinstance(n, ast.ImportFrom) and n.module == "__future__"))
+            at = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", []))]) - 1
+            lines[at:at] = ["import os"] if isinstance(first, (ast.Import, ast.ImportFrom)) else ["import os", ""]
+        return lines
+
+    def _seen(self, body: str) -> str:
+        # `PASSWORD = os.environ.get(…)` и `app:{PASSWORD}@` не са тайни, само приличат.
+        rows = [ln for ln in body.split("\n") if 'os.environ.get("' not in ln]
+        return re.sub(r":\{\w+\}@", "@", "\n".join(rows))
 
     def _ready(self, limit: int = _READY_LINES) -> str:
-        return ""
+        return super()._ready(limit) if self._expected else ""
 
     def hint(self) -> str:
         return (f"\n\n(Старата стойност не остава в {self.name} никъде, и не като стойност по подразбиране.)"

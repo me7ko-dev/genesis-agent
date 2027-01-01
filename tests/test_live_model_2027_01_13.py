@@ -144,3 +144,28 @@ def test_an_english_request_and_js(ws):
     assert c.due()
     (ws / "api.js").write_text("const apiKey = process.env.API_KEY;\nmodule.exports = { apiKey };\n", encoding="utf-8")
     assert not c.wrong()
+
+
+@pytest.mark.parametrize("source, want", [
+    (PW, "import os\n\n" + PW.replace("'tajna123'", 'os.environ.get("DB_PASSWORD")')),
+    ('"""База."""\nimport re\n' + PW, '"""База."""\nimport os\nimport re\n' + PW.replace("'tajna123'", 'os.environ.get("DB_PASSWORD")')),
+    ("import os\n" + PW, "import os\n" + PW.replace("'tajna123'", 'os.environ.get("DB_PASSWORD")'))])
+def test_the_ready_file_reads_the_variable(ws, source, want):
+    (ws / "db.py").write_text(source, encoding="utf-8")
+    c = SecretCheck(ASK_PW, ws)
+    gs.parse_and_execute_tools("[READ_FILE: db.py]")
+    gs.parse_and_execute_tools(c.after(["[READ_FILE: db.py]\n"]))
+    assert (ws / "db.py").read_text(encoding="utf-8").strip() == want.strip() and not c.wrong()
+
+
+@pytest.mark.parametrize("source, ask", [
+    (PW, ASK_PW.replace(" DB_PASSWORD", "")), (PW + "OLD = 'tajna123'\n", ASK_PW), (PW + "API_KEY = 'drug-kluch'\n", ASK_PW)])
+def test_without_a_clear_answer_there_is_no_ready_file(ws, source, ask):
+    (ws / "db.py").write_text(source, encoding="utf-8")
+    c = SecretCheck(ask, ws)
+    assert c.due() and not c.after(["[READ_FILE: db.py]\n"])
+
+
+def test_another_secret_in_the_file_is_not_shown(ws):
+    (ws / "db.py").write_text(PW + "URL = 'postgres://app:hunter22@db1/x'\n", encoding="utf-8")
+    assert "hunter22" not in SecretCheck(ASK_PW, ws).note()
