@@ -920,6 +920,11 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             and all(ln.endswith("  ") for ln in filled):
         content = re.sub(r"[ ]+(?=\r?$)", "", content, flags=re.MULTILINE)
         lint_note += " (махнати са интервалите в края на всеки ред; exact=true ги пази)"
+    # Само последният ред: „Дора,18,Варна  “ (2027-01-01) — щом във файла той е без интервали.
+    elif not exact and path.suffix.lower() in (".csv", ".tsv", ".txt", ".list", ".lst", ".log") and len(filled) > 1 \
+            and filled[-1].endswith("  ") and not any(ln.endswith(" ") for ln in filled[:-1]) \
+            and path.is_file() and filled[-1].rstrip(" ") in read_text_any(path).splitlines():
+        content = re.sub(r"[ ]+(\r?\n)?$", r"\1", content)
     # Съществуващ файл се записва в СВОЕТО кодиране (одит 2026-10-11): cp1251
     # файл, минал през READ→WRITE, излизаше с U+FFFD на мястото на всяка буква.
     encoding = "utf-8"
@@ -973,6 +978,10 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     try:
         if path.suffix == ".py" and path.is_file():
             before = read_text_any(path)
+        # Старата таблица, пратена пак, получаваше само „✓“ и ходът свършваше с
+        # „размених колоните“ (жив qwen3:4b, 2027-01-01).
+        if path.is_file() and path.read_bytes().rstrip() == data.rstrip():
+            enc_note += " — СЪЩОТО съдържание като преди, нищо не е сменено"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     except OSError as e:
@@ -2201,7 +2210,9 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not source:
         return None
     if body.strip() == source.strip():
-        return "Точно това вече е във файла — няма какво да се променя."
+        # „Няма какво да се променя“ малкият модел четеше като „готово“ (2027-01-01, 5 заявки).
+        return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
+                f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
     # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
     seen = not _unseen_reason(file)
     whole = same_outline(body, source) if python and seen else None
@@ -3240,7 +3251,7 @@ def malformed_tag_note(response_text: str) -> str:
         # Само отварящият таг, без нито ред след него (жив qwen3:4b, 2026-12-31):
         # „отрязан е, раздели го“ го караше да прати същия празен таг пак.
         bare = re.search(rf"\[{block}:[ \t]*([^\]\n]+)\]\s*\Z", unquoted, re.IGNORECASE)
-        if bare and block == "WRITE_FILE":
+        if bare:        # и при EDIT_FILE: празният таг дойде два пъти поред (2027-01-01)
             return (f"[Система]: Файлът НЕ е записан — след тага няма съдържание. Прати всичко в един отговор:\n"
                     f"[WRITE_FILE: {bare[1].strip()}]\n(тук цялото съдържание на файла)\n[END_WRITE]")
         return (f"[Система]: Блокът [{block}: …] няма затварящ {end} — нищо не е "

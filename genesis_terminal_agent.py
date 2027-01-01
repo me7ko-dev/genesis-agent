@@ -153,9 +153,7 @@ from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
-from genesis_agent.list_check import DupCheck as _DupCheck
-from genesis_agent.list_check import ExtractCheck as _ExtractCheck
-from genesis_agent.list_check import SortCheck as _SortCheck
+from genesis_agent.list_check import CHECKS as _LIST_CHECKS
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.paths import (
     CONFIG_PATH,
@@ -170,6 +168,7 @@ from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
 from genesis_agent.terminal_text import safe as _terminal_safe
 from genesis_agent.tool_schemas import load_tool_arguments
+from genesis_agent.unchanged_check import UnchangedCheck as _UnchangedCheck
 
 # load_config проверява и формата (одит 2026-10-22): `workspace: ~/proj` вместо
 # `workspace:` + `path:` убиваше чата по-долу с AttributeError и стектрейс.
@@ -2064,11 +2063,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _rename = _RenameCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if genesis_skills:
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
-    _dup = _DupCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
-    _sort = _SortCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
-    _extract = _ExtractCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
+    _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        content += _commit.hint() + _rename.hint() + _dup.hint() + _sort.hint() + _extract.hint()
+        content += _commit.hint() + _rename.hint() + "".join(c.hint() for c in _lists)
     # С картинки — части (vision.user_message); без тях — низ, както винаги.
     operator_msg = vision.user_message(content, images or [])
     messages.append(operator_msg)
@@ -2229,6 +2227,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
+                    _unchanged.observe(result)
                     _accept.observe(result)
                     _entry = claim_check.counts_as_executed(
                         name, " ".join(str(v) for v in args.values()), result)
@@ -2311,6 +2310,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
+                _unchanged.observe(_r)
                 _accept.observe(_r)
             if not _move_told and any((_r or "").startswith("[EDIT_FILE: ") for _r in tool_results):
                 # Веднага след редакцията на стария файл: накрая на хода моделът вече
@@ -2386,11 +2386,22 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Търся защо мълчи…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                _list = next((c for c in (_dup, _sort, _extract) if c.due()), None) if not _planning else None
+                _list = next((c for c in _lists if c.due()), None) if not _planning else None
+                if _list is not None and os.environ.get("GENESIS_LOCAL_ONLY") == "1" and (_shown := _list.shown(response)):
+                    ui.warn(f"Показа верния {_list.name}, без да го запише — записвам го.")
+                    response = _shown
+                    continue
                 if _list is not None:
-                    ui.warn("Списъкът във файла не е какъвто се иска — казвам му какво липсва.")
+                    ui.warn("Файлът не е какъвто се иска — казвам му какво липсва.")
                     messages.append({"role": "system", "content": _list.note()})
-                    with ui.thinking("Довършвам списъка…", "aesthetic"):
+                    with ui.thinking("Довършвам файла…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if not _planning and _unchanged.due(response, asked=_claim_retries > 0):
+                    ui.warn(f"{_unchanged.name} е същият — казвам му да направи промяната.")
+                    _claim_retries += 1         # едно питане стига: това е по-конкретното
+                    messages.append({"role": "system", "content": _unchanged.note()})
+                    with ui.thinking("Правя промяната…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 if not _planning and _rename.due():
@@ -2472,8 +2483,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _dup.warning(), _sort.warning(),
-                                                     _extract.warning()):
+                for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _unchanged.warning(response),
+                                                     *(c.warning() for c in _lists)):
                     if _line:
                         ui.warn(_line)
                 if not _planning and _commit.missing(response):
@@ -2547,7 +2558,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 break
             _ready_list = ""
             if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
-                _ready_list = "".join(c.after(tool_results) for c in (_dup, _sort, _extract))
+                _ready_list = "".join(c.after(tool_results) for c in _lists)
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).
             messages.append({"role": "system",
