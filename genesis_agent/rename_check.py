@@ -14,7 +14,7 @@ _KIND = (r"(?:функци\w*|клас\w*|ключ\w*|променлив\w*|ме
          r"the|function|class|key|variable|method|constant|field|column|parameter)")
 _ASK = re.compile(
     rf"\b(?:преименувай|прекръсти|rename)\s+(?P<kind>(?:{_KIND}\s+){{0,2}})(?P<q>[`'\"„“]?)(?P<old>[A-Za-z_]\w*)(?![\w.]*[./]\w)"
-    r"[`'\"“”]?(?:\(\))?\s+(?:от\s+\S+\s+|във?\s+\S+\s+|in\s+\S+\s+)?(?:на|to)\s+[`'\"„“]?(?P<new>[A-Za-z_]\w*)(?![\w.]*[./]\w)",
+    r"[`'\"“”]?(?:\(\))?\s+(?:от\s+\S+\s+|(?:във|в)\s+\S+\s+|in\s+\S+\s+)?(?:на|to)\s+[`'\"„“]?(?P<new>[A-Za-z_]\w*)(?![\w.]*[./]\w)",
     re.IGNORECASE)
 _EVERYWHERE = re.compile(r"\b(?:навсякъде|всички\s+места|където|everywhere|all\s+(?:uses|usages|references))\b", re.IGNORECASE)
 _ONLY = re.compile(r"\b(?:само|единствено|only)\b", re.IGNORECASE)

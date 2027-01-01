@@ -16,6 +16,7 @@ genesis_agent/tool_schemas.py — OpenAI-формат tool schemas за native f
 from __future__ import annotations
 
 import ast
+import csv
 import difflib
 import itertools
 import json
@@ -985,7 +986,41 @@ def _with_its_imports(new: str, source: str) -> str:
     return "\n".join(lines[:at]) + "\n" + new
 
 
-def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
+def _same_rows(new: str, source: str, table: bool) -> bool:
+    """Същите редове в друг ред, или същата таблица с махната/добавена колона.
+
+    Жив qwen3:4b, 2027-01-01: подреденият todo.txt беше отказан три пъти, а data.csv
+    без колоната phone — пет, до края на хода. И двете са целият файл."""
+    was = [ln.strip() for ln in source.split("\n") if ln.strip()]
+    now = [ln.strip() for ln in new.split("\n") if ln.strip()]
+    if len(was) < 2 or len(was) != len(now) or was == now or len(was) > 2000:
+        return False
+    if sorted(was) == sorted(now):
+        return True
+    if not table:
+        return False
+    first = source.split("\n", 1)[0]
+    mark = max(",;\t", key=first.count)
+    try:
+        old_rows, new_rows = (list(csv.reader(x, delimiter=mark, strict=True)) for x in (was, now))
+    except csv.Error:
+        return False
+    old_width, new_width = {len(r) for r in old_rows}, {len(r) for r in new_rows}
+    if len(old_width) != 1 or len(new_width) != 1 or len(old_rows) != len(was) or len(new_rows) != len(now) \
+            or old_width == new_width:
+        return False
+    wide, narrow = (old_rows, new_rows) if max(old_width) > max(new_width) else (new_rows, old_rows)
+    columns, kept = list(zip(*wide, strict=True)), iter(zip(*narrow, strict=True))
+    # Колоните на по-тясната са, в същия ред, част от колоните на по-широката.
+    want = next(kept, None)
+    for column in columns:
+        if column == want:
+            want = next(kept, None)
+    return want is None
+
+
+def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
+               table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
     отказа и край на хода). Само ако започва като файла, пази поне половината му
@@ -1001,6 +1036,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
     # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
     if only_renamed(new, source):
+        return source, new + ("\n" if source.endswith("\n") else "")
+    if not python and not json_file and _same_rows(new, source, table):
         return source, new + ("\n" if source.endswith("\n") else "")
     if python and _whole_after_move(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")

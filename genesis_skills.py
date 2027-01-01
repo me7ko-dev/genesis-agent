@@ -1160,7 +1160,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     if old.strip() and old.strip() == before.replace("\r\n", "\n").strip():
         # Целият файл наведнъж: „добави линк под h1“ изтри съседния параграф, а
         # резултатът беше само ✓ (жив qwen3:4b, 2027-01-01).
-        gone = lost_lines(old, new)
+        gone = [] if REMOVAL_ASKED else lost_lines(old, new)
         if gone:
             from genesis_agent.claim_check import LOST_LINES
             lost = (f"\n{LOST_LINES}" + " ┊ ".join(ln[:120] for ln in gone[:8]) +
@@ -1444,7 +1444,7 @@ def _tool_run_cmd(arg: str) -> str:
     if err:
         parts.append("stderr:\n" + err[:2000])
     hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err) \
-        or ("" if res.ok else _missing_sqlite_hint(command))
+        or ("" if res.ok else _missing_sqlite_hint(command)) or _copied_in_command(command)
     if hint:
         parts.append(hint)
     if res.ok and not (out + err).strip():
@@ -1529,6 +1529,36 @@ def _where_defined(path: Path, note: str, code: str = "") -> str:
     return "\n" + "\n".join(lines[:8]) if lines else ""
 
 
+def _only_module_with(name: str, folders: tuple[Path, ...], skip: Path | None = None) -> str:
+    """Единственият модул (не тест) в папките, който дефинира `name`; "" — няма или са няколко."""
+    from genesis_agent.code_check import is_test_file
+    found = set()
+    for folder in dict.fromkeys(folders):
+        for other in sorted(folder.glob("*.py"))[:200]:
+            if (skip and other.resolve() == skip.resolve()) or is_test_file(other.name) or other.name == "conftest.py" \
+                    or sandbox.file_secret_reason(other):
+                continue
+            try:
+                if name in _module_names(read_text_any(other)):
+                    found.add(other.stem)
+            except (OSError, ValueError):
+                continue
+    return module if len(found) == 1 and (module := found.pop()).isidentifier() else ""
+
+
+def _copied_in_command(command: str) -> str:
+    """`python -c "def days(…): …"`: проверката пуска преписаната функция, не файла.
+
+    Жив qwen3:4b, 2027-01-01: m.py връщаше 29 за февруари, а копието в командата — 28."""
+    if not re.search(r"\bpython[\d.]*\b.*\s-c\s", command.split("\n", 1)[0]):
+        return ""
+    for name in dict.fromkeys(re.findall(r"^[\"']?\s*def (\w+)\(", command.split("-c", 1)[1].lstrip(), re.MULTILINE)):
+        if module := _only_module_with(name, (Path(_WORKSPACE),)):
+            return (f"⚠ `{name}` в командата е копие и не казва нищо за {module}.py. Пусни истинската: "
+                    f"from {module} import {name}")
+    return ""
+
+
 def _copied_under_test(path: Path, code: str) -> str:
     """Тест, който си носи копие на функцията, вместо да внесе истинската.
 
@@ -1545,18 +1575,7 @@ def _copied_under_test(path: Path, code: str) -> str:
            and not n.name.lower().startswith("test") and not n.decorator_list]
     rows, out = code.splitlines(), []
     for n in own[:5]:
-        found = set()
-        for folder in dict.fromkeys((path.parent, Path(_WORKSPACE))):
-            for other in sorted(folder.glob("*.py"))[:200]:
-                if other.resolve() == path.resolve() or is_test_file(other.name) or other.name == "conftest.py" \
-                        or sandbox.file_secret_reason(other):
-                    continue
-                try:
-                    if n.name in _module_names(read_text_any(other)):
-                        found.add(other.stem)
-                except (OSError, ValueError):
-                    continue
-        if len(found) != 1 or not (module := found.pop()).isidentifier():
+        if not (module := _only_module_with(n.name, (path.parent, Path(_WORKSPACE)), path)):
             continue
         try:
             shown = path.resolve().relative_to(_WORKSPACE.resolve()).as_posix()
@@ -2149,6 +2168,11 @@ def _without_markdown_breaks(text: str, path: str) -> str:
         return text
 
 
+# Заявката иска нещо да се махне: „върни ги СЕГА“ след вярна редакция пращаше модела
+# да премисля 100 s (жив qwen3:4b, 2027-01-01, „махни повтарящите се имена“).
+REMOVAL_ASKED = False
+
+
 def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     """EDIT_FILE без стар текст: (стар, нов), когато е ясно какво заменя; низ — отказ."""
     suffix = Path(path.strip()).suffix.lower()
@@ -2169,7 +2193,8 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not whole and suffix in (".css", ".scss", ".less"):
         whole = css_rules(body, source)
     if not whole and seen:
-        whole = whole_file(body, source, json_file=suffix == ".json", python=python)
+        whole = whole_file(body, source, json_file=suffix == ".json", python=python,
+                           table=suffix in (".csv", ".tsv"))
     return whole
 
 

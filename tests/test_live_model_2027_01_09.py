@@ -7,7 +7,7 @@ import sys
 import pytest
 
 import genesis_skills as gs
-from genesis_agent.dup_check import DupCheck
+from genesis_agent.list_check import DupCheck
 
 
 @pytest.fixture
