@@ -928,6 +928,26 @@ def same_outline(body: str, source: str) -> tuple[str, str] | None:
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
+def _with_its_imports(new: str, source: str) -> str:
+    """Целият файл, само че без вносовете най-горе → със същите вносове отпред.
+
+    Жив qwen3:4b, 2027-01-01: вярната поправка на avg.py започваше от `with open(…)`,
+    без `import csv`, и беше отказана три пъти поред — край на хода. Първият ред код
+    трябва да е същият; останалото го мери whole_file."""
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(source).body
+    except (ValueError, SyntaxError, RecursionError):
+        return new
+    kinds = (ast.Import, ast.ImportFrom)
+    code = next((n for n in theirs if not isinstance(n, kinds)), None)
+    if not mine or code is None or code is theirs[0] or any(isinstance(n, kinds) for n in mine):
+        return new
+    lines, at = source.split("\n"), _first_line(code) - 1
+    if lines[at].strip() != new.split("\n")[0].strip():
+        return new
+    return "\n".join(lines[:at]) + "\n" + new
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
     qwen3:4b, 2027-01-01: config.json и скрипт с код на най-горно ниво — три еднакви
@@ -939,6 +959,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
     if json_file:
         new = unescaped_json(new) or new
+    if python:
+        new = _with_its_imports(new, source)
     # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
     # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
     if only_renamed(new, source):

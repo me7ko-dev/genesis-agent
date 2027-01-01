@@ -123,3 +123,20 @@ def test_invented_results_are_not_ok(ws, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert rc == 1 and not out["ok"] and any("не печата нищо" in w for w in out["warnings"]), out["warnings"]
     assert sum("не отпечата НИЩО" in a for a in asked) == 1
+
+
+AVG = ("import csv\n\nwith open('s.csv') as f:\n    reader = csv.DictReader(f)\n    total = {}\n    for r in reader:\n"
+       "        total[r['d']] = 1\n    for d in total:\n        for r in reader:\n            print(d, r)\n")
+BODY = AVG.split("\n\n", 1)[1].replace("    total = {}", "    rows = list(reader)\n    total = {}").replace("for r in reader", "for r in rows")
+
+
+@pytest.mark.parametrize("body, taken", [
+    (BODY, True),
+    (BODY.replace("with open('s.csv')", "with open('other.csv')"), False),       # започва с друго
+    ("with open('s.csv') as f:\n    print(f.read())\n", False)])                # откъс
+def test_the_whole_file_without_its_imports(ws, body, taken):
+    (ws / "avg.py").write_text(AVG, encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: avg.py]")
+    out = gs.parse_and_execute_tools(f"[EDIT_FILE: avg.py]\n{body}[END_EDIT]")[0]
+    assert ("✓" in out) is taken, out
+    assert (ws / "avg.py").read_text(encoding="utf-8") == ("import csv\n\n" + BODY if taken else AVG)
