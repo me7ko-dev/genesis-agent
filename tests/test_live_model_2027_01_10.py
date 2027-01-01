@@ -29,7 +29,7 @@ def _sort(ws, request, text):
 
 def test_sorting_is_checked_in_the_file(ws):
     c = _sort(ws, ASK, TODO)
-    assert "1. Дизайн | 2. Код | 3. Плащане | 10. Пускане" in c.hint()
+    assert "[WRITE_FILE: todo.txt]\n1. Дизайн\n2. Код\n3. Плащане\n10. Пускане\n[END_WRITE]" in c.hint()
     assert c.due() and "не са подредени" in c.warning()
     gs.parse_and_execute_tools("[READ_FILE: todo.txt]")
     gs.parse_and_execute_tools(c.note())                                     # копирано дословно
@@ -44,7 +44,7 @@ def test_sorting_is_checked_in_the_file(ws):
     ("Sort todo.txt alphabetically", "b\na\n", "a"),
     ("Подреди редовете в todo.txt по номер, низходящо", TODO, "10. Пускане")])
 def test_the_key_and_direction(ws, request_text, text, first):
-    assert f"Верният ред на редовете: {first}" in _sort(ws, request_text, text).hint()
+    assert f"[WRITE_FILE: todo.txt]\n{first}\n" in _sort(ws, request_text, text).hint()
 
 
 @pytest.mark.parametrize("request_text, text", [
@@ -56,9 +56,34 @@ def test_other_requests_are_left_alone(ws, request_text, text):
     assert not c.hint() and not c.warning()
 
 
-def test_duplicates_hint_shows_what_stays(ws):
+def test_the_ready_list_follows_the_read_file(ws):
     (ws / "n.txt").write_text("Ана\nБоян\nана\n", encoding="utf-8")
-    assert "Остават: Ана | Боян)" in DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws).hint()
+    c = DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws)
+    assert "ред 3 „ана“" in c.hint()
+    assert not c.after(["[READ_FILE: other.txt]\nn.txt"])
+    got = c.after(["[READ_FILE: /x/n.txt]\nАна"])
+    assert "още се повтаря ана" in got and "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]" in got
+    assert c.after(["[EDIT_FILE: n.txt] ❌ Точно това вече е във файла"]) and not c.after(["[READ_FILE: n.txt]\n"])
+    done = DupCheck("Махни повторенията от n.txt без разлика на големи и малки букви", ws)
+    (ws / "n.txt").write_text("Ана\nБоян\n", encoding="utf-8")
+    assert not done.after(["[WRITE_FILE: n.txt] ✓"])
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_ready_list_reaches_a_local_model(ws, monkeypatch, local):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    (ws / "n.txt").write_text("Ана\nБоян\nАна\n", encoding="utf-8")
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1" if local else "0")
+    replies, asked = ["[READ_FILE: n.txt]", "[WRITE_FILE: n.txt]\nАна\nБоян\n[END_WRITE]"], []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return (replies.pop(0) if replies else "Готово."), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    headless.run(["Махни повторенията от n.txt", "--output-format", "json"])
+    assert ("Прати точно това:\n[WRITE_FILE: n.txt]" in asked[1]) is local
+    assert "Прати точно това" not in asked[2]
 
 
 def test_an_untouched_file_is_not_sorted(ws, monkeypatch, capsys):

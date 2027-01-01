@@ -4,7 +4,8 @@
 „Ана“ и „ана“, а отговорът беше „задачата е изпълнена“ (2 от 2). Кои редове се
 повтарят, се вижда от файла — казва се преди хода и се проверява след него.
 Същия ден „подреди редовете по номера отпред“: прати файла, какъвто си беше, и прие
-„вече е във файла“ за „вече са подредени“ — ok:true, нищо не е сменено."""
+„вече е във файла“ за „вече са подредени“ — ok:true, нищо не е сменено. А „извади
+всички ERROR редове от app.log в errors.txt“ записа само „Error lines from app.log:“."""
 from __future__ import annotations
 
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 
 DUP_WARNING = "⚠ Повторенията не са махнати както трябва"
 SORT_WARNING = "⚠ Редовете не са подредени както трябва"
+EXTRACT_WARNING = "⚠ Не всички търсени редове са извадени"
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -33,6 +35,15 @@ _DOWN = re.compile(r"низходящ\w*|обратен|обратно|нама�
 _SORT_OTHER = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|напиши|направи|function|script|write|нов\w*\s+файл|new\s+file|"
                          r"колон\w*|поле\w*|column|field|после|след това|then|дължин\w*|length|и\s+(?:махни|изтрий|премахни|добави))\b",
                          re.IGNORECASE)
+_TAKE = re.compile(r"\b(?:извади|извлечи|запиши|запази|копирай|отдели|филтрирай|extract|copy|save|filter)\b", re.IGNORECASE)
+_WORD = r"(?:[\"'`„“](?P<q>[^\"'`„“”\n]{1,60})[\"'`“”]|(?P<w>[A-ZА-Я][A-ZА-Я_]+\b))"
+# Без кавички — само дума с главни букви (ERROR): „старите редове“ не е какво да се търси.
+_LINES_WITH = [re.compile(p) for p in (
+    _WORD + r"\s+(?:редове|редовете|реда|lines|rows)\b",
+    r"\b(?:редове|редовете|lines|rows)\b,?\s+(?:с|със|съдържащи|които\s+съдържат|в\s+които\s+(?:има|пише)|"
+    r"with|containing|that\s+contain)\s+" + _WORD)]
+_TAKE_OTHER = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|напиши|направи|function|script|write|без|не\s+съдържат|without|"
+                         r"not|последн\w*|първ\w*|last|first|(?:и|или|and|or)\s+[A-ZА-Я]{2,})\b")
 _NUMBER = re.compile(r"\s*(?:[-*]\s+)?(-?\d+(?:[.,]\d+)?)")
 
 
@@ -42,7 +53,8 @@ class _ListCheck:
     warn = ""
 
     def __init__(self, request: str, root: Path) -> None:
-        self.name, self._nudged = "", False
+        self.name, self._nudged, self._reminded = "", False, 0
+        self._from = ""
         self._expected: list[str] = []
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         if len(names) != 1:
@@ -68,10 +80,12 @@ class _ListCheck:
             return []
         return [(i, ln.strip()) for i, ln in enumerate(text.splitlines(), 1) if ln.strip()]
 
-    def _shown(self) -> str:
-        """Верните редове, ако са малко; иначе моделът си смята сам."""
-        short = len(self._expected) <= _HINT_LINES and all(len(ln) <= 80 for ln in self._expected)
-        return " | ".join(self._expected) if short else ""
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        """Готовият запис. Само „остават: Ана | Боян“ не стигаше: първо преписваше стария
+        файл и после премисляше до 80 s (жив qwen3:4b, 2027-01-01)."""
+        if len(self._expected) > limit or any(len(ln) > 200 for ln in self._expected):
+            return ""
+        return f"Прати точно това:\n[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
 
     def wrong(self) -> str:
         """Какво не е наред във файла сега; "" — всичко е, както трябва."""
@@ -83,10 +97,19 @@ class _ListCheck:
 
     def note(self) -> str:
         self._nudged = True
-        ready = ""
-        if len(self._expected) <= _READY_LINES:
-            ready = f" Прати точно това:\n[WRITE_FILE: {self.name}]\n" + "\n".join(self._expected) + "\n[END_WRITE]"
-        return f"[Система]: {self.wrong()}. Заявката не е изпълнена — поправи файла СЕГА.{ready}"
+        return f"[Система]: {self.wrong()}. Заявката не е изпълнена — поправи файла СЕГА. {self._ready()}".rstrip()
+
+    def after(self, results: list[str]) -> str:
+        """Към резултата: готовият запис, докато файлът още не е наред.
+
+        Само в заявката не стигаше: след READ_FILE жив qwen3:4b (2027-01-01) преписваше
+        стария файл, получаваше „вече е във файла“ и обявяваше край (2 от 3 проби)."""
+        here = [r for r in results if r.startswith(("[READ_FILE", "[EDIT_FILE", "[WRITE_FILE"))
+                and any(n and n in r.split("]", 1)[0] for n in (self.name, self._from))]
+        if not here or self._reminded >= 2 or not (wrong := self.wrong()) or not (ready := self._ready()):
+            return ""
+        self._reminded += 1
+        return f"\n\n({wrong}. {ready})"
 
     def warning(self) -> str:
         return f"{self.warn}: {wrong}" if (wrong := self.wrong()) else ""
@@ -117,8 +140,7 @@ class DupCheck(_ListCheck):
         if not self.name or len(self._extra) > 20:
             return ""
         rows = ", ".join(f"ред {n} „{ln[:60]}“" for n, ln in self._extra)
-        left = f" Остават: {shown}" if (shown := self._shown()) else ""
-        return f"\n\n(Повторени редове в {self.name}: {rows}. Махни точно тях.{left})"
+        return f"\n\n(Повторени редове в {self.name}: {rows}. Махни точно тях.)"
 
     def _wrong(self, now: list[str]) -> list[str]:
         keys = [self._key(ln) for ln in now]
@@ -150,11 +172,57 @@ class SortCheck(_ListCheck):
 
     def hint(self) -> str:
         """Преди хода, само за локален модел; "" — няма такава заявка или редовете са много."""
-        shown = self._shown() if self.name else ""
-        return f"\n\n({self.name} още не е подреден. Верният ред на редовете: {shown})" if shown else ""
+        ready = self._ready(_HINT_LINES) if self.name else ""
+        return f"\n\n({self.name} още не е подреден. Първо го прочети, после: {ready})" if ready else ""
 
     def _wrong(self, now: list[str]) -> list[str]:
         lost = [ln for ln in self._expected if ln not in now]
         keys = [self._key(ln) for ln in now]
         said = ["редовете не са подредени"] if keys != sorted(keys, reverse=self._down) else []
         return said + ([f"изчезна {', '.join(lost[:5])}"] if lost else [])
+
+
+class ExtractCheck(_ListCheck):
+    """„Извади редовете с X от A в B“ — кои са, се знае от A."""
+
+    warn = EXTRACT_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        request = request or ""
+        names = list(dict.fromkeys(_FILE.findall(request)))
+        found = next((m for p in _LINES_WITH if (m := p.search(request))), None)
+        if len(names) != 2 or found is None or not _TAKE.search(request) or _TAKE_OTHER.search(request):
+            return
+        self._word = found["q"] or found["w"]
+        self._from, target = names[0], root / names[1]
+        self._path = root / names[0]
+        if {self._path.suffix.lower(), target.suffix.lower()} - _TYPES or not (lines := self._lines()):
+            return
+        self._expected = [ln for _, ln in lines if self._word in ln]
+        self._others = {ln for _, ln in lines[1:] if self._word not in ln}      # първият може да е заглавен
+        self._path = target
+        if self._expected:
+            self.name = names[1]
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        from genesis_agent.code_check import PYTHON
+        if ready := super()._ready(limit):
+            return ready
+        if not all(re.fullmatch(r"[\w ./:-]+", x) for x in (self._word, self._from, self.name)):
+            return ""
+        return (f"Прати точно това:\n[RUN_CMD: {PYTHON} -c \"open('{self.name}','w',encoding='utf-8').writelines("
+                f"x for x in open('{self._from}',encoding='utf-8') if '{self._word}' in x)\"]")
+
+    def hint(self) -> str:
+        """Преди хода, само за локален модел; "" — няма такава заявка."""
+        if not self.name:
+            return ""
+        return f"\n\n(Редовете с {self._word} в {self._from} са {len(self._expected)}. {self._ready(_HINT_LINES)})"
+
+    def _wrong(self, now: list[str]) -> list[str]:
+        have = set(now)
+        lost = [ln for ln in self._expected if ln not in have]
+        extra = [ln for ln in now if ln in self._others]
+        return ([f"липсват {len(lost)} от {len(self._expected)} реда с {self._word}, напр. {lost[0][:80]}"] if lost else []) \
+            + ([f"има и редове без {self._word}, напр. {extra[0][:80]}"] if extra else [])
