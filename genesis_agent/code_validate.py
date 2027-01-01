@@ -188,6 +188,35 @@ def lint_note(code: str) -> str:
     return "\nRuff (само отчет, файлът не е пипнат отвъд редакцията):\n" + "\n".join(lines)
 
 
+_LATIN_CLASS_RE = re.compile(r"\[(?:a-zA-Z|A-Za-z|a-z|A-Z)(?:0-9|\\d)?_?\]")
+
+
+def latin_only(code: str, folder: Path) -> str:
+    """`[a-zA-Z]+` върху файл на кирилица намира нула думи, без грешка.
+
+    Жив qwen3:4b, 2027-01-01, „трите най-чести думи в words.txt“: празен изход, измислен
+    отговор, после два пъти същият код — до края на времето."""
+    try:
+        texts = [(n.lineno, n.value) for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    found = [(row, t) for row, t in texts if _LATIN_CLASS_RE.search(t) and not re.search(r"[а-яА-Я@]|://", t)]
+    if not found:
+        return ""
+    from genesis_agent import sandbox
+    for name in dict.fromkeys(t for _, t in texts if re.fullmatch(r"[\w./-]+\.\w{1,8}", t)):
+        path = folder / name
+        try:
+            if path.is_file() and path.stat().st_size <= 1_000_000 and not sandbox.file_secret_reason(path) \
+                    and re.search(r"[а-яА-Я]", path.read_text(encoding="utf-8", errors="replace")):
+                row, pattern = found[0]
+                return (f"\n  ред {row}: {_LATIN_CLASS_RE.search(pattern)[0]} не хваща кирилица, а {name} е на кирилица — "  # type: ignore[index]
+                        f"нищо няма да бъде намерено. Вместо това: r'{_LATIN_CLASS_RE.sub(lambda _: chr(92) + 'w', pattern)}'")
+        except OSError:
+            continue
+    return ""
+
+
 def self_division(code: str) -> str:
     """Делене на число на самото него: резултатът е винаги 1.
 

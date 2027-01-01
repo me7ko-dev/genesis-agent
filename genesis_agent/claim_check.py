@@ -1588,6 +1588,51 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_SET_KEY_RE = re.compile(r"\b(?:смени|промени|задай|направи|change|set|update)\s+(?:(?:стойността\s+на|the\s+value\s+of|the)\s+)?[`'\"„]?"
+                         r"(?P<k>[A-Za-z_][\w-]*)(?![\w.]*\.\w)", re.IGNORECASE)
+_SECTION_WORDS = (("баз", "database", "db"), ("db", "database", "postgres", "postgresql", "mysql", "mongo")), \
+    (("сървър", "server"), ("server",)), (("кеш", "cache"), ("cache", "redis")), (("уеб", "сайт", "web"), ("web", "www", "site")), \
+    (("поща", "имейл", "mail", "email"), ("mail", "email", "smtp"))
+
+
+def _same_key_hint(request: str, workspace: Path) -> list[str]:
+    """Един ключ в няколко раздела. Жив qwen3:4b, 2027-01-01, „смени host на базата“ в
+    app.ini: смени този на [server] и каза „успешно“."""
+    names = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if Path(n).suffix.lower() in
+             (".ini", ".cfg", ".conf", ".toml", ".yml", ".yaml", ".json", ".properties")]
+    asked = _SET_KEY_RE.search(request)
+    if len(names) != 1 or not asked:
+        return []
+    try:
+        path = workspace / names[0]
+        rows = path.read_text(encoding="utf-8").splitlines() if path.stat().st_size <= 200_000 else []
+    except (OSError, ValueError):
+        return []
+    found: list[tuple[int, str]] = []
+    section, parents = "", list[tuple[int, str]]()
+    for i, row in enumerate(rows, 1):
+        if m := re.match(r"\s*(\[[^\]\n]+\])\s*$", row):
+            section = m[1]
+            continue
+        if not (m := re.match(r"(\s*)[\"']?([\w.-]+)[\"']?\s*[:=](.*)", row)):
+            continue
+        parents = [p for p in parents if p[0] < len(m[1])]
+        if m[2] == asked["k"]:
+            found.append((i, section or ".".join(p[1] for p in parents)))
+        if m[3].strip() in ("", "{"):
+            parents.append((len(m[1]), m[2]))
+    if not 2 <= len(found) <= 8 or len({where for _, where in found}) != len(found):
+        return []
+    said = (request[:asked.start()] + request[asked.end():]).replace(names[0], " ").casefold()
+    words = set(re.findall(r"\w+", said))
+    meant = [(i, where) for i, where in found if set(re.findall(r"\w+", where.casefold())) & (
+        words | {k for asked_by, keys in _SECTION_WORDS if any(w.startswith(a) for w in words for a in asked_by) for k in keys})]
+    if len(meant) == 1:
+        return [f"Иска се {asked['k']} в {meant[0][1]}, ред {meant[0][0]}; другите {asked['k']} остават."]
+    places = ", ".join(f"ред {i} ({where or 'най-горе'})" for i, where in found)
+    return [f"{asked['k']} стои на {len(found)} места: {places}. Смени само това, за което е заявката."]
+
+
 _REMEMBERS_RE = re.compile(r"\b(?:помни|запомня|пази|натрупва|трупа|предишн\w+|стар(?:ите|ия|ото)|споделя\w*|remembers?|keeps?|previous|shared?|leaks?)\b",
                            re.IGNORECASE)
 
@@ -1659,7 +1704,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
-    hints += _mutable_hint(request or "", workspace)
+    hints += _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):

@@ -88,3 +88,33 @@ def test_rows_of_a_list_are_not_a_block(ws):
     "<nav>\n  ...\n  <a>Контакти</a>\n</nav>", "<nav>\n</nav>"])
 def test_an_unclear_block_is_refused(ws, body):
     assert _page(ws, body) == PAGE
+
+
+TOP = "import re\n\nwords = re.findall(r'\\b[a-zA-Z]+\\b', open('words.txt', encoding='utf-8').read())\nprint(words)\n"
+
+
+@pytest.mark.parametrize("data, code, said", [
+    ("котка куче\n", TOP, True), ("cat dog\n", TOP, False), ("котка\n", TOP.replace("[a-zA-Z]+", "\\w+"), False),
+    ("котка\n", TOP.replace("[a-zA-Z]+", "[a-zA-Zа-яА-Я]+"), False), ("котка\n", TOP.replace("[a-zA-Z]+\\b", "[a-zA-Z]+@x"), False),
+    ("котка\n", TOP.replace("words.txt", "other.txt"), False)])
+def test_latin_letters_do_not_match_cyrillic_data(ws, data, code, said):
+    (ws / "words.txt").write_text(data, encoding="utf-8")
+    wrote = "".join(gs.parse_and_execute_tools(f"[WRITE_FILE: top.py]\n{code}[END_WRITE]"))
+    assert ("не хваща кирилица" in wrote and "ред 3" in wrote and r"\b\w+\b" in wrote) is said
+
+
+INI = "[server]\nhost = localhost\nport = 80\n\n[db]\nhost = db1\nport = 5432\n"
+YML = "web:\n  image: nginx\n  port: 80\ndb:\n  image: postgres\n  port: 5432\n"
+
+
+@pytest.mark.parametrize("name, text, ask, where", [
+    ("app.ini", INI, "В app.ini смени host на базата на db2.", "[db], ред 6"),
+    ("app.ini", INI, "Change host in the database section of app.ini to db2", "[db], ред 6"),
+    ("app.ini", INI, "В app.ini смени host в server на x.", "[server], ред 2"),
+    ("c.yml", YML, "Смени port на базата в c.yml на 5433", "db, ред 6"),
+    ("app.ini", INI, "В app.ini смени host на x.", "ред 2 ([server]), ред 6 ([db])"),
+    ("app.ini", INI, "Какво прави host в app.ini?", ""), ("app.ini", "[db]\nhost = a\n", "Смени host в app.ini на b", "")])
+def test_which_of_two_same_keys_is_meant(ws, name, text, ask, where):
+    (ws / name).write_text(text, encoding="utf-8")
+    hint = local_hint(ask, ws)
+    assert (where in hint) if where else ("ред " not in hint)
