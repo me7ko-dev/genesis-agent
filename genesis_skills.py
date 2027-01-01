@@ -1178,7 +1178,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     if old.strip() and old.strip() == before.replace("\r\n", "\n").strip():
         # Целият файл наведнъж: „добави линк под h1“ изтри съседния параграф, а
         # резултатът беше само ✓ (жив qwen3:4b, 2027-01-01).
-        gone = [] if REMOVAL_ASKED else lost_lines(old, new)
+        gone = [] if REMOVAL_ASKED else lost_lines(_without_asked(path, old, new), new)
         if gone:
             from genesis_agent.claim_check import LOST_LINES
             lost = (f"\n{LOST_LINES}" + " ┊ ".join(ln[:120] for ln in gone[:8]) +
@@ -1683,8 +1683,11 @@ def _copied_in_command(command: str) -> str:
         return ""
     for name in dict.fromkeys(re.findall(r"^[\"']?\s*def (\w+)\(", command.split("-c", 1)[1].lstrip(), re.MULTILINE)):
         if module := _only_module_with(name, (Path(_WORKSPACE),)):
-            return (f"⚠ `{name}` в командата е копие и не казва нищо за {module}.py. Пусни истинската: "
-                    f"from {module} import {name}")
+            # Само „from s import total“ струваше още 42 s, докато се сети за командата (същия ден).
+            start = re.match(r"""\s*(python[\d.]*\s+-c\s+(["']))""", command)
+            call = re.search(rf"(?:;|\n)\s*(print\({name}\([^;\n]*\)\))\s*[\"']\s*$", command)
+            ready = f"[RUN_CMD: {start[1]}from {module} import {name}; {call[1]}{start[2]}]" if start and call else f"from {module} import {name}"
+            return f"⚠ `{name}` в командата е копие и не казва нищо за {module}.py. Пусни истинската: {ready}"
     return ""
 
 
@@ -2300,6 +2303,27 @@ def _without_markdown_breaks(text: str, path: str) -> str:
 # Заявката иска нещо да се махне: „върни ги СЕГА“ след вярна редакция пращаше модела
 # да премисля 100 s (жив qwen3:4b, 2027-01-01, „махни повтарящите се имена“).
 REMOVAL_ASKED = False
+ASKED_ABOUT = ""        # заявката на хода
+
+
+def _without_asked(path: Path, old: str, new: str) -> str:
+    """Старият текст без функциите, за които е самата заявка: техните редове се сменят по поръчка.
+
+    Жив qwen3:4b, 2027-01-01, „flatten да работи и с вложени списъци“: „⚠ Вече ги няма: out += x,
+    върни ги СЕГА“ — точно редът, заради който е заявката. При „добави“ нищо не бива да
+    изчезва и там си остава предупреждение."""
+    if path.suffix != ".py" or re.search(r"\b(?:добав\w*|add|insert|вмъкн\w*|docstring\w*|коментар\w*|comments?)\b", ASKED_ABOUT, re.IGNORECASE):
+        return old
+    try:
+        made = ast.parse(old.replace("\r\n", "\n")).body
+    except (SyntaxError, ValueError, RecursionError):
+        return old
+    words, kept = set(re.findall(r"[A-Za-z_]\w*", ASKED_ABOUT)), _module_names(new)
+    rows = old.replace("\r\n", "\n").split("\n")
+    for n in made:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in words & kept:
+            rows[n.lineno - 1:n.end_lineno] = [""] * ((n.end_lineno or n.lineno) - n.lineno + 1)
+    return "\n".join(rows)
 
 
 def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:

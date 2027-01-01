@@ -42,7 +42,9 @@ class UnchangedCheck:
         self.name, self._nudged, self._worked, self._request = "", False, False, (request or "").strip()
         self._taken, self._copy = False, ""
         names = [n for n in dict.fromkeys(_FILE.findall(self._request)) if (root / n).is_file()]
-        if len(names) == 1 and _CHANGE.search(self._request) and not _NO_CHANGE.search(self._request):
+        # „Защо total връща 5? Поправи го.“: въпросът е отпред, молбата — след него (жив qwen3:4b, 2027-01-01).
+        asked = self._request.rpartition("? ")[2]
+        if len(names) == 1 and _CHANGE.search(asked) and not _NO_CHANGE.search(asked):
             self._path = root / names[0]
             self._before = self._bytes()
             self.name = names[0] if self._before is not None else ""
