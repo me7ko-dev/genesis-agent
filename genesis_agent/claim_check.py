@@ -1441,6 +1441,42 @@ _LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:в
                        r"how\s+many\s+lines\s+(?:are\s+(?:there\s+)?in|does|in)\s+(?=[\w./-]+\.\w)", re.IGNORECASE)
 
 
+_NEW_PARAM_RE = re.compile(r"\b(?:приема\w*|параметър\w*|аргумент\w*|accepts?|takes?|parameter|argument)\b[^.;\n]{0,40}?[\s`(]"
+                           r"(?P<n>[a-z_]\w*)\s?=\s?(?P<v>'[^'\n]*'|\"[^\"\n]*\"|-?\d+(?:\.\d+)?|True|False|None)", re.IGNORECASE)
+
+
+def _default_hint(request: str, workspace: Path) -> list[str]:
+    """„Нека greet приема и lang='bg'“: новият подпис, за да останат верни старите извиквания.
+
+    Жив qwen3:4b, 2027-01-01: сложи lang='en' по подразбиране, greet('Ана') стана „Hello“,
+    а отговорът беше „старите извиквания работят“ (1 от 3)."""
+    import ast
+
+    from genesis_agent import sandbox
+    asked = _NEW_PARAM_RE.search(request)
+    names = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if n.endswith(".py")]
+    if not asked or len(names) != 1:
+        return []
+    path = workspace / names[0]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or sandbox.file_secret_reason(path):
+            return []
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        value = ast.parse(asked["v"], mode="eval").body
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return []
+    found = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and re.search(rf"(?<![\w.]){re.escape(n.name)}(?![\w.])", request)]
+    if len(found) != 1:
+        return []
+    args = found[0].args
+    if args.vararg or args.kwarg or args.kwonlyargs or asked["n"] in {a.arg for a in args.posonlyargs + args.args}:
+        return []
+    args.args.append(ast.arg(arg=asked["n"]))
+    args.defaults.append(value)
+    return [f"Подписът става def {found[0].name}({ast.unparse(args)}): без {asked['n']} функцията работи точно както досега."]
+
+
 _LONGEST_RE = re.compile(r"най-?\s?(?P<d>дълг|къс|крат)\w*\s+(?P<u>дум|ред|им)\w*|"
                          r"\b(?P<e>longest|shortest)\s+(?P<v>word|line|name)\b", re.IGNORECASE)
 
@@ -1551,6 +1587,7 @@ def local_hint(request: str, workspace: Path) -> str:
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace)
+    hints += _default_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):

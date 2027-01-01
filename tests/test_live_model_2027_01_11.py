@@ -101,3 +101,16 @@ def test_a_missing_import_comes_with_the_ready_command(ws):
     assert "RUN_CMD" not in loop and "from greet import greet" in loop
     assert not gs._not_imported_in_command(f"{PYTHON} app.py", error)
     assert not gs._not_imported_in_command(command, "NameError: name 'other' is not defined")
+
+
+@pytest.mark.parametrize("request_text, hint", [
+    ("Нека greet в greet.py приема и lang='bg'; при lang='en' да връща Hello, <име>!.", "def greet(name, lang='bg'): без lang"),
+    ("Make greet in greet.py accept limit = 5", "def greet(name, limit=5)"),
+    ("Добави на area в greet.py параметър unit='cm'", "def area(w, h=2, unit='cm')"),
+    ("Нека greet в greet.py приема и name='x'", ""), ("Нека many в greet.py приема и lang='bg'", ""),
+    ("Извикай greet от greet.py при lang='en'", ""), ("Нека greet приема и lang='bg'", "")])
+def test_the_new_signature_is_ready(ws, request_text, hint):
+    (ws / "greet.py").write_text("def greet(name):\n    return name\n\n\ndef area(w, h=2):\n    return w * h\n\n\n"
+                                 "def many(*a):\n    return a\n", encoding="utf-8")
+    got = local_hint(request_text, ws)
+    assert (hint in got) if hint else "Подписът" not in got
