@@ -5,6 +5,8 @@ import json
 import pytest
 
 import genesis_skills as gs
+from genesis_agent.claim_check import local_hint
+from genesis_agent.code_check import PYTHON
 from genesis_agent.list_check import ExtractCheck
 
 LOG = "1 INFO старт\n2 ERROR диск\n3 INFO ок\n4 ERROR мрежа\n"
@@ -72,3 +74,30 @@ def test_an_empty_extract_is_not_ok(ws, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert rc == 1 and not out["ok"] and any("Не всички търсени редове" in w for w in out["warnings"]), out["warnings"]
     assert sum("Заявката не е изпълнена" in a for a in asked) == 1
+
+
+@pytest.mark.parametrize("request_text, hint", [
+    ("Коя е най-дългата дума в words.txt и колко букви има?", "най-дългата дума в words.txt — „костенурка“, 10 знака"),
+    ("Коя е най-късата дума в words.txt?", "„и“, 1 знака"), ("What is the longest word in words.txt?", "„костенурка“, 10"),
+    ("Кой е най-дългият ред в words.txt?", "най-дългият ред в words.txt — „слон и хипопотам“, 16 знака"),
+    ("Кое е най-дългото име в c.csv?", ""), ("Коя е най-дългата дума в words.txt спрямо c.csv?", ""),
+    ("Поправи функцията за най-дългата дума в words.txt", "")])
+def test_the_longest_word_is_measured(ws, request_text, hint):
+    (ws / "words.txt").write_text("котка\nслон и хипопотам\nкостенурка\nлъв\n", encoding="utf-8")
+    (ws / "c.csv").write_text("name,x\nАна,1\n", encoding="utf-8")
+    got = local_hint(request_text, ws)
+    assert (hint in got) if hint else "Genesis" not in got
+
+
+def test_a_missing_import_comes_with_the_ready_command(ws):
+    (ws / "greet.py").write_text("def greet(name):\n    return f'Hello, {name}!'\n", encoding="utf-8")
+    command = f'{PYTHON} -c "print(greet(\'Ana\'))"'
+    got = str(gs.parse_and_execute_tools(f"[RUN_CMD: {command}]"))
+    fixed = f'{PYTHON} -c "from greet import greet; print(greet(\'Ana\'))"'
+    assert "липсва импортът" in got and fixed in got.replace("\\", "")
+    assert "Hello, Ana!" in str(gs.parse_and_execute_tools(f"[RUN_CMD: {fixed}]"))
+    error = "NameError: name 'greet' is not defined"
+    loop = gs._not_imported_in_command(f'{PYTHON} -c "for i in greet(1): pass"', error)
+    assert "RUN_CMD" not in loop and "from greet import greet" in loop
+    assert not gs._not_imported_in_command(f"{PYTHON} app.py", error)
+    assert not gs._not_imported_in_command(command, "NameError: name 'other' is not defined")

@@ -1441,13 +1441,34 @@ _LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:в
                        r"how\s+many\s+lines\s+(?:are\s+(?:there\s+)?in|does|in)\s+(?=[\w./-]+\.\w)", re.IGNORECASE)
 
 
+_LONGEST_RE = re.compile(r"най-?\s?(?P<d>дълг|къс|крат)\w*\s+(?P<u>дум|ред|им)\w*|"
+                         r"\b(?P<e>longest|shortest)\s+(?P<v>word|line|name)\b", re.IGNORECASE)
+
+
+def _longest(asked: re.Match[str], name: str, text: str) -> list[str]:
+    """Жив qwen3:4b, 2027-01-01: „костенурка“ има „9 букви“, а са 10."""
+    lines = (asked["u"] or asked["v"]).lower() not in ("дум", "word")       # имената са по едно на ред
+    short = (asked["d"] or asked["e"]).lower() in ("къс", "крат", "shortest")
+    if lines and name.lower().endswith((".csv", ".tsv")):
+        return []                                               # „най-дългото име“ е колона, не ред
+    items = list(dict.fromkeys(s for s in (text.splitlines() if lines else re.findall(r"\w+(?:-\w+)*", text)) if s.strip()))
+    if not items:
+        return []
+    size = (min if short else max)(len(x) for x in items)
+    best = [x for x in items if len(x) == size]
+    what = {(0, 0): "най-дългата дума", (0, 1): "най-късата дума", (1, 0): "най-дългият ред", (1, 1): "най-късият ред"}
+    return [f"Преброено от Genesis: {what[lines, short]} в {name} — "
+            + ", ".join(f"„{x[:120]}“" for x in best[:5]) + (f" и още {len(best) - 5}" if len(best) > 5 else "") + f", {size} знака."]
+
+
 def _count_hint(request: str, workspace: Path) -> list[str]:
     """Броят, сметнат от самия файл: малкият модел брои наум.
 
     Жив qwen3:4b, 2027-01-01: „колко пъти се среща user3 в log.txt“ (120 реда) → „15“, а са 17."""
     from genesis_agent import sandbox
     asked, names = _TIMES_RE.search(request), list(dict.fromkeys(_MENTIONED_FILE_RE.findall(request)))
-    if not asked and not _LINES_RE.search(request) or len(names) != 1:
+    longest = None if _CODE_ASK_RE.search(request) else _LONGEST_RE.search(request)
+    if not asked and not longest and not _LINES_RE.search(request) or len(names) != 1:
         return []
     path = workspace / names[0]
     try:
@@ -1457,6 +1478,8 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return []
+    if longest and not asked:
+        return _longest(longest, names[0], text)
     if not asked:
         return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
     what = asked["q"] or asked["w"]

@@ -1445,7 +1445,7 @@ def _tool_run_cmd(arg: str) -> str:
     if err:
         parts.append("stderr:\n" + err[:2000])
     hint = _import_path_hint(out + "\n" + err, Path(_WORKSPACE)) or _missing_package_hint(out + "\n" + err) \
-        or ("" if res.ok else _missing_sqlite_hint(command)) or _copied_in_command(command)
+        or ("" if res.ok else _missing_sqlite_hint(command) or _not_imported_in_command(command, err)) or _copied_in_command(command)
     if hint:
         parts.append(hint)
     if res.ok and not (out + err).strip():
@@ -1545,6 +1545,21 @@ def _only_module_with(name: str, folders: tuple[Path, ...], skip: Path | None = 
             except (OSError, ValueError):
                 continue
     return module if len(found) == 1 and (module := found.pop()).isidentifier() else ""
+
+
+def _not_imported_in_command(command: str, output: str) -> str:
+    """`python3 -c "print(greet('Ана'))"` без импорт: готовата команда.
+
+    Жив qwen3:4b, 2027-01-01: от NameError извади „средата не може да пуска Python“."""
+    name = re.search(r"NameError: name '(\w+)' is not defined", output or "")
+    start = re.match(r"""(\s*python[\d.]*\s+-c\s+)(["'])(?=\S)""", command)
+    if not name or not start or not (module := _only_module_with(name[1], (Path(_WORKSPACE),))):
+        return ""
+    fixed = f"{start[0]}from {module} import {name[1]}; {command[start.end():]}"
+    # `import x; for …` не е валиден Python — тогава само импортът.
+    whole = "\n" not in command and not re.match(r"(?:for|while|if|with|def|class|try|async)\b", command[start.end():])
+    return f"⚠ `{name[1]}` е в {module}.py, липсва импортът. " \
+        + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: from {module} import {name[1]}")
 
 
 def _copied_in_command(command: str) -> str:
