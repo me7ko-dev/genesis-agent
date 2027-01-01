@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import re
 import tokenize
 from collections.abc import Iterator
@@ -22,8 +23,11 @@ EXTRACT_WARNING = "⚠ Не всички търсени редове са изв
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
 NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
 SECRET_WARNING = "⚠ Тайната още е в кода"
+TIDY_WARNING = "⚠ Файлът не е изчистен както трябва"
+MOVED_WARNING = "⚠ Файлът не е преместен докрай"
 COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING)
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
+            MOVED_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -507,4 +511,108 @@ class CommentCheck(_ListCheck):
         return f"{self.name} — {said}" if said else ""
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck)
+_BLANKS = re.compile(r"\bбез\s+празни(?:те)?\s+редове|\b(?:махни|изтрий|премахни)\s+(?:всички(?:те)?\s+)?празни(?:те)?\s+редове|"
+                     r"\b(?:remove|delete|drop)\s+(?:all\s+)?(?:the\s+)?(?:empty|blank)\s+lines|\bno\s+(?:empty|blank)\s+lines", re.IGNORECASE)
+_SPACES = re.compile(r"\bбез\s+(?:излишни\s+)?интервали(?:\s+(?:отпред|отзад|в\s+(?:началото|края))(?:\s+и\s+(?:отпред|отзад|(?:в\s+)?(?:началото|края)))?)?|"
+                     r"\b(?:махни|изтрий|премахни)\s+(?:излишните\s+)?интервалите|\bno\s+spaces|\btrim(?:\s+(?:the\s+)?(?:spaces|lines))?", re.IGNORECASE)
+_LOWER = re.compile(r"\b(?:с|със|на)\s+малки\s+букви|\b(?:in\s+|to\s+)?lower\s?case", re.IGNORECASE)
+_UPPER = re.compile(r"\b(?:с|със|на)\s+(?:главни|големи)\s+букви|\b(?:in\s+|to\s+)?upper\s?case", re.IGNORECASE)
+_FILLER = re.compile(r"\b(?:изчисти|направи|моля|всичко|всички|редове(?:те)?|файла|текста|да|е|са|бъде|бъдат|и|от|във|в|clean|make|up|please|everything|all|"
+                     r"the|file|lines?|and|from|in|with|it|be)\b|[\s.,:;!–—-]", re.IGNORECASE)
+
+
+class TidyCheck(_ListCheck):
+    """„Без интервали, без празни редове, с малки букви“ — познато е само ако в заявката няма друго.
+
+    Жив qwen3:4b, 2027-01-01: прати трите имейла, слепени в един ред, и се завъртя в кръг."""
+
+    warn = TIDY_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1:
+            return
+        left = request.replace(names[0], " ")
+        asked = [bool(p.search(left)) for p in (_BLANKS, _SPACES, _LOWER, _UPPER)]
+        for p in (_BLANKS, _SPACES, _LOWER, _UPPER, _FILLER):
+            left = p.sub(" ", left)
+        self._path = root / names[0]
+        if left.strip() or not any(asked) or all(asked[2:]) or self._path.suffix.lower() not in {".txt", ".list", ".lst", ".log"}:
+            return
+        rows = was = self._text().splitlines()
+        if asked[1]:
+            rows = [ln.strip() for ln in rows]
+            if any(re.search(r"\s", ln) for ln in rows):
+                return                  # „Ана Мария“: отпред и отзад ли, или всички
+        if asked[0]:
+            rows = [ln for ln in rows if ln.strip()]
+        rows = [ln.lower() if asked[2] else ln.upper() if asked[3] else ln for ln in rows]
+        if rows != was and any(rows):
+            self._expected, self.name = rows, names[0]
+
+    def hint(self) -> str:
+        return ""                       # готовият файл идва след READ_FILE
+
+    def wrong(self) -> str:
+        if not self.name or "\n".join(self._text().splitlines()).strip("\n") == "\n".join(self._expected).strip("\n"):
+            return ""
+        return f"{self.name} — не е какъвто се иска (трябва да са {len(self._expected)} реда)"
+
+
+_PATH = r"[A-Za-zА-Яа-я0-9_][\w./\\-]*"
+_MOVE_ASK = re.compile(
+    rf"\b(?:премести|move)\s+(?:файла\s+|the\s+file\s+)?(?P<f>{_PATH}\.\w{{1,8}})\s+(?:във|в|into|to|in)\s+"
+    rf"(?:(?P<k>(?:нова(?:та)?\s+)?папка(?:та)?\s+|(?:the\s+|a\s+)?(?:new\s+)?(?:folder|directory)\s+)|the\s+)?(?P<d>{_PATH})(?P<k2>\s+(?:folder|directory))?",
+    re.IGNORECASE)
+
+
+class FileMoveCheck(_ListCheck):
+    """„Премести report.txt в папка data“. Жив qwen3:4b, 2027-01-01: записа копие, а старият
+    файл остана; main.py редактира, без да го е прочел, четири пъти — до края на времето."""
+
+    warn = MOVED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        m = _MOVE_ASK.search(request or "")
+        if not m or not (root / m["f"]).is_file():
+            return
+        to = m["d"].rstrip(".").replace("\\", "/")
+        folder = m["k"] or m["k2"] or to.endswith("/") or (root / to).is_dir()
+        if not folder and not to.endswith(Path(m["f"]).suffix):
+            return                      # „премести report.txt в началото“
+        target = Path(to) / Path(m["f"]).name if folder else Path(to)
+        self._old, self._new, self._root = m["f"], target.as_posix(), root
+        if not (root / target).exists():
+            self.name = m["f"]
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        if not self.name:
+            return ""
+        from genesis_agent.rename_check import _places
+        folder = Path(self._new).parent.as_posix()
+        if os.name == "nt":
+            make, move = f"mkdir {folder}", f"move {self._old} {self._new}".replace("/", "\\")
+        else:
+            make, move = f"mkdir -p {folder}", f"mv {self._old} {self._new}"
+        command = move if (self._root / folder).is_dir() else f"{make} && {move}"
+        used = {f: lines for f, lines in _places(Path(self._old).name, self._root).items() if f != self._old}
+        where = "; ".join(f"{f} — {', '.join(lines[:3])}" for f, lines in list(used.items())[:5])
+        return (f"\n\n(Файлът се мести с [RUN_CMD: {command}], не се преписва."
+                + (f" {self._old} се споменава в: {where}. Прочети ги и смени пътя там." if where else "") + ")")
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        old, new = (self._root / self._old).exists(), (self._root / self._new).exists()
+        if old and new:
+            return f"{self._old} още е и на старото място, освен в {self._new}"
+        return f"{self._new} го няма, а старият {self._old} е махнат" if not old and not new else ""
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
+                                          TidyCheck, FileMoveCheck)

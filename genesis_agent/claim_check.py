@@ -1440,6 +1440,13 @@ _TIMES_RE = re.compile(r"(?:колко\s+пъти\s+(?:се\s+)?(?:среща|с
 _LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:във|в)\s+)?(?:файла\s+)?(?=[\w./-]+\.\w)|"
                        r"how\s+many\s+lines\s+(?:are\s+(?:there\s+)?in|does|in)\s+(?=[\w./-]+\.\w)", re.IGNORECASE)
 
+_MARKED = r"(?:[\"'`„“](?P<q>[^\"'`„“”\n]{1,80})[\"'`“”]|(?P<w>[A-ZА-Я][A-ZА-Я_]+))"
+# Без кавички — само дума с главни букви, както в list_check; край „в файл?“ — „ERROR реда без db“ е друго.
+_LINES_OF_RE = [re.compile(p) for p in (
+    r"(?:[Кк]олко|[Hh]ow many)\s+" + _MARKED + r"\s+(?:реда?|lines)\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$",
+    r"(?:[Кк]олко|[Hh]ow many)\s+(?:реда?|lines)\s+(?:със|с|съдържат|with|contain|containing)\s+" + _MARKED
+    + r"\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$")]
+
 
 _NEW_PARAM_RE = re.compile(r"\b(?:приема\w*|параметър\w*|аргумент\w*|accepts?|takes?|parameter|argument)\b[^.;\n]{0,40}?[\s`(]"
                            r"(?P<n>[a-z_]\w*)\s?=\s?(?P<v>'[^'\n]*'|\"[^\"\n]*\"|-?\d+(?:\.\d+)?|True|False|None)", re.IGNORECASE)
@@ -1504,7 +1511,8 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
     from genesis_agent import sandbox
     asked, names = _TIMES_RE.search(request), list(dict.fromkeys(_MENTIONED_FILE_RE.findall(request)))
     longest = None if _CODE_ASK_RE.search(request) else _LONGEST_RE.search(request)
-    if not asked and not longest and not _LINES_RE.search(request) or len(names) != 1:
+    marked = next((m for p in _LINES_OF_RE if (m := p.search(request.strip()))), None)
+    if not asked and not longest and not marked and not _LINES_RE.search(request) or len(names) != 1:
         return []
     path = workspace / names[0]
     try:
@@ -1516,6 +1524,11 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
         return []
     if longest and not asked:
         return _longest(longest, names[0], text)
+    if marked and not asked:
+        # „Колко ERROR реда има в app.log“ → „13“, а са 14 (същият ден, 40 реда).
+        word = marked["q"] or marked["w"]
+        count = sum(1 for ln in text.splitlines() if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", ln))
+        return [f"Преброено от Genesis: {count} реда в {names[0]} съдържат „{word}“."]
     if not asked:
         return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
     what = asked["q"] or asked["w"]
