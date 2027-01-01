@@ -70,6 +70,7 @@ from genesis_agent.tool_schemas import (
     lost_lines,
     normalize_block_closers,
     open_block_tag,
+    same_outline,
     search_replace_blocks,
     split_on_ruler,
     text_tool_calls,
@@ -900,7 +901,7 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
             content = detail
         elif not ok:
             lint_note = f"\n{detail}"
-        lint_note = syntax_note + lint_note + _where_defined(path, lint_note)
+        lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content)
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
@@ -1184,7 +1185,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
             from genesis_agent.code_validate import lint_note
             after = path.read_text(encoding="utf-8", errors="replace")
             ruff_note = lint_note(after)
-            ruff_note += _where_defined(path, ruff_note)
+            ruff_note += _where_defined(path, ruff_note, after)
             orphans = _orphans_note(path, before, after)
         except OSError:
             pass
@@ -1474,7 +1475,35 @@ def _no_tests_hint(command: str) -> str:
     return f"{NO_TESTS_RAN}: {m['file']} само ги дефинира. Пусни ги с: {PYTHON} -m pytest -q {m['file']}"
 
 
-def _where_defined(path: Path, note: str) -> str:
+def _stdlib_import(name: str, code: str, path: Path) -> str:
+    """Готовата редакция за забравен `import os`; "" — не е модул от стандартната библиотека.
+
+    Жив qwen3:4b, 2027-01-01: след „Undefined name `os`“ прати още два пъти същия файл."""
+    if name not in sys.stdlib_module_names or not re.search(rf"\b{name}\.\w", code):
+        return ""
+    line = f"import {name}"
+    if name == "datetime" and re.search(r"\bdatetime\.(?:now|today|strptime|fromisoformat|utcnow)\(", code):
+        line = "from datetime import datetime"
+    try:
+        body = ast.parse(code).body
+    except (SyntaxError, ValueError, RecursionError):
+        return ""
+    first = next((n for n in body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
+                  and not (isinstance(n, ast.ImportFrom) and n.module == "__future__")), None)
+    rows = code.splitlines()
+    at = min([first.lineno, *(d.lineno for d in getattr(first, "decorator_list", []))]) if first else 0
+    if not at or rows.count(rows[at - 1]) != 1 or code.count(rows[at - 1]) != 1:
+        return f"  `{name}` е модул: добави отгоре: {line}"
+    try:
+        shown = path.resolve().relative_to(_WORKSPACE.resolve()).as_posix()
+    except (OSError, ValueError):
+        shown = str(path)
+    gap = "" if isinstance(first, (ast.Import, ast.ImportFrom)) else "\n"
+    return (f"  `{name}` е модул и вносът му липсва. Прати точно това:\n[EDIT_FILE: {shown}]\n{rows[at - 1]}\n"
+            f"{_EDIT_SEPARATOR}\n{line}\n{gap}{rows[at - 1]}\n{_END_EDIT}")
+
+
+def _where_defined(path: Path, note: str, code: str = "") -> str:
     """`F821 Undefined name` на нещо, което си стои в съседен файл → готовият внос."""
     lines = []
     for name in dict.fromkeys(re.findall(r"Undefined name `(\w+)`", note)):
@@ -1489,6 +1518,8 @@ def _where_defined(path: Path, note: str) -> str:
                 continue
         if len(found) == 1 and found[0].isidentifier():
             lines.append(f"  `{name}` е в {found[0]}.py — добави отгоре: from {found[0]} import {name}")
+        elif not found and (ready := _stdlib_import(name, code, path)):
+            lines.append(ready)
     return "\n" + "\n".join(lines[:8]) if lines else ""
 
 
@@ -2048,7 +2079,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
             source = ""
         if source and body.strip() == source.strip():
             return "Точно това вече е във файла — няма какво да се променя."
-        whole = whole_definition(body, source) if suffix in (".py", ".pyi") else None
+        whole = same_outline(body, source) if suffix in (".py", ".pyi") and source and not _unseen_reason(file) else None
+        whole = whole or (whole_definition(body, source) if suffix in (".py", ".pyi") else None)
         # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
         if not whole and source and not _unseen_reason(file):
             whole = whole_file(body, source, json_file=suffix == ".json", python=suffix in (".py", ".pyi"))

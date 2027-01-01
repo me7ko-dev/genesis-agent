@@ -490,6 +490,50 @@ class OptionCheck:
         return next(iter(self._bad.values()))[1] if self._bad and self._nudged else ""
 
 
+CRASH_WARNING = "⚠ Кодът, сменен в този ход, гърми"
+# Само грешки, които идват от самия код: ValueError за лош вход или липсващ пакет
+# може да са редни.
+_CODE_BUG = re.compile(r"^(?:NameError|UnboundLocalError|SyntaxError|IndentationError|TabError|ImportError|"
+                       r"AttributeError|ReferenceError)\b[^\n]*", re.MULTILINE)
+
+
+class CrashCheck:
+    """Последното пускане на код, пипнат в този ход, падна с грешка в самия код.
+
+    Жив qwen3:4b, 2027-01-01: NameError: os, отговор „трябва да се добави импорт“ —
+    и край: счупен server.py с ok:true. Твърдение „работи“ няма, затова claim_check мълчи."""
+
+    def __init__(self) -> None:
+        self._files: set[str] = set()
+        self._crash: tuple[str, str] | None = None
+        self._nudged = False
+
+    def observe(self, result: str) -> None:
+        result = result or ""
+        if edited := re.findall(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", result, re.MULTILINE):
+            self._files |= {Path(p).name for p in edited}
+            self._crash = None          # сменен е; дали тръгва, пита RunCheck
+            return
+        head = _RUN_HEADER.match(result)
+        if head is None or not runs_code(head.group(1)):
+            return
+        bugs = list(_CODE_BUG.finditer(result)) if head.group(2) not in ("0", "None") else []
+        ours = any(re.search(rf"(?<![\w-]){re.escape(f)}\b", result) for f in self._files)
+        self._crash = (head.group(1).strip()[:120], bugs[-1][0][:200]) if bugs and ours else None
+
+    def due(self) -> bool:
+        return self._crash is not None and not self._nudged
+
+    def note(self) -> str:
+        self._nudged = True
+        assert self._crash is not None
+        return (f"[проверка на кода] `{self._crash[0]}` гърми: {self._crash[1]}. Кодът го смени ти, така че не е готово. "
+                "Поправи го СЕГА с EDIT_FILE и пусни същата команда пак; не обяснявай какво трябва да се направи.")
+
+    def still(self) -> str:
+        return f"{CRASH_WARNING}: {self._crash[1]}" if self._crash and self._nudged else ""
+
+
 class MismatchCheck:
     """Като RunCheck: `observe` за всеки резултат, `due(отговор)` когато
     моделът спре да вика инструменти. Пази последното разминаване на всяка

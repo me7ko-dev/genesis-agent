@@ -1434,6 +1434,30 @@ def left_behind(request: str, workspace: Path) -> tuple[str, str]:
     return f"{name} още е и в {source}", note
 
 
+_FRAME_RE = re.compile(r'File "([^"\n]+)", line (\d+)')
+
+
+def _trace_hint(request: str, workspace: Path) -> list[str]:
+    """Поставен traceback: редът, на който гърми, от самия файл.
+
+    Жив qwen3:4b, 2027-01-01: „can only concatenate str“ при печатането беше „оправено“
+    с `return str(result)` във функцията — изходът верен, стойността вече не е число."""
+    for name, number in reversed(_FRAME_RE.findall(request)):
+        path = Path(name.replace("\\", "/"))
+        for candidate in (workspace / path, workspace / path.name):
+            try:
+                if not candidate.resolve().is_relative_to(workspace.resolve()):
+                    continue
+                line = candidate.read_text(encoding="utf-8", errors="replace").splitlines()[int(number) - 1].strip()
+            except (OSError, ValueError, IndexError):
+                continue
+            if line:
+                shown = candidate.relative_to(workspace).as_posix()
+                return [(f"Гърми на ред {number} в {shown}: `{line[:160]}`. Поправи причината; функциите да връщат "
+                         "същия вид стойност както досега.")]
+    return []
+
+
 def _option_hint(request: str, workspace: Path) -> list[str]:
     """Нова `--опция` за скрипт, който чете sys.argv направо."""
     from genesis_agent.code_check import OPTION_RE, option_recipe
@@ -1470,6 +1494,7 @@ def local_hint(request: str, workspace: Path) -> str:
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
+    hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
         # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.
