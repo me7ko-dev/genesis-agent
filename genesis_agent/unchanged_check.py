@@ -15,10 +15,10 @@ WARNING = "⚠ Поискана е промяна, а файлът е същия
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.\w{1,8}\b")
 _CHANGE = re.compile(
     r"\b(?:смени|промени|замени|размени|номерирай|подреди|сортирай|добави|махни|премахни|изтрий|изчисти|поправи|оправи|"
-    r"преименувай|пренапиши|вмъкни|увеличи|намали|закръгли|актуализирай|обнови|форматирай|"
+    r"преименувай|пренапиши|вмъкни|увеличи|вдигни|свали|намали|закръгли|актуализирай|обнови|форматирай|"
     r"направи(?!\s+(?:\w+\s+){0,2}?(?:резюме|обобщение|анализ|преглед|ревю|списък|таблица|план|превод|копие|описание|"
     r"диаграма|сравнение|проверка))|"
-    r"change|replace|swap|rename|add|remove|delete|fix|sort|update|rewrite|insert|convert|reorder)\b", re.IGNORECASE)
+    r"change|replace|swap|raise|increase|decrease|rename|add|remove|delete|fix|sort|update|rewrite|insert|convert|reorder)\b", re.IGNORECASE)
 _NO_CHANGE = re.compile(
     r"^\s*(?:как|какво|каква|какъв|кое|коя|кой|кои|защо|колко|кога|къде|обясни|покажи|провери|прегледай|"
     r"what|how|why|which|where|who|when|explain|show|check|review)\b|\?\s*$|"
@@ -27,6 +27,7 @@ _NO_CHANGE = re.compile(
 # „Ако вече е въведен, уточнете…“ не е „вече е там“ (същия ден, „номерирай редовете“).
 _ALREADY = re.compile(r"(?<!\bако\s)(?<!\bif\s)(?<!\bif it is\s)\b(?:вече|already)\b", re.IGNORECASE)
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_COPY_OK = re.compile(r"\b(?:нов\w*|копи\w*|друг\w*|отдел\w*|new|copy|another|separate|backup)\b", re.IGNORECASE)
 _HEAD = re.compile(r"\s*\[([A-Z_]+)")
 _READS = frozenset({"READ_FILE", "LIST_DIR", "GLOB", "SEARCH_CODE", "REPO_MAP", "TASK_LIST", "TODO_WRITE"})
 
@@ -39,7 +40,7 @@ class UnchangedCheck:
 
     def __init__(self, request: str, root: Path) -> None:
         self.name, self._nudged, self._worked, self._request = "", False, False, (request or "").strip()
-        self._taken = False
+        self._taken, self._copy = False, ""
         names = [n for n in dict.fromkeys(_FILE.findall(self._request)) if (root / n).is_file()]
         if len(names) == 1 and _CHANGE.search(self._request) and not _NO_CHANGE.search(self._request):
             self._path = root / names[0]
@@ -55,10 +56,24 @@ class UnchangedCheck:
     def observe(self, result: str) -> None:
         head = _HEAD.match(result or "")
         # И записът на самия файл: сменил ли го е, казва дискът.
+        if self._beside(result):
+            return
         idle = head and (head[1] in _READS or head[1] in ("EDIT_FILE", "WRITE_FILE") and (
             "вече е във файла" in result or "❌" not in result and self._about(result)) or _TRIED.match(result))
         if not idle or "[SANDBOX" in result:
             self._worked = True
+
+    def _beside(self, result: str) -> bool:
+        """emp_modified.csv вместо emp.csv — копие, което никой не е искал (жив qwen3:4b, 2027-01-01)."""
+        said = re.match(r"\s*\[WRITE_FILE: ([^\n]*?)\] ✓", result or "")
+        if not self.name or not said or _COPY_OK.search(self._request):
+            return False
+        other = Path(said[1].replace("\\", "/"))
+        if other.suffix.lower() != self._path.suffix.lower() or other.stem == self._path.stem or \
+                self._path.stem.casefold() not in re.split(r"[_\-. ]", other.stem.casefold()) or other.name in self._request:
+            return False
+        self._copy = other.name
+        return True
 
     def _about(self, result: str) -> bool:
         said = re.match(r"\s*\[[A-Z_]+: ([^\n]*?)\]", result)
@@ -104,6 +119,9 @@ class UnchangedCheck:
 
     def note(self) -> str:
         self._nudged = True
+        if self._copy:
+            return (f"[Система]: Записа {self._copy}, а заявката е за самия {self.name} — той е същият като в началото. Прати промененото "
+                    f"съдържание в него:\n[WRITE_FILE: {self.name}]\n(съдържанието на {self._copy})\n[END_WRITE]")
         if (self._before or b"").count(b"\n") > 60:
             # Целият файл наново е минути на процесор; частта стига.
             whole = "функция" if self._path.suffix.lower() == ".py" else "част"

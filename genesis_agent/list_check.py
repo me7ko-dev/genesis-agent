@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import re
 import tokenize
 from collections.abc import Iterator
@@ -22,8 +23,12 @@ EXTRACT_WARNING = "⚠ Не всички търсени редове са изв
 KEY_WARNING = "⚠ Ключът не е махнат както трябва"
 NUMBER_WARNING = "⚠ Редовете не са номерирани както трябва"
 SECRET_WARNING = "⚠ Тайната още е в кода"
+TIDY_WARNING = "⚠ Файлът не е изчистен както трябва"
+MOVED_WARNING = "⚠ Файлът не е преместен докрай"
 COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
-WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING)
+IMPORT_WARNING = "⚠ Неизползваните import-и не са махнати"
+WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
+            MOVED_WARNING, IMPORT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -507,4 +512,189 @@ class CommentCheck(_ListCheck):
         return f"{self.name} — {said}" if said else ""
 
 
-CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck)
+_BLANKS = re.compile(r"\bбез\s+празни(?:те)?\s+редове|\b(?:махни|изтрий|премахни)\s+(?:всички(?:те)?\s+)?празни(?:те)?\s+редове|"
+                     r"\b(?:remove|delete|drop)\s+(?:all\s+)?(?:the\s+)?(?:empty|blank)\s+lines|\bno\s+(?:empty|blank)\s+lines", re.IGNORECASE)
+_SPACES = re.compile(r"\bбез\s+(?:излишни\s+)?интервали(?:\s+(?:отпред|отзад|в\s+(?:началото|края))(?:\s+и\s+(?:отпред|отзад|(?:в\s+)?(?:началото|края)))?)?|"
+                     r"\b(?:махни|изтрий|премахни)\s+(?:излишните\s+)?интервалите|\bno\s+spaces|\btrim(?:\s+(?:the\s+)?(?:spaces|lines))?", re.IGNORECASE)
+_LOWER = re.compile(r"\b(?:с|със|на)\s+малки\s+букви|\b(?:in\s+|to\s+)?lower\s?case", re.IGNORECASE)
+_UPPER = re.compile(r"\b(?:с|със|на)\s+(?:главни|големи)\s+букви|\b(?:in\s+|to\s+)?upper\s?case", re.IGNORECASE)
+_FILLER = re.compile(r"\b(?:изчисти|направи|моля|всичко|всички|редове(?:те)?|файла|текста|да|е|са|бъде|бъдат|и|от|във|в|clean|make|up|please|everything|all|"
+                     r"the|file|lines?|and|from|in|with|it|be)\b|[\s.,:;!–—-]", re.IGNORECASE)
+
+
+class TidyCheck(_ListCheck):
+    """„Без интервали, без празни редове, с малки букви“ — познато е само ако в заявката няма друго.
+
+    Жив qwen3:4b, 2027-01-01: прати трите имейла, слепени в един ред, и се завъртя в кръг."""
+
+    warn = TIDY_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1:
+            return
+        left = request.replace(names[0], " ")
+        asked = [bool(p.search(left)) for p in (_BLANKS, _SPACES, _LOWER, _UPPER)]
+        for p in (_BLANKS, _SPACES, _LOWER, _UPPER, _FILLER):
+            left = p.sub(" ", left)
+        self._path = root / names[0]
+        if left.strip() or not any(asked) or all(asked[2:]) or self._path.suffix.lower() not in {".txt", ".list", ".lst", ".log"}:
+            return
+        rows = was = self._text().splitlines()
+        if asked[1]:
+            rows = [ln.strip() for ln in rows]
+            if any(re.search(r"\s", ln) for ln in rows):
+                return                  # „Ана Мария“: отпред и отзад ли, или всички
+        if asked[0]:
+            rows = [ln for ln in rows if ln.strip()]
+        rows = [ln.lower() if asked[2] else ln.upper() if asked[3] else ln for ln in rows]
+        if rows != was and any(rows):
+            self._expected, self.name = rows, names[0]
+
+    def hint(self) -> str:
+        return ""                       # готовият файл идва след READ_FILE
+
+    def wrong(self) -> str:
+        if not self.name or "\n".join(self._text().splitlines()).strip("\n") == "\n".join(self._expected).strip("\n"):
+            return ""
+        return f"{self.name} — не е какъвто се иска (трябва да са {len(self._expected)} реда)"
+
+
+_PATH = r"[A-Za-zА-Яа-я0-9_][\w./\\-]*"
+_MOVE_ASK = re.compile(
+    rf"\b(?:премести|move)\s+(?:файла\s+|the\s+file\s+)?(?P<f>{_PATH}\.\w{{1,8}})\s+(?:във|в|into|to|in)\s+"
+    rf"(?:(?P<k>(?:нова(?:та)?\s+)?папка(?:та)?\s+|(?:the\s+|a\s+)?(?:new\s+)?(?:folder|directory)\s+)|the\s+)?(?P<d>{_PATH})(?P<k2>\s+(?:folder|directory))?",
+    re.IGNORECASE)
+
+_RENAME_ASK = re.compile(rf"\b(?:преименувай|прекръсти|rename)\s+(?:файла\s+|the\s+file\s+)?(?P<f>{_PATH}\.\w{{1,8}})\s+(?:на|to)\s+"
+                         rf"(?P<d>{_PATH}\.\w{{1,8}})\b", re.IGNORECASE)
+
+
+class FileMoveCheck(_ListCheck):
+    """„Премести report.txt в папка data“. Жив qwen3:4b, 2027-01-01: записа копие, а старият
+    файл остана; main.py редактира, без да го е прочел, четири пъти — до края на времето."""
+
+    warn = MOVED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        renamed = _RENAME_ASK.search(request or "")
+        m = renamed or _MOVE_ASK.search(request or "")
+        if not m or not (root / m["f"]).is_file():
+            return
+        to = m["d"].rstrip(".").replace("\\", "/")
+        if renamed:
+            target = Path(to) if "/" in to else Path(m["f"].replace("\\", "/")).parent / to
+        else:
+            folder = m["k"] or m["k2"] or to.endswith("/") or (root / to).is_dir()
+            if not folder and not to.endswith(Path(m["f"]).suffix):
+                return                      # „премести report.txt в началото“
+            target = Path(to) / Path(m["f"]).name if folder else Path(to)
+        self._old, self._new, self._root = m["f"], target.as_posix(), root
+        if not (root / target).exists():
+            self.name = m["f"]
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        if not self.name:
+            return ""
+        from genesis_agent.rename_check import _places
+        folder = Path(self._new).parent.as_posix()
+        if os.name == "nt":
+            make, move = f"mkdir {folder}", f"move {self._old} {self._new}".replace("/", "\\")
+        else:
+            make, move = f"mkdir -p {folder}", f"mv {self._old} {self._new}"
+        command = move if (self._root / folder).is_dir() else f"{make} && {move}"
+        used = {f: lines for f, lines in _places(Path(self._old).name, self._root).items() if f != self._old}
+        used |= {f: [*used.get(f, []), *lines] for f, lines in self._importers().items()}
+        where = "; ".join(f"{f} — {', '.join(lines[:3])}" for f, lines in list(used.items())[:5])
+        return (f"\n\n(Файлът се мести с [RUN_CMD: {command}], не се преписва."
+                + (f" {self._old} се споменава в: {where}. Прочети ги и смени пътя там." if where else "") + ")")
+
+    def _importers(self) -> dict[str, list[str]]:
+        """Къде модулът се внася по старото си име („from helpers import hi“)."""
+        from genesis_agent.rename_check import _places
+        was, now = Path(self._old), Path(self._new)
+        if was.suffix != ".py" or was.stem == now.stem or not was.stem.isidentifier():
+            return {}
+        line = re.compile(rf"ред \d+: (?:from\s+[\w.]*\b{was.stem}\s+import\b|import\s+.*\b{was.stem}\b)")
+        found = {f: [ln for ln in lines if line.match(ln)] for f, lines in _places(was.stem, self._root).items() if f.endswith(".py")}
+        return {f: lines for f, lines in found.items() if lines}
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        old, new = (self._root / self._old).exists(), (self._root / self._new).exists()
+        if old and new:
+            return f"{self._old} още е и на старото място, освен в {self._new}"
+        if not old and not new:
+            return f"{self._new} го няма, а старият {self._old} е махнат"
+        if new and (left := self._importers()):
+            return "старото име още се внася: " + "; ".join(f"{f} — {lines[0]}" for f, lines in list(left.items())[:5])
+        return ""
+
+
+_IMPORT_ASK = re.compile(r"\b(?:махни|изтрий|премахни|изчисти|remove|delete|drop|clean\s+up)\s+(?:всички(?:те)?\s+|all\s+)?(?:the\s+)?"
+                         r"(?:неизползвани(?:те)?|излишни(?:те)?|ненужни(?:те)?|unused|unneeded)\s+(?:import|импорт|внос)", re.IGNORECASE)
+
+
+def _unused_imports(source: str) -> tuple[list[str], str]:
+    """(неизползвани имена, файлът без тях). Само вносове най-отгоре; при съмнение името е нужно."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return [], source
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    # Имена в низове: __all__, анотации в кавички, getattr.
+    used |= {w for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) for w in re.findall(r"\w+", n.value)}
+    rows: list[str | None] = [*source.splitlines()]
+    names: list[str] = []
+    for n in tree.body:
+        if not isinstance(n, (ast.Import, ast.ImportFrom)) or getattr(n, "module", "") == "__future__":
+            continue
+        first, last = n.lineno - 1, n.end_lineno or n.lineno
+        text = "\n".join(r or "" for r in rows[first:last])
+        keep = [a for a in n.names if a.name == "*" or (a.asname or a.name.split(".")[0]) in used]
+        if len(keep) == len(n.names) or "noqa" in text or ";" in text:
+            continue
+        names += [a.asname or a.name for a in n.names if a not in keep]
+        rows[first:last] = [None] * (last - first)
+        if keep:
+            n.names = keep
+            rows[first] = ast.unparse(n)
+    return names, "\n".join(r for r in rows if r is not None).strip("\n")
+
+
+class ImportCheck(_ListCheck):
+    """„Махни неизползваните import-и от t.py“. Жив qwen3:4b, 2027-01-01: махна sys, остави os и
+    каза „премахнати са“. Готовият файл е от сегашния текст, не от началния — другите промени остават."""
+
+    warn = IMPORT_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1 or not _IMPORT_ASK.search(request or "") or not names[0].endswith(".py") or names[0].endswith("__init__.py"):
+            return
+        self._path = root / names[0]
+        self._first = set(_unused_imports(self._text())[0])
+        if self._first:
+            self.name = names[0]
+
+    def hint(self) -> str:
+        return ""                   # готовият файл идва след READ_FILE
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        left, ready = _unused_imports(self._text())
+        self._expected = ready.splitlines()
+        left = [n for n in left if n in self._first]
+        return f"{self.name} — още се внасят, без да се ползват: {', '.join(left)}" if left else ""
+
+
+CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
+                                          TidyCheck, FileMoveCheck, ImportCheck)

@@ -1046,6 +1046,42 @@ def whole_in_new(old: str, new: str, source: str) -> bool:
     return all(ln in lines for ln in rest)
 
 
+def block_between(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията е новият вид на един блок: първият и последният
+    ѝ ред стоят във файла точно по веднъж, а между тях нищо не изчезва.
+
+    Жив qwen3:4b, 2027-01-01, „добави връзка в менюто“: вярното `<nav>…</nav>` беше
+    отказано два пъти в двата файла — до края на времето."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
+    if "..." in new or "…" in new:
+        return None
+    now, lines = [ln.rstrip() for ln in new.split("\n")], source.split("\n")
+    was = [ln.rstrip() for ln in lines]
+    if len(now) < 3 or now[0] == now[-1] or any(was.count(edge) != 1 or not edge.strip() for edge in (now[0], now[-1])):
+        return None
+    first, last = was.index(now[0]), was.index(now[-1])
+    old = was[first:last + 1]
+    if last <= first or old == now:
+        return None
+    rest = iter(now)
+    if not all(ln in rest for ln in old):
+        return None                 # сменена или махната връзка: не е ясно нарочно ли е
+    out = [*lines[:first], *now, *lines[last + 1:]]
+    return source, "\n".join(out)
+
+
+def _parses(text: str, json_file: bool, python: bool) -> bool:
+    try:
+        if json_file:
+            json.loads(text)
+        elif python:
+            ast.parse(text)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    return True
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
@@ -1070,16 +1106,15 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         return source, new + ("\n" if source.endswith("\n") else "")
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
+    # Файл от един ред: сменен път в `print(open('report.txt').read())`, отказан два пъти (същият ден).
+    if len(was) == len(now) == 1 and was != now and difflib.SequenceMatcher(None, was[0], now[0]).ratio() > 0.6 \
+            and "..." not in new and "…" not in new and _parses(new, json_file, python):
+        return source, new + ("\n" if source.endswith("\n") else "")
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
             or len(was) > 2000 or len(now) > 4000 \
             or new.count("...") > source.count("...") or new.count("…") > source.count("…"):
         return None
-    try:
-        if json_file:
-            json.loads(new)
-        elif python:
-            ast.parse(new)
-    except (ValueError, SyntaxError, RecursionError):
+    if not _parses(new, json_file, python):
         return None
     kept = 0
     steps = difflib.SequenceMatcher(None, was, now, autojunk=False).get_opcodes()
@@ -1145,6 +1180,18 @@ def _insert_point(tree: list[ast.stmt], lines: list[str]) -> int:
     return len(lines) - (lines[-1] == "")
 
 
+def _needed_on_load(node: ast.stmt) -> set[str]:
+    """Имената, които трябва да ги има още докато файлът се чете: анотации, декоратори, бази."""
+    parts: list[ast.expr | None] = [*getattr(node, "decorator_list", [])]
+    if isinstance(node, ast.ClassDef):
+        parts += [*node.bases, *(k.value for k in node.keywords)]
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        every = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x)]
+        parts += [*(x.annotation for x in every), *a.defaults, *a.kw_defaults, node.returns]
+    return {n.id for p in parts if p is not None for n in ast.walk(p) if isinstance(n, ast.Name)}
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
@@ -1188,6 +1235,12 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
             # `def m(self)` най-отгоре е метод на някой клас — не се знае на кой.
             first_arg = next((a.arg for a in n.args.args), "") if not isinstance(n, ast.ClassDef) else ""
             if not same and theirs and first_arg not in ("self", "cls"):
+                # Нужен е на по-горна функция още при четенето (`def dist(p: Point)`): отива над нея.
+                # Най-долу файлът гърмеше с NameError при всеки import (жив qwen3:4b, 2027-01-01).
+                needs = {_bound_name(m) for m in mine if isinstance(m, _DEFS) and n.name in _needed_on_load(m)}
+                if above := [_first_line(t) for t in theirs if isinstance(t, _DEFS) and t.name in needs]:
+                    swaps.append((min(above), min(above) - 1, [*text, "", ""]))
+                    continue
                 added += ["", "", *text]
                 continue
         if len(same) != 1 or type(same[0]) is not type(n):
@@ -1218,7 +1271,7 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
         at = _insert_point(theirs, lines)
         swaps.append((at + 1, at, added))
     # Два израза на един ред (`a = 1; b = 2`) не се делят по редове.
-    swaps.sort(key=lambda w: w[0])
+    swaps.sort(key=lambda w: w[:2])
     if any(a[1] >= b[0] for a, b in itertools.pairwise(swaps)):
         return None
     if imports:

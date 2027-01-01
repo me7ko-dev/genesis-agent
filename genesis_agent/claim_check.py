@@ -1312,6 +1312,14 @@ _RESULT_FILE_RE = re.compile(
     r"\b(?:напиши|запиши|запази|сложи|write|save|put)\s+(?:(?:ги|го|я|всичко|резултат\w*|отговор\w*|сум\w+|"
     r"списък\w*|them|it|the|results?|answer|list|totals?)\s+){1,2}(?:във|в|in|to|into)\s+(?:нов\s+)?(?:файл\w*\s+|file\s+)?"
     r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+# „Запиши във висока.csv само хората…“ и „извади имената от a.csv в имена.txt“: без това моделът
+# превеждаше името (high_salary.csv, жив qwen3:4b, 2027-01-01). Скриптът, който записва, е друго.
+_TARGET_FILE_RE = re.compile(
+    r"(?:^|[.!?;:\n]\s*|\b(?:и|после|моля|please|and|then)\s+)"
+    r"(?:запиши|запази|сложи|извади|извлечи|копирай|отдели|филтрирай|write|save|put|extract|copy|filter)\s+"
+    r"(?:(?:[^.?!\n]|\.(?=\w)){0,80}?\s)?(?:във|в|into|to|in)\s+(?:нов\s+)?(?:файл\w*\s+|(?:the\s+|a\s+)?(?:new\s+)?file\s+)?"
+    r"[`\"'„«]?(?P<name>(?:[\w-]+/)*[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5})\b(?![/(])", re.IGNORECASE)
+_PROGRAM_RE = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|клас\w*|function|script|program|class)\b", re.IGNORECASE)
 _AMOUNTS_RE = re.compile(r"\b(?:колко|сум(?:а|и|ата|ите)|общо|средн\w*|брой|how\s+(?:many|much)|totals?|sum|average)\b",
                          re.IGNORECASE)
 
@@ -1324,7 +1332,8 @@ def wanted_file(request: str, text: str, workspace: Path) -> str:
     text = (text or "").strip()
     if text.endswith("?") or _ADMITS_REFUSAL_RE.search(text):
         return ""
-    for m in (*_WANTED_FILE_RE.finditer(request or ""), *_RESULT_FILE_RE.finditer(request or "")):
+    targets = [] if _PROGRAM_RE.search(request or "") else _TARGET_FILE_RE.finditer(request or "")
+    for m in (*_WANTED_FILE_RE.finditer(request or ""), *_RESULT_FILE_RE.finditer(request or ""), *targets):
         if not _exists_somewhere(m["name"], workspace):
             return m["name"]
     return ""
@@ -1440,6 +1449,13 @@ _TIMES_RE = re.compile(r"(?:колко\s+пъти\s+(?:се\s+)?(?:среща|с
 _LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:във|в)\s+)?(?:файла\s+)?(?=[\w./-]+\.\w)|"
                        r"how\s+many\s+lines\s+(?:are\s+(?:there\s+)?in|does|in)\s+(?=[\w./-]+\.\w)", re.IGNORECASE)
 
+_MARKED = r"(?:[\"'`„“](?P<q>[^\"'`„“”\n]{1,80})[\"'`“”]|(?P<w>[A-ZА-Я][A-ZА-Я_]+))"
+# Без кавички — само дума с главни букви, както в list_check; край „в файл?“ — „ERROR реда без db“ е друго.
+_LINES_OF_RE = [re.compile(p) for p in (
+    r"(?:[Кк]олко|[Hh]ow many)\s+" + _MARKED + r"\s+(?:реда?|lines)\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$",
+    r"(?:[Кк]олко|[Hh]ow many)\s+(?:реда?|lines)\s+(?:със|с|съдържат|with|contain|containing)\s+" + _MARKED
+    + r"\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$")]
+
 
 _NEW_PARAM_RE = re.compile(r"\b(?:приема\w*|параметър\w*|аргумент\w*|accepts?|takes?|parameter|argument)\b[^.;\n]{0,40}?[\s`(]"
                            r"(?P<n>[a-z_]\w*)\s?=\s?(?P<v>'[^'\n]*'|\"[^\"\n]*\"|-?\d+(?:\.\d+)?|True|False|None)", re.IGNORECASE)
@@ -1504,7 +1520,8 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
     from genesis_agent import sandbox
     asked, names = _TIMES_RE.search(request), list(dict.fromkeys(_MENTIONED_FILE_RE.findall(request)))
     longest = None if _CODE_ASK_RE.search(request) else _LONGEST_RE.search(request)
-    if not asked and not longest and not _LINES_RE.search(request) or len(names) != 1:
+    marked = next((m for p in _LINES_OF_RE if (m := p.search(request.strip()))), None)
+    if not asked and not longest and not marked and not _LINES_RE.search(request) or len(names) != 1:
         return []
     path = workspace / names[0]
     try:
@@ -1516,6 +1533,11 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
         return []
     if longest and not asked:
         return _longest(longest, names[0], text)
+    if marked and not asked:
+        # „Колко ERROR реда има в app.log“ → „13“, а са 14 (същият ден, 40 реда).
+        word = marked["q"] or marked["w"]
+        count = sum(1 for ln in text.splitlines() if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", ln))
+        return [f"Преброено от Genesis: {count} реда в {names[0]} съдържат „{word}“."]
     if not asked:
         return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
     what = asked["q"] or asked["w"]
@@ -1566,6 +1588,82 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_SET_KEY_RE = re.compile(r"\b(?:смени|промени|задай|направи|change|set|update)\s+(?:(?:стойността\s+на|the\s+value\s+of|the)\s+)?[`'\"„]?"
+                         r"(?P<k>[A-Za-z_][\w-]*)(?![\w.]*\.\w)", re.IGNORECASE)
+_SECTION_WORDS = (("баз", "database", "db"), ("db", "database", "postgres", "postgresql", "mysql", "mongo")), \
+    (("сървър", "server"), ("server",)), (("кеш", "cache"), ("cache", "redis")), (("уеб", "сайт", "web"), ("web", "www", "site")), \
+    (("поща", "имейл", "mail", "email"), ("mail", "email", "smtp"))
+
+
+def _same_key_hint(request: str, workspace: Path) -> list[str]:
+    """Един ключ в няколко раздела. Жив qwen3:4b, 2027-01-01, „смени host на базата“ в
+    app.ini: смени този на [server] и каза „успешно“."""
+    names = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if Path(n).suffix.lower() in
+             (".ini", ".cfg", ".conf", ".toml", ".yml", ".yaml", ".json", ".properties")]
+    asked = _SET_KEY_RE.search(request)
+    if len(names) != 1 or not asked:
+        return []
+    try:
+        path = workspace / names[0]
+        rows = path.read_text(encoding="utf-8").splitlines() if path.stat().st_size <= 200_000 else []
+    except (OSError, ValueError):
+        return []
+    found: list[tuple[int, str]] = []
+    section, parents = "", list[tuple[int, str]]()
+    for i, row in enumerate(rows, 1):
+        if m := re.match(r"\s*(\[[^\]\n]+\])\s*$", row):
+            section = m[1]
+            continue
+        if not (m := re.match(r"(\s*)[\"']?([\w.-]+)[\"']?\s*[:=](.*)", row)):
+            continue
+        parents = [p for p in parents if p[0] < len(m[1])]
+        if m[2] == asked["k"]:
+            found.append((i, section or ".".join(p[1] for p in parents)))
+        if m[3].strip() in ("", "{"):
+            parents.append((len(m[1]), m[2]))
+    if not 2 <= len(found) <= 8 or len({where for _, where in found}) != len(found):
+        return []
+    said = (request[:asked.start()] + request[asked.end():]).replace(names[0], " ").casefold()
+    words = set(re.findall(r"\w+", said))
+    meant = [(i, where) for i, where in found if set(re.findall(r"\w+", where.casefold())) & (
+        words | {k for asked_by, keys in _SECTION_WORDS if any(w.startswith(a) for w in words for a in asked_by) for k in keys})]
+    if len(meant) == 1:
+        return [f"Иска се {asked['k']} в {meant[0][1]}, ред {meant[0][0]}; другите {asked['k']} остават."]
+    places = ", ".join(f"ред {i} ({where or 'най-горе'})" for i, where in found)
+    return [f"{asked['k']} стои на {len(found)} места: {places}. Смени само това, за което е заявката."]
+
+
+_REMEMBERS_RE = re.compile(r"\b(?:помни|запомня|пази|натрупва|трупа|предишн\w+|стар(?:ите|ия|ото)|споделя\w*|remembers?|keeps?|previous|shared?|leaks?)\b",
+                           re.IGNORECASE)
+
+
+def _mutable_hint(request: str, workspace: Path) -> list[str]:
+    """`def add(item, bag=[])`. Жив qwen3:4b, 2027-01-01: прати два пъти същия файл и
+    „няма необходимост от промяна“ — причината се вижда от кода, не от едно пускане."""
+    import ast
+    names = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if n.endswith(".py")]
+    if len(names) != 1 or not _REMEMBERS_RE.search(request):
+        return []
+    try:
+        tree = ast.parse((workspace / names[0]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return []
+    found = []
+    for f in ast.walk(tree):
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) or not re.search(rf"(?<!\w){re.escape(f.name)}(?!\w)", request):
+            continue
+        plain = [*f.args.posonlyargs, *f.args.args]
+        pairs = [*zip(plain[len(plain) - len(f.args.defaults):], f.args.defaults, strict=True),
+                 *zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True)]
+        found += [(f, a.arg, ast.unparse(d)) for a, d in pairs if isinstance(d, (ast.List, ast.Dict, ast.Set))
+                  or isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id in ("list", "dict", "set")]
+    if len(found) != 1:
+        return []
+    f, arg, value = found[0]
+    return [(f"Причината е {arg}={value} в def {f.name} (ред {f.lineno}): създава се веднъж и се помни между извикванията. "
+             f"Сложи {arg}=None, а като първи редове във функцията: if {arg} is None: {arg} = {value}.")]
+
+
 _DARK_RE = re.compile(r"\b(?:тъмн\w+|тъмен)\s+(?:тема|режим|вариант)\b|\bdark\s+(?:mode|theme)\b", re.IGNORECASE)
 
 
@@ -1606,6 +1704,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
+    hints += _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):

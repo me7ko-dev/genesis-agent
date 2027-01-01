@@ -61,6 +61,7 @@ from genesis_agent.tool_schemas import (
     ARGUMENT_ALIASES,
     FULL_TOOLS,
     blank_thinking,
+    block_between,
     clean_command,
     clean_path,
     css_rules,
@@ -894,7 +895,11 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     lint_note = ""
     if path.suffix == ".py":
         content, syntax_note = _python_write_check(path, content)
-        from genesis_agent.code_validate import self_division, validate_code_with_ruff
+        from genesis_agent.code_validate import (
+            latin_only,
+            self_division,
+            validate_code_with_ruff,
+        )
         # Одит 2026-10-22 (мерено): `x is 1` излизаше на диска като `x == 1` и с
         # exact=true, без дума в резултата — следващият EDIT_FILE с текста на
         # модела за anchor падаше „Anchor-ът не е намерен“. exact пише точно
@@ -906,7 +911,7 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
         elif not ok:
             lint_note = f"\n{detail}"
         lint_note = syntax_note + lint_note + _where_defined(path, lint_note, content) + self_division(content) \
-            + _copied_under_test(path, content)
+            + latin_only(content, path.parent) + _copied_under_test(path, content)
     else:
         # JSON/YAML/TOML: редът на грешката още тук, не при `npm install` (2026-11-05).
         from genesis_agent.code_validate import data_note
@@ -1197,11 +1202,11 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     ruff_note = orphans = ""
     if path.suffix == ".py":
         try:
-            from genesis_agent.code_validate import lint_note, self_division
+            from genesis_agent.code_validate import latin_only, lint_note, self_division
             after = path.read_text(encoding="utf-8", errors="replace")
             ruff_note = lint_note(after)
             ruff_note += _where_defined(path, ruff_note, after) + self_division(after) \
-                + _copied_under_test(path, after)
+                + latin_only(after, path.parent) + _copied_under_test(path, after)
             orphans = _orphans_note(path, before, after)
         except OSError:
             pass
@@ -1563,13 +1568,56 @@ def _not_imported_in_command(command: str, output: str) -> str:
     Жив qwen3:4b, 2027-01-01: от NameError извади „средата не може да пуска Python“."""
     name = re.search(r"NameError: name '(\w+)' is not defined", output or "")
     start = re.match(r"""(\s*python[\d.]*\s+-c\s+)(["'])(?=\S)""", command)
-    if not name or not start or not (module := _only_module_with(name[1], (Path(_WORKSPACE),))):
+    if not name or not start:
         return ""
-    fixed = f"{start[0]}from {module} import {name[1]}; {command[start.end():]}"
+    frames = re.findall(r'File "([^"]+)", line (\d+)', output)
+    if frames and frames[-1][0] != "<string>":
+        return _defined_too_late(Path(frames[-1][0]), name[1], int(frames[-1][1]))
+    if module := _only_module_with(name[1], (Path(_WORKSPACE),)):
+        line, where = f"from {module} import {name[1]}", f"`{name[1]}` е в {module}.py"
+    elif (Path(_WORKSPACE) / f"{name[1]}.py").is_file():
+        line, where = f"import {name[1]}", f"`{name[1]}` е файлът {name[1]}.py"
+    elif line := _import_used_by(name[1], command):
+        where = f"`{name[1]}` не е внесен в командата"
+    else:
+        return ""
+    fixed = f"{start[0]}{line}; {command[start.end():]}"
     # `import x; for …` не е валиден Python — тогава само импортът.
     whole = "\n" not in command and not re.match(r"(?:for|while|if|with|def|class|try|async)\b", command[start.end():])
-    return f"⚠ `{name[1]}` е в {module}.py, липсва импортът. " \
-        + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: from {module} import {name[1]}")
+    return f"⚠ {where}, липсва импортът. " + (f"Пусни точно: [RUN_CMD: {fixed}]" if whole else f"Добави отпред: {line}")
+
+
+def _defined_too_late(path: Path, name: str, row: int) -> str:
+    """NameError в самия файл: името стои по-надолу. „Липсва импортът“ пращаше
+    `from point import Point` три пъти, докато времето изтече (жив qwen3:4b, 2027-01-01)."""
+    try:
+        if not path.resolve().is_relative_to(Path(_WORKSPACE).resolve()) or sandbox.file_secret_reason(path):
+            return ""
+        at = next((n.lineno for n in ast.parse(read_text_any(path)).body
+                   if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name), 0)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return ""
+    return (f"⚠ `{name}` се ползва в {path.name} на ред {row}, а е дефиниран по-надолу, на ред {at}. "
+            f"Премести го над ред {row}.") if at > row else ""
+
+
+def _import_used_by(name: str, command: str) -> str:
+    """Вносът на `name` от файла, който командата пробва (`date` за d.age)."""
+    for module in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", command)):
+        path = Path(_WORKSPACE) / f"{module}.py"
+        try:
+            if not path.is_file() or sandbox.file_secret_reason(path):
+                continue
+            tree = ast.parse(read_text_any(path))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            continue
+        for n in tree.body:
+            if isinstance(n, (ast.Import, ast.ImportFrom)) and not getattr(n, "level", 0):
+                for a in n.names:
+                    if (a.asname or a.name) == name:
+                        n.names = [a]
+                        return ast.unparse(n)
+    return ""
 
 
 def _copied_in_command(command: str) -> str:
@@ -2223,7 +2271,9 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not whole and seen:
         whole = whole_file(body, source, json_file=suffix == ".json", python=python,
                            table=suffix in (".csv", ".tsv"))
-    return whole
+    # В списък „блокът“ може да е и откъс с нов ред между два познати.
+    return whole or (None if python or suffix in (".json", ".txt", ".md", ".csv", ".tsv", ".log", ".list", ".lst")
+                     else block_between(body, source))
 
 
 def _not_twice(path: str, old: str, new: str) -> tuple[str, str] | None:
@@ -2266,6 +2316,12 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         whole = ruled or _whole_from_edit(path, body)
         if whole:
             return whole
+        file = _resolve_noted(path.strip(), redirect=False)[0]
+        if path.strip() and file.is_file() and file.resolve() not in _PARTLY_SEEN and _unseen_reason(file):
+            # Измислен нов main.py, непрочетен: четири пъти пращаше същото (жив qwen3:4b, 2027-01-01).
+            return (f"Липсва разделителят {_EDIT_SEPARATOR}, а файлът не е прочетен (или е сменен след това). ФАЙЛЪТ НЕ Е "
+                    f"ПРОМЕНЕН. Първо виж какво има в него: [READ_FILE: {path.strip()}] — после прати пак:\n"
+                    f"[EDIT_FILE: {path.strip()}]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}")
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")
