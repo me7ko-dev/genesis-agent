@@ -2169,7 +2169,8 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     if not whole and suffix in (".css", ".scss", ".less"):
         whole = css_rules(body, source)
     if not whole and seen:
-        whole = whole_file(body, source, json_file=suffix == ".json", python=python)
+        whole = whole_file(body, source, json_file=suffix == ".json", python=python,
+                           table=suffix in (".csv", ".tsv"))
     return whole
 
 

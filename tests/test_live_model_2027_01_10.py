@@ -73,3 +73,29 @@ def test_an_untouched_file_is_not_sorted(ws, monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert rc == 1 and not out["ok"] and any("Редовете не са подредени" in w for w in out["warnings"]), out["warnings"]
     assert sum("Прати точно това" in a for a in asked) == 1
+
+
+CSV = "name,phone,city\nАна,0888,София\n\"Б, Б\",0899,Варна\n"
+
+
+@pytest.mark.parametrize("name, source, body, taken", [
+    ("todo.txt", TODO, "1. Дизайн\n2. Код\n3. Плащане\n10. Пускане\n", True),
+    ("todo.txt", TODO, "1. Дизайн\n2. Код\n3. Друго\n10. Пускане\n", False),                 # сменен ред
+    ("todo.txt", TODO, "1. Дизайн\n2. Код\n", False),                                       # откъс
+    ("data.csv", CSV, "name,city\nАна,София\n\"Б, Б\",Варна\n", True),
+    ("data.csv", CSV, "name,phone,city,age\nАна,0888,София,3\n\"Б, Б\",0899,Варна,4\n", True),
+    ("data.csv", CSV, "name,city\nАна,Бургас\n\"Б, Б\",Варна\n", False),                     # и стойност е друга
+    ("data.csv", CSV, "name,city\nАна,София\n", False)])
+def test_reordered_rows_and_a_dropped_column_are_the_whole_file(ws, name, source, body, taken):
+    (ws / name).write_text(source, encoding="utf-8")
+    gs.parse_and_execute_tools(f"[READ_FILE: {name}]")
+    out = gs.parse_and_execute_tools(f"[EDIT_FILE: {name}]\n{body}[END_EDIT]")[0]
+    assert ("✓" in out) is taken, out
+    assert (ws / name).read_text(encoding="utf-8") == (body if taken else source)
+
+
+def test_python_lines_are_not_shuffled(ws):
+    (ws / "a.py").write_text("x = 1\ny = 2\nprint(x)\n", encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: a.py]")
+    gs.parse_and_execute_tools("[EDIT_FILE: a.py]\nprint(x)\ny = 2\nx = 1\n[END_EDIT]")
+    assert (ws / "a.py").read_text(encoding="utf-8") == "x = 1\ny = 2\nprint(x)\n"
