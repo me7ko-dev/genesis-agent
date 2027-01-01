@@ -75,6 +75,15 @@ def _is_docstring(n: ast.stmt) -> bool:
     return isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
 
 
+# Отваря файл, чието име не е написано в кода (ast.unparse: винаги единични кавички).
+_OPENS_GIVEN = re.compile(r"\bopen\((?!['\")])|\.(?:read_text|read_bytes)\(")
+# Каквото може да развали файла, върху който се пробва: при съмнение — без готов файл.
+_CHANGES_FILES = re.compile(r"""(?:,\s*|mode=|\.open\()['"][rbt]*[wax+][rbt+]*['"]|\.write\(|\b(?:write_text|write_bytes|unlink|rmtree|truncate|
+                            rename|touch|writelines|shutil|subprocess|fileinput)\b|\bos\.(?:remove|replace|system)\b
+                            |\.replace\((?![^()]*,)""", re.VERBOSE)
+OPTION_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
+
+
 def _only_settings(path: Path) -> bool:
     """Само `ИМЕ = стойност` — няма какво да се пусне."""
     try:
@@ -104,6 +113,7 @@ class RunCheck:
         self._unrun: set[str] = set()
         self._nudged = False
         self._literals = literals(task)
+        self._options = OPTION_RE.findall(task or "")
 
     def _tests_command(self) -> str:
         """Готовата команда за тестовете до записания код (жив qwen3:4b,
@@ -142,7 +152,19 @@ class RunCheck:
             if funcs and plain and in_root and path.stem.isidentifier():
                 return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{funcs[-1]}(<вход>))"]'
             if re.fullmatch(r"[\w./:\\-]+", str(path)):
-                return f"[RUN_CMD: {PYTHON} {path.name if in_root else path}]"
+                # Без аргументи `todo.py` печата само употребата — и това минаваше за проба.
+                source = ast.unparse(tree)
+                args = " <аргументи>" if re.search(r"\bsys\.argv\b|\bargparse\b", source) else ""
+                run = f"{PYTHON} {path.name if in_root else path}"
+                if args and self._options:
+                    # С различен вход (10 и --reverse 5) повреденият изход не личи.
+                    return (f"[RUN_CMD: {run} <вход>] и [RUN_CMD: {run} {self._options[0]} <същия вход>] — "
+                            "с един и същ вход; изходите трябва да са различни")
+                if args and in_root and _OPENS_GIVEN.search(source) and not _CHANGES_FILES.search(source):
+                    # wc.py (жив qwen3:4b, 2027-01-01): „няма подаден файл“ → пуснат без
+                    # аргумент, rc=1, неуспешен ход при верен код. Файл за четене вече има.
+                    args = f" {path.name}"
+                return f"[RUN_CMD: {run}{args}]"
         return ""
 
     def _missing_literals(self) -> str:
@@ -389,6 +411,83 @@ def mismatch_line(output: str, *, self_check: bool = True) -> str:
                 and not _same_value(exp.group("v"), got.group("v")):
             return f"{text} / {lines[i + 1].strip()}"[:200]
     return ""
+
+
+def option_recipe(option: str) -> str:
+    """Готов ред за `sys.argv`: малкият модел пишеше `sys.argv[2] == '--reverse'` и
+    `--reverse 10` гърмеше; на „поправи го“ повтаряше същия код."""
+    name = option.lstrip("-").replace("-", "_")
+    return f"`{name} = '{option}' in sys.argv` и `args = [a for a in sys.argv[1:] if a != '{option}']`, после args[0]"
+
+
+class OptionCheck:
+    """Опция от заявката, която гърми или не променя нищо, докато същата команда
+    без нея работи.
+
+    Жив qwen3:4b, 2027-01-01, „добави --reverse (мили → км)“: `conv.py 5` и
+    `conv.py --reverse 5` печатаха 3.11 („което е коректно“), а друг път втората
+    излезе с rc=1 и отговорът пак беше „функционира както трябва“."""
+
+    def __init__(self, task: str = "") -> None:
+        self._options = set(OPTION_RE.findall(task or ""))
+        self._seen: dict[tuple[str, ...], tuple[str, str]] = {}     # команда → (rc, изход)
+        self._bad: dict[str, tuple[str, str]] = {}                  # опция → (за модела, за оператора)
+        self._crashed: set[str] = set()
+        self._edited = False        # сменено след лошото, без да е пускано с опцията
+        self._nudged = False
+
+    def observe(self, result: str) -> None:
+        result = result or ""
+        if not self._options:
+            return
+        if _EDITED.search(result):
+            self._seen.clear()      # лошото остава, докато пускане не покаже друго
+            self._edited = True
+            return
+        head = _RUN_HEADER.match(result)
+        if head is None or not runs_code(head.group(1)):
+            return
+        words = tuple(head.group(1).split())
+        self._seen[words] = (head.group(2), result[head.end():].strip())
+        if self._edited and head.group(2) == "0" and (ran := self._bad.keys() & set(words)):
+            # Поправено и тръгнало; старото „едно и също“ вече не е за този код
+            # (жив модел: вярна поправка, пробвана с друго число, пак излизаше с ⚠).
+            for option in ran:
+                del self._bad[option]
+            self._edited = False
+        for option in sorted(self._options):
+            for with_it, (rc, output) in list(self._seen.items()):
+                without = tuple(w for w in with_it if w != option)
+                base = self._seen.get(without)
+                if without == with_it or base is None or base[0] != "0" or not base[1]:
+                    continue
+                a, b = " ".join(with_it)[:100], " ".join(without)[:100]
+                if rc != "0":
+                    last = (output.splitlines() or [""])[-1][:120]
+                    self._bad[option] = (f"`{b}` работи, а `{a}` ГЪРМИ (rc={rc}): «{last}». {option} не работи. ",
+                                         f"Командата с {option} завършва с грешка")
+                    self._crashed.add(option)
+                elif output == base[1]:
+                    self._bad[option] = (f"`{a}` и `{b}` дават ЕДНО И СЪЩО: «{output[:80]}». {option} не прави нищо. ",
+                                         f"С {option} и без нея изходът е един и същ")
+                else:
+                    self._bad.pop(option, None)
+                    self._options = self._options - {option}        # видяно е, че върши нещо
+                    break
+
+    def due(self) -> bool:
+        return bool(self._bad) and not self._nudged
+
+    def note(self) -> str:
+        self._nudged = True
+        option, (what, _) = next(iter(self._bad.items()))
+        recipe = f"Чети я така, че да работи на всяко място: {option_recipe(option)}. " if option in self._crashed else ""
+        return (f"[проверка на изхода] {what}{recipe}Сметни на ръка какво трябва да излезе с {option}, поправи кода и пусни "
+                "пак двете команди. Ако за този вход така трябва, покажи вход, при който опцията личи.")
+
+    def still_bad(self) -> str:
+        """За оператора накрая: какво не е наред и след подканата."""
+        return next(iter(self._bad.values()))[1] if self._bad and self._nudged else ""
 
 
 class MismatchCheck:

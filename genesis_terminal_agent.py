@@ -145,6 +145,7 @@ from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
 from genesis_agent.code_check import MismatchCheck as _MismatchCheck
+from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
@@ -2086,6 +2087,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                            brief=os.environ.get("GENESIS_LOCAL_ONLY") == "1")
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
+    _option_check = _OptionCheck(user_input)
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
     _refused = claim_check.RefusedEdits()
     # Редове, изчезнали при редакция, без някой да ги е искал (2027-01-01).
@@ -2201,6 +2203,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _page_check.observe(result)
                     _run_check.observe(result)
                     _mismatch.observe(result)
+                    _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
                     _accept.observe(result)
@@ -2280,6 +2283,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _page_check.observe(_r)
                 _run_check.observe(_r)
                 _mismatch.observe(_r)
+                _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
                 _accept.observe(_r)
@@ -2330,6 +2334,12 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn("Написа код — казвам му да го пробва и извън примерите.")
                     messages.append({"role": "system", "content": _run_check.note()})
                     with ui.thinking("Пробвам кода…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if _option_check.due() and not _planning:
+                    ui.warn("Новата опция не работи — казвам му да я поправи.")
+                    messages.append({"role": "system", "content": _option_check.note()})
+                    with ui.thinking("Поправям опцията…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 if _mismatch.due(response) and not _planning:
@@ -2409,6 +2419,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _unedited = "" if _planning else _refused.false_done(response)
                 if _unedited:
                     ui.warn(f"{claim_check.REFUSED_EDIT_WARNING}: {_unedited}")
+                _noop = "" if _planning else _option_check.still_bad()
+                if _noop:
+                    ui.warn(f"{_noop} — провери я, преди да разчиташ на нея.")
                 _gone = "" if _planning else _lost.unmentioned(response)
                 if _gone:
                     ui.warn(f"При редакцията изчезнаха и редове, за които не си говорил — {_gone}")
