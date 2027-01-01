@@ -54,8 +54,10 @@ class UnchangedCheck:
 
     def _about(self, result: str) -> bool:
         said = re.match(r"\s*\[[A-Z_]+: ([^\n]*?)\]", result)
+        if not self.name or not said:
+            return False
         try:
-            return bool(self.name and said) and (self._path.parent / said[1]).resolve() == self._path.resolve()
+            return (self._path.parent / said[1]).resolve() == self._path.resolve()
         except (OSError, ValueError):
             return False
 
