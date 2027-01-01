@@ -2045,6 +2045,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         content = f"{content}\n\n{notes}"
         ui.info(f"📒 от наръчника: {', '.join(note_names)}")
     content += extra
+    if genesis_skills and os.environ.get("GENESIS_LOCAL_ONLY") == "1":
+        content += claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
     # Без таван до края на хода: deque(maxlen) изхвърляше посред задачата
     # системния промпт и самата заявка (виж agent_core.bounded_history).
     limit = getattr(messages, "maxlen", None)
