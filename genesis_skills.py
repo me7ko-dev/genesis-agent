@@ -67,6 +67,7 @@ from genesis_agent.tool_schemas import (
     ends_with_fenced_call,
     fix_arguments,
     load_tool_arguments,
+    lost_lines,
     normalize_block_closers,
     open_block_tag,
     search_replace_blocks,
@@ -1144,9 +1145,18 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     counts_as_seen = not _unseen_reason(path) or (resolved not in _SEEN_PATHS
                                                   and resolved not in _PARTLY_SEEN)
     try:
-        before = read_text_any(path) if path.suffix == ".py" else ""
+        before = read_text_any(path) if path.is_file() else ""
     except (OSError, ValueError):
         before = ""
+    lost = ""
+    if old.strip() and old.strip() == before.replace("\r\n", "\n").strip():
+        # Целият файл наведнъж: „добави линк под h1“ изтри съседния параграф, а
+        # резултатът беше само ✓ (жив qwen3:4b, 2027-01-01).
+        gone = lost_lines(old, new)
+        if gone:
+            from genesis_agent.claim_check import LOST_LINES
+            lost = (f"\n{LOST_LINES}" + " ┊ ".join(ln[:120] for ln in gone[:8]) +
+                    "\nАко заявката не иска да се махнат, върни ги СЕГА с EDIT_FILE.")
     res = edit_file(path, old, new, replace_all=replace_all)
     if not res.ok:
         _log_episode(f"EDIT_FILE {path}", f"отказана: {res.detail[:200]}",
@@ -1182,7 +1192,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
         except OSError:
             pass
     from genesis_agent.web_check import web_note
-    return f"[EDIT_FILE: {path}] {res.detail}{orphans}\n{diff}{ruff_note}{web_note(path)}{redirect}"
+    return f"[EDIT_FILE: {path}] {res.detail}{lost}{orphans}\n{diff}{ruff_note}{web_note(path)}{redirect}"
 
 
 _SEARCH_CAP = 60    # SEARCH_CODE показва толкова; repo_map._DEFAULT_MAX_RESULTS
@@ -2012,6 +2022,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
             whole = whole_file(body, source, json_file=suffix == ".json", python=suffix in (".py", ".pyi"))
         if whole:
             return whole
+        if source and body.strip() == source.strip():
+            return "Точно това вече е във файла — няма какво да се променя."
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")

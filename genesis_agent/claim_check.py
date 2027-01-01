@@ -1299,6 +1299,42 @@ class RefusedEdits:
         return next(iter(opened)) if _DONE_RE.search(text) or _CHANGED_RE.search(text) else ""
 
 
+LOST_LINES = "⚠ Вече ги няма във файла: "
+_LOST_RE = re.compile(r"\[EDIT_FILE: ([^\n]*?)\] ✓[^\n]*\n" + re.escape(LOST_LINES) + r"([^\n]+)")
+_DELETES_RE = re.compile(r"\b(?:изтри\w*|премахн\w*|(?:из|пре)?махн\w*|маха\w*|без|разкара\w*|замен\w*|презапи\w*|"
+                         r"delet\w*|remov\w*|drop\w*|without|replac\w*|rewrit\w*)\b", re.IGNORECASE)
+
+
+class LostLines:
+    """Ред, изчезнал при редакция, за който нито заявката, нито отговорът говори.
+
+    Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ изтри параграфа отдолу и
+    отчете само поисканото. Казва се на оператора, не се връща на модела: върнато,
+    изгори 3–4 рунда по 15–30 s и пак не сложи реда (0 от 2)."""
+
+    def __init__(self, request: str = "") -> None:
+        self._wanted = bool(_DELETES_RE.search(request or ""))
+        self._lost: dict[str, list[str]] = {}
+
+    def observe(self, result: str) -> None:
+        for m in _LOST_RE.finditer(result or ""):
+            self._lost.setdefault(m[1], []).extend(m[2].split(" ┊ "))
+
+    def unmentioned(self, text: str) -> str:
+        if self._wanted or _DELETES_RE.search(text or ""):
+            return ""
+        out = []
+        for path, lines in self._lost.items():
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    now = fh.read()
+            except OSError:
+                continue
+            if gone := [ln for ln in lines if ln not in now]:
+                out.append(f"{os.path.basename(path)}: " + " ┊ ".join(gone))
+        return "; ".join(out)
+
+
 def nudge_text(claims: list[Claim]) -> str:
     """Бележката обратно към модела. Назовава КОНКРЕТНОТО твърдение — обща
     забележка ("не си го доказал") кара слаб модел да префразира вместо да

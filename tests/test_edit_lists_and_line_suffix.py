@@ -77,7 +77,7 @@ def test_a_ruler_separates_old_from_new(ws):
     ("a.py", "<<<<<<< HEAD\nx1 = 1\n=======\na = 1\n>>>>>>> dev\n"),  # git конфликт
     ("a.py", "=======\na = 1\n")])
 def test_an_unclear_ruler_is_refused(ws, path, body):
-    (ws / "README.md").write_bytes("Заглавие\n=======\nтекст\n".encode())
+    (ws / "README.md").write_bytes("Заглавие\n=======\nтекст\nоще\n".encode())
     before = (ws / path).read_bytes()
     out = gs.parse_and_execute_tools(f"[EDIT_FILE: {path}]\n{body}[END_EDIT]")
     assert "Липсва разделителят" in out[0] and (ws / path).read_bytes() == before

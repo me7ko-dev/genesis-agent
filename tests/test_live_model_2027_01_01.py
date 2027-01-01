@@ -61,6 +61,71 @@ def test_a_fence_around_a_text_file_is_not_its_content(ws):
     assert "```" in (ws / "t.md").read_text(encoding="utf-8") and "```" in (ws / "u.txt").read_text(encoding="utf-8")
 
 
+THREE = "def add(a, b):\n    return a + b\n\n\ndef old(a):\n    return a\n\n\ndef mul(a, b):\n    return a * b\n"
+
+
+def test_the_same_file_without_a_piece_deletes_it(ws):
+    new = THREE.replace("def old(a):\n    return a\n\n\n", "")
+    out, text = _edit(ws, "calc.py", THREE, new.rstrip("\n"))
+    assert "✓" in out and text == new and "def old(a):" in out
+    for part in (THREE[:THREE.index("def mul")], THREE[THREE.index("def old"):]):      # откъс, не файлът
+        out, text = _edit(ws, "calc.py", THREE, part.strip("\n"))
+        assert "❌" in out and text == THREE
+
+
+HTML = "<html>\n<body>\n  <h1>Добре дошли</h1>\n  <p>Текст.</p>\n</body>\n</html>\n"
+
+
+def test_a_line_lost_on_the_way_is_named(ws):
+    new = HTML.replace("Добре дошли", "Пекарна").replace("<p>Текст.</p>", '<p><a href="menu.html">Меню</a></p>')
+    out, text = _edit(ws, "index.html", HTML, new.rstrip("\n"))
+    assert "✓" in out and text == new
+    assert "Вече ги няма във файла: <p>Текст.</p>\n" in out       # h1 е сменен, не загубен
+    out, _ = _edit(ws, "index.html", HTML, HTML.replace("  <p>", "  <a>Меню</a>\n  <p>").rstrip("\n"))
+    assert "✓" in out and "няма във файла" not in out
+
+
+def _turn(ws, monkeypatch, capsys, request, replies):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    (ws / "index.html").write_text(HTML, encoding="utf-8")
+    asked = []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return replies.pop(0), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    code = headless.run([request, "--output-format", "json"])
+    return code, json.loads(capsys.readouterr().out.splitlines()[-1]), asked
+
+
+WIPED = HTML.replace("Добре дошли", "Пекарна").replace("<p>Текст.</p>", '<a href="menu.html">Меню</a>')
+
+
+def test_a_lost_line_is_reported_to_the_user(ws, monkeypatch, capsys):
+    replies = ["[READ_FILE: index.html]", f"[EDIT_FILE: index.html]\n{WIPED}[END_EDIT]", "Добавих линка."]
+    code, out, asked = _turn(ws, monkeypatch, capsys, "смени h1 и добави линк към менюто", replies)
+    assert code == 0 and len(asked) == 3
+    assert any("index.html: <p>Текст.</p>" in w for w in out["warnings"])
+
+
+@pytest.mark.parametrize("request_text, answer", [
+    ("махни текста и сложи линк", "Готово е."), ("сложи линк към менюто", "Добавих линка и премахнах параграфа.")])
+def test_a_wanted_deletion_is_not_questioned(ws, monkeypatch, capsys, request_text, answer):
+    replies = ["[READ_FILE: index.html]", f"[EDIT_FILE: index.html]\n{WIPED}[END_EDIT]", answer]
+    _code, out, asked = _turn(ws, monkeypatch, capsys, request_text, replies)
+    assert not out["warnings"] and len(asked) == 3 and out["result"] == answer
+
+
+def test_the_file_as_it_already_is(ws):
+    out, text = _edit(ws, "index.html", HTML, HTML.rstrip("\n"))
+    assert "вече е във файла" in out and "разделителят" not in out and text == HTML
+    from genesis_agent.claim_check import RefusedEdits
+    refused = RefusedEdits()
+    refused.observe(out)
+    assert not refused.due("Готово е.")
+
+
 def test_windows_line_ends_survive_it(ws):
     out, text = _edit(ws, "config.json", CONF.replace("\n", "\r\n"), CONF.replace("8000", "9090").rstrip("\n"))
     assert "✓" in out and text == CONF.replace("8000", "9090").replace("\n", "\r\n")
