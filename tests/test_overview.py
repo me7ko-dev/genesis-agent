@@ -1,0 +1,45 @@
+"""Какво има във файла, сметнато от Genesis (жив qwen3:4b, 2027-01-02)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from genesis_agent.claim_check import local_hint
+from genesis_agent.overview import overview_hint
+
+JS = "".join(f"function f{i}(x) {{\n  return x + {i};\n}}\n\n" for i in range(50)) + "function total(items) {\n  let s = 0;\n  return s;\n}\n\nmodule.exports = { total, f1 };\n"
+
+
+@pytest.fixture
+def ws(tmp_path):
+    (tmp_path / "items.json").write_text(json.dumps([{"id": i, "name": f"Стока {i}", "price": i * 7 % 50 + 0.5, "kind": "ab"[i % 2]} for i in range(1, 61)], ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "c.csv").write_text("name,city,sum\n" + "".join(f"К{i},{'Русе' if i % 2 else 'Варна'},{'' if i == 3 else i}\n" for i in range(1, 31)), encoding="utf-8")
+    (tmp_path / "shop.js").write_text(JS, encoding="utf-8")
+    (tmp_path / "shop.py").write_text("import os\n\n\n" + "".join(f"def f{i}(x):\n    return x + {i}\n\n\n" for i in range(40)) + "@staticmethod\ndef total(items):\n    return sum(items)\n", encoding="utf-8")
+    (tmp_path / "small.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Какво има в items.json? Опиши го накратко.", ["60 записа с 4 полета", "id — числа от 1 до 60", "60 различни, напр. Стока 1, Стока 2", "a (30)"]), ("Какво съдържа c.csv?", ["30 записа", "Русе (15), Варна (15)", "числа от 1 до 30, празни 1"]),
+    ("Обясни накратко какво прави shop.js.", ["51 функции", "return x + 0;", "още 49 такива, само числото е друго: f1 … f49", "function total", "module.exports"]), ("What does shop.py do?", ["41 функции", "import os", "f1 … f39", "@staticmethod\ndef total"])])
+def test_the_file_is_summed_up(ws, ask, said):
+    hint = local_hint(ask, ws)
+    assert all(s in hint for s in said) and len(hint) < 1500, hint
+
+
+@pytest.mark.parametrize("ask", ["Какво прави small.py?", "Какво прави total в shop.js?", "Опиши items.json в README.md", "Добави описание в shop.js", "Какво има в няма.json?", "Какво е средното на price в items.json?", "Обясни грешката в shop.js"])
+def test_other_questions_are_left(ws, ask):
+    assert not overview_hint(ask, ws)
+
+
+def test_a_secret_is_not_shown(ws):
+    (ws / "u.csv").write_text("name,token\n" + "".join(f"К{i},ghp_{'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'}\n" for i in range(20)), encoding="utf-8")
+    assert "ghp_" not in local_hint("Какво има в u.csv?", ws)
+
+
+def test_an_unsaid_value_is_not_made_up(ws):
+    (ws / "c.csv").write_text("name,city,sum\n" + "".join(f"К{i},Русе,{i}\n" for i in range(1, 31)), encoding="utf-8")
+    assert "За sum не е казано нищо — остави празно" in local_hint("Добави в c.csv клиент К81 от София.", ws)
+    assert "не е казано" not in local_hint("Добави ред в c.csv", ws)

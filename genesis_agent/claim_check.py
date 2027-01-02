@@ -1799,9 +1799,10 @@ def local_hint(request: str, workspace: Path) -> str:
     )
     from genesis_agent.item_check import only_new_hint
     from genesis_agent.line_check import js_hint
+    from genesis_agent.overview import overview_hint
     from genesis_agent.table_check import new_row_hint, rows_hint, twice_hint
     from genesis_agent.text_check import one_function_hint
-    hints = []
+    hints = overview_hint(request or "", workspace)
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
         about = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != name and (workspace / f).is_file()]
