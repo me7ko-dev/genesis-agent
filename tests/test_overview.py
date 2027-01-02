@@ -53,3 +53,31 @@ def test_an_unsaid_value_is_not_made_up(ws):
     (ws / "c.csv").write_text("name,city,sum\n" + "".join(f"К{i},Русе,{i}\n" for i in range(1, 31)), encoding="utf-8")
     check = NewRowCheck("Добави в c.csv клиент К81 от София.", ws)
     assert check._want[-1] == "К81,София," and "За sum не е казано нищо и остава празно — кажи го" in check.hint()
+
+
+PAGE = """<html><body><input id="new"><button id="add">Добави</button><ul id="list"></ul>
+<script>
+document.getElementById('add').onclick = () => {
+  const li = document.createElement('li');
+  li.textContent = document.getElementById('new').value;
+  document.getElementById('list').appendChild(li);
+};
+</script></body></html>
+"""
+DEL = "  li.innerHTML += '<button class=\"delete\">Изтрий</button>';\n"
+BTN = "  const b = document.createElement('button');\n  b.textContent = 'Изтрий';\n  li.appendChild(b);\n"
+
+
+@pytest.mark.parametrize("more, dead", [
+    (DEL, True), (BTN, True), (DEL.replace("class", "onclick=\"this.parentNode.remove()\" class"), False), (DEL + "  li.querySelector('.delete').onclick = () => li.remove();\n", False), (DEL + "  li.lastChild.onclick = () => li.remove();\n", False),
+    (DEL + "  li.onclick = e => { if (e.target.className == 'x') li.remove(); };\n", False), (BTN + "  b.onclick = () => li.remove();\n", False), (BTN + "  b.addEventListener('click', () => li.remove());\n", False), (BTN + "  wire(b, li);\n", False),
+    (DEL + "  li.querySelector('button').onclick = () => li.remove();\n", False)])
+def test_a_button_made_by_the_script_has_to_work(ws, more, dead):
+    """`<button class="delete">` в innerHTML без нито един ред, който маха — и „бутон, който я маха“ (2027-01-02)."""
+    from genesis_agent.list_check import ButtonCheck
+    (ws / "todo.html").write_text(PAGE, encoding="utf-8")
+    check = ButtonCheck("Добави до всяка задача в todo.html бутон „Изтрий“, който я маха.", ws)
+    assert not check.wrong()
+    (ws / "todo.html").write_text(PAGE.replace("  document.getElementById('list').app", more + "  document.getElementById('list').app"), encoding="utf-8")
+    assert bool(check.wrong()) == dead
+    assert not dead or "„Изтрий“ не прави нищо" in check.wrong() and "li.remove()" in check.wrong()

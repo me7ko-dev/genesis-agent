@@ -1443,7 +1443,7 @@ class ButtonCheck(_ListCheck):
         pages = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".html", ".htm"))))
         if len(pages) != 1 or not _BUTTON_ASK.search(request):
             return
-        self._path = root / pages[0]
+        self._path, self._asks_removal = root / pages[0], bool(re.search(r"\b(?:маха|изтрива|трие|премахва|(?:re)?moves?|deletes?)\b", request, re.IGNORECASE))
         if text := self._text():
             self._was, self._script = self._dead(text)
             self.name = pages[0]
@@ -1464,6 +1464,10 @@ class ButtonCheck(_ListCheck):
             return ""
         said, own = new[0]
         where = f"в {self._script}" if self._script else "в <script> на страницата"
+        if not own and re.search(r"createElement|innerHTML", self._text()) and self._asks_removal:
+            # „дай му id“ не става за бутон във всеки ред.
+            how = f"const del = document.createElement('button'); del.textContent = '{said}'; del.onclick = () => li.remove(); li.appendChild(del); (li — редът на задачата), вместо в innerHTML"
+            return f"{self.name} — бутонът „{said}“ не прави нищо: {where} няма код за него. Трябва: {how}"
         how = f"document.getElementById('{own}').onclick = () => {{ … }};" if own else "дай му id и document.getElementById(…).onclick = () => { … };"
         return f"{self.name} — бутонът „{said}“ не прави нищо: {where} няма код за него. Трябва: {how}"
 

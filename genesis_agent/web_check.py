@@ -217,6 +217,38 @@ _ACTS = re.compile(r"\b(?:on\w+|data-[\w-]+|popovertarget|commandfor|formaction|
 _ANY_BUTTON = re.compile(r"querySelectorAll|getElementsBy|\.closest\(|\.target\b|\.matches\(|querySelector\([\"'`](?!#)|createElement|\bimport\b")
 
 
+# Общ слушател или бутонът се взема по мястото си: не се знае, че е мъртъв.
+_BY_PLACE = re.compile(r"\.closest\(|\.target\b|\.currentTarget\b|\.matches\(|tagName|[\"'`][^\"'`\n]*\bbutton\b[^\"'`<>\n]*[\"'`]\s*\)\s*(?:\.|\[|;|,|\))|(?:first|last)(?:Element)?Child|\.children\b|childNodes|(?:next|previous)(?:Element)?Sibling")
+
+
+def _made_buttons(script: str) -> list[tuple[str, str]]:
+    """Бутони, които самият скрипт създава и никой не слуша.
+
+    Жив qwen3:4b, 2027-01-02: `li.innerHTML += '<button class="delete">Изтрий</button>'` и „бутон,
+    който я маха“ — без нито един ред, който маха."""
+    script = re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", script, flags=re.DOTALL | re.MULTILINE)
+    made = list(re.finditer(r"(?:const|let|var)\s+([\w$]+)\s*=\s*document\.createElement\(\s*[\"'`]button[\"'`]\s*\)", script))
+    found = []
+    rest = re.sub(r"createElement\([^)]*\)", "", script)
+    if _BY_PLACE.search(rest):
+        return []
+    for m in _BUTTON.finditer(script):
+        names = [n for a in re.findall(r"\b(?:id|class|name|data-[\w-]+)\s*=\s*\\?[\"']([^\"'\\]*)", m["a"]) for n in a.split()]
+        other = script[:m.start()] + script[m.end():]
+        if "${" in m["a"] or _ACTS.search(m["a"]) or any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", other) for n in names) \
+                or re.search(r"querySelector|getElementsBy", other):
+            continue
+        found.append((re.sub(r"<[^>]+>|\s+", " ", m["t"]).strip(), ""))
+    for m in made:
+        name, other = re.escape(m[1]), script[:m.start()] + script[m.end():]
+        # btn.onclick = …, attach(btn), { btn }: само append/textContent/className не са действие.
+        uses = re.sub(rf"(?:append(?:Child)?|prepend|insertBefore|replaceChildren|before|after)\([^()]*\)|(?<![\w$]){name}\.(?:textContent|innerText|innerHTML|className|title|type|style(?:\.\w+)?)\s*=(?!=)|(?<![\w$]){name}\.classList\.add\([^()]*\)", "", other)
+        if not re.search(rf"(?<![\w$.]){name}(?![\w$])", uses):
+            said = re.search(rf"(?<![\w$]){name}\.(?:textContent|innerText|innerHTML)\s*=\s*[\"'`]([^\"'`\n]*)", other)
+            found.append((said[1].strip() if said else "", ""))
+    return found
+
+
 def dead_buttons(path: Path, content: str) -> tuple[list[tuple[str, str]], str]:
     """([(надпис, id)], файлът със скрипта) — бутони, които никой код не споменава.
 
@@ -234,9 +266,9 @@ def dead_buttons(path: Path, content: str) -> tuple[list[tuple[str, str]], str]:
         except (OSError, ValueError):
             return [], ""
     text = "\n".join(code)
-    if _ANY_BUTTON.search(text):
-        return [], ""
-    found = []
+    found = _made_buttons(text)
+    if found or _ANY_BUTTON.search(text):
+        return found, file
     for m in _BUTTON.finditer(re.sub(r"<script\b.*?</script>", "", page, flags=re.DOTALL | re.IGNORECASE)):
         own = re.search(r"\bid\s*=\s*[\"']?([\w-]+)", m["a"])
         if not _ACTS.search(m["a"]) and not (own and re.search(rf"(?<![\w-]){re.escape(own[1])}(?![\w-])", text)):
