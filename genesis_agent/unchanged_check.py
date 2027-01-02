@@ -19,6 +19,12 @@ _CHANGE = re.compile(
     r"направи(?!\s+(?:\w+\s+){0,2}?(?:резюме|обобщение|анализ|преглед|ревю|списък|таблица|план|превод|копие|описание|"
     r"диаграма|сравнение|проверка))|"
     r"change|replace|swap|raise|increase|decrease|rename|add|remove|delete|fix|sort|update|rewrite|insert|convert|reorder)\b", re.IGNORECASE)
+# Молба без заповед: „f в x.py гърми. Да работи и с едно име“, „total в cart.js да отчита qty“.
+# Жив qwen3:4b, 2027-01-02: само прочете файла и каза „изпълнено и проверено“, ok:true.
+_WISH = re.compile(
+    r"(?:(?:^|[.!;:]\s+)(?:нека|да|let(?!\s+(?:me|us)\b)|make)|(?<=\w)\.\w{1,8}[`\"”“']?\s+(?:вече\s+)?(?:(?:трябва|нека)\s+)?(?:да|should|must))\s+(?:се\s+|го\s+|я\s+|ги\s+|it\s+)?"
+    r"(?!не\b|not\b|(?:вид|разбер|разгледа|зна[мя]|каж|обясн|провер|прочет|покаж|намер|напиш|преглед|чет|пусн|изпълн|пробва|опиша|"
+    r"see|know|look|read|explain|check|show|run|sure)\w*)\w+", re.IGNORECASE)
 _NO_CHANGE = re.compile(
     r"^\s*(?:как|какво|каква|какъв|кое|коя|кой|кои|защо|колко|кога|къде|обясни|покажи|провери|прегледай|"
     r"what|how|why|which|where|who|when|explain|show|check|review)\b|\?\s*$|"
@@ -44,7 +50,7 @@ class UnchangedCheck:
         names = [n for n in dict.fromkeys(_FILE.findall(self._request)) if (root / n).is_file()]
         # „Защо total връща 5? Поправи го.“: въпросът е отпред, молбата — след него (жив qwen3:4b, 2027-01-01).
         asked = self._request.rpartition("? ")[2]
-        if len(names) == 1 and _CHANGE.search(asked) and not _NO_CHANGE.search(asked):
+        if len(names) == 1 and (_CHANGE.search(asked) or _WISH.search(asked)) and not _NO_CHANGE.search(asked):
             self._path = root / names[0]
             self._before = self._bytes()
             self.name = names[0] if self._before is not None else ""
