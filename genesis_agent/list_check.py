@@ -11,7 +11,9 @@ from __future__ import annotations
 import ast
 import builtins
 import csv
+import datetime
 import difflib
+import html
 import io
 import itertools
 import json
@@ -54,10 +56,12 @@ DELETE_WARNING = "⚠ Файловете не са изтрити"
 ARGV_WARNING = "⚠ Команда от заявката не тръгва"
 CSV_JSON_WARNING = "⚠ JSON файлът не е като таблицата"
 FACT_WARNING = "⚠ Отговорът не е това, което Genesis сметна"
+DATES_WARNING = "⚠ Датите не са в искания формат"
+PAGE_TABLE_WARNING = "⚠ Таблицата не е в страницата"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING, DATES_WARNING, PAGE_TABLE_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -2183,7 +2187,108 @@ class CsvJsonCheck(_ListCheck):
         return f"{self.name} — {why}"
 
 
+_DATES_ASK = re.compile(r"(?=.*\b(?:дат(?:и|ите|ата|а)|dates?)\b)(?=.*\b(?:смени|промени|превърни|преобразувай|преобърни|направи|да\s+(?:са|бъдат|станат)|change|convert|make|format)\b)"
+                        r".*?(?:(?P<iso>ГГГГ-ММ-ДД|YYYY-MM-DD|\bISO\b)|(?P<dot>ДД\.ММ\.ГГГГ|DD\.MM\.YYYY))", re.IGNORECASE | re.DOTALL)
+_DOT_DATE = re.compile(r"(?<![\w.])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![\w]|\.\d)")
+_DASH_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])")
+
+
+class DatesCheck(_ListCheck):
+    """„Смени датите в p.csv във формат ГГГГ-ММ-ДД“ — колоната се преписва наум, ред по ред.
+    Само между ДД.ММ.ГГГГ и ГГГГ-ММ-ДД: 03/04/2026 е две различни дати според държавата."""
+
+    warn = DATES_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        asked = _DATES_ASK.fullmatch(request or "") or _DATES_ASK.match(request or "")
+        names = list(dict.fromkeys(_FILE.findall((request or "").replace(asked["dot"] or " ", " ")))) if asked else []
+        if not asked or len(names) != 1 or Path(names[0]).suffix.lower() not in (*_TYPES, ".json") \
+                or re.search(r"\b(?:само|освен|без|колона|функци\w*|only|except|function)\b|\d{1,4}[./-]\d", request, re.IGNORECASE):
+            return
+        self._path, self._iso = root / names[0], bool(asked["iso"])
+        text = self._text()
+        self._want = self._converted(text).splitlines()
+        if self._want != text.splitlines():
+            self.name = names[0]
+
+    def _converted(self, text: str) -> str:
+        def one(m: re.Match[str]) -> str:
+            y, mo, d = (m[3], m[2], m[1]) if self._iso else (m[1], m[2], m[3])
+            try:
+                datetime.date(int(y), int(mo), int(d))
+            except ValueError:
+                return m[0]
+            return f"{y}-{int(mo):02d}-{int(d):02d}" if self._iso else f"{int(d):02d}.{int(mo):02d}.{y}"
+        return (_DOT_DATE if self._iso else _DASH_DATE).sub(one, text)
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 200)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        now = [ln.rstrip() for ln in self._text().splitlines()] if self.name else []
+        bad = [i for i, (a, b) in enumerate(itertools.zip_longest(now, [ln.rstrip() for ln in self._want], fillvalue=""), 1) if a != b] if now else []
+        if not bad:
+            return ""
+        self._expected = self._want
+        return f"{self.name} — датите още не са както се иска (ред {', '.join(map(str, bad[:8]))}{', …' if len(bad) > 8 else ''})"
+
+
+_PAGE_TABLE_ASK = re.compile(r"(?=.*\b(?:таблица\w*|table)\b)(?=.*\b(?:покажи|сложи|добави|вмъкни|изведи|направи|show|add|put|insert|display|render)\b).*", re.IGNORECASE | re.DOTALL)
+
+
+class PageTableCheck(_ListCheck):
+    """„Покажи данните от c.csv като таблица в index.html“. Жив qwen3:4b, 2027-01-02: вярната таблица
+    беше отказана, защото страницата не е четена, а после — „съдържа таблицата“, без да я запише пак."""
+
+    warn = PAGE_TABLE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        kinds = [Path(n).suffix.lower() for n in names]
+        if sorted(kinds) not in ([".csv", ".html"], [".csv", ".htm"]) or not _PAGE_TABLE_ASK.fullmatch(request) \
+                or re.search(r"\b(?:само|без|първ\w+|най-\w+|над|под|подреде\w*|сортир\w*|fetch|javascript|js|only|without|top|sorted|first)\b", request, re.IGNORECASE):
+            return
+        source, page = (names[0], names[1]) if kinds[0] == ".csv" else (names[1], names[0])
+        self._path = root / source
+        self._rows = CsvJsonCheck._table(self._text())
+        self._path = root / page
+        self._was = self._text()
+        places = list(re.finditer(r"[ \t]*</(?:main|body)>", self._was, re.IGNORECASE))
+        if not 2 <= len(self._rows) <= 100 or not places or re.search(r"<table\b", self._was, re.IGNORECASE):
+            return
+        self._at, self._from, self.name = places[0].start(), source, page
+
+    def hint(self) -> str:
+        return f"\n\n(Първо прочети {self._from} и {self.name}: таблицата се добавя в страницата, другото остава.)" if self.name else ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 600)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        if not text or re.search(r"<script\b", text, re.IGNORECASE) and "<script" not in self._was.lower():
+            return ""                       # таблицата може да се пълни от скрипт
+        plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
+        lost = [c.strip() for r in self._rows for c in r if c.strip() and c.strip() not in plain and c.strip().replace(".", ",") not in plain]
+        if not lost and re.search(r"<table\b", text, re.IGNORECASE):
+            return ""
+        head, *rows = self._rows
+        cells = [f"<tr>{''.join(f'<td>{html.escape(c.strip())}</td>' for c in r)}</tr>" for r in rows]
+        table = ["<table>", f"  <thead><tr>{''.join(f'<th>{html.escape(c.strip())}</th>' for c in head)}</tr></thead>", "  <tbody>",
+                 *(f"    {c}" for c in cells), "  </tbody>", "</table>"]
+        self._expected = (self._was[:self._at] + "\n".join(table) + "\n" + self._was[self._at:]).splitlines()
+        return f"{self.name} — " + (f"в таблицата липсват: {', '.join(lost[:6])}" if re.search(r"<table\b", text, re.IGNORECASE) else f"още няма таблица с данните от {self._from}")
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
+                                          PageTableCheck)

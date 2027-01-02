@@ -1194,6 +1194,20 @@ def _same_keys(new: object, old: object) -> bool:
     return type(new) is type(old) or {type(new), type(old)} == {int, float}
 
 
+def _one_column_changed(new: str, source: str) -> bool:
+    """Таблицата е цялата, сменена е само колона (жив qwen3:4b, 2027-01-02: верните дати
+    `Ана,1990-03-15` вместо `Ана,15.03.1990` бяха отказани три пъти до края на хода)."""
+    was, now = ([ln.strip() for ln in t.split("\n") if ln.strip()] for t in (source, new))
+    if len(was) != len(now) or len(was) < 2 or was[0] != now[0] or was == now:
+        return False
+    mark = max((",", ";", "\t"), key=was[0].count)
+    a, b = ([ln.split(mark) for ln in t] for t in (was, now))
+    if len(a[0]) < 2 or any(len(x) != len(a[0]) or len(y) != len(x) for x, y in zip(a, b, strict=True)):
+        return False
+    changed = {i for x, y in zip(a, b, strict=True) for i in range(len(x)) if x[i].strip() != y[i].strip()}
+    return len(changed) * 2 <= len(a[0]) and not any("…" in c or "..." in c for y in b for c in y)
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
@@ -1213,6 +1227,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     if only_renamed(new, source) or python and only_imports_changed(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
     if not python and not json_file and _same_rows(new, source, table):
+        return source, new + ("\n" if source.endswith("\n") else "")
+    if table and _one_column_changed(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
     if python and _whole_after_move(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
