@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import sys
 import tokenize
 from collections.abc import Iterator
 from pathlib import Path
@@ -28,8 +29,15 @@ MOVED_WARNING = "⚠ Файлът не е преместен докрай"
 COMMENT_WARNING = "⚠ Коментарите не са махнати както трябва"
 IMPORT_WARNING = "⚠ Неизползваните import-и не са махнати"
 SECTION_WARNING = "⚠ Разделът не е където се иска"
+SHARED_WARNING = "⚠ Функцията още стои и на двете места"
+ROWS_WARNING = "⚠ Редовете не са махнати както трябва"
+PACKAGES_WARNING = "⚠ В requirements.txt още липсват пакети"
+ADD_WARNING = "⚠ При добавянето изчезнаха стари редове"
+MUTATES_WARNING = "⚠ Функцията още променя подадения списък"
+CLASS_WARNING = "⚠ Класът не е сложен на елемента"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
-            MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING)
+            MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
+            ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -764,5 +772,336 @@ class SectionCheck(_ListCheck):
         return f"{self.name} — „{self._title}“ не е {'след' if self._after else 'преди'} „{self._near}“"
 
 
+_KEEP_IN = re.compile(r"(?:само|единствено|only)\s+(?:във|в|in)\s+(?P<f>[\w./-]*\w\.py)\b(?!\s*(?:и|and|,?\s*or|или)\s+[\w./-]+\.py)", re.IGNORECASE)
+_BRINGS = re.compile(r"\b(?:внас\w*|внес\w*|импорт\w*|import\w*)\b", re.IGNORECASE)
+
+
+class SharedCheck(_ListCheck):
+    """„tax я има и в a.py, и в b.py. Остави я само в a.py, а b.py да я внася“.
+
+    Жив qwen3:4b, 2027-01-01: преписа bill и в a.py, а b.py оправи на петия опит (124 s).
+    Само когато двете функции са еднакви: при разлика кое е вярното решава човекът."""
+
+    warn = SHARED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.endswith(".py")))
+        kept = _KEEP_IN.search(request or "")
+        if len(names) != 2 or not kept or kept["f"] not in names or not _BRINGS.search(request):
+            return
+        other = next(n for n in names if n != kept["f"])
+        home = Path(kept["f"])
+        if home.parent != Path(other).parent or not home.stem.isidentifier():
+            return
+        self._path = root / home
+        source, self._path = self._text(), root / other
+        mine, theirs = self._made(source), self._made(self._text())
+        said = set(re.findall(r"[A-Za-z_]\w*", request))
+        both = [n for n in mine if n in theirs and n in said]
+        back = re.search(rf"^\s*(?:from|import)\s+{re.escape(Path(other).stem)}\b", source, re.MULTILINE)   # кръгов внос
+        if len(both) == 1 and not back and ast.dump(mine[both[0]]) == ast.dump(theirs[both[0]]):
+            self._def, self._home, self.name = both[0], home.stem, other
+
+    @staticmethod
+    def _made(source: str) -> dict[str, ast.stmt]:
+        try:
+            return {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
+        except (SyntaxError, ValueError, RecursionError):
+            return {}
+
+    def hint(self) -> str:
+        return ""
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        text = self._text()
+        node = self._made(text).get(self._def)
+        if node is None:
+            return ""                       # махната е; липсващият внос го казва ruff
+        rows = text.splitlines()
+        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))]) - 1
+        while first and rows[first - 1].startswith("#"):
+            first -= 1
+        last = node.end_lineno or node.lineno
+        while last < len(rows) and not rows[last].strip():
+            last += 1
+        line = f"from {self._home} import {self._def}"
+        body = ast.parse(text).body
+        brought = [n.end_lineno or n.lineno for n in body if isinstance(n, ast.Import | ast.ImportFrom)]
+        doc = body[0].end_lineno or 0 if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) else 0
+        at = max([n for n in brought if n <= first], default=doc)
+        rest = [*rows[at:first], *rows[last:]]
+        gap = ["", ""] if not brought and rest and not rest[0].startswith(("import ", "from ")) and rest[0].strip() else []
+        self._expected = "\n".join([*rows[:at], *([] if line in rows else [line]), *gap, *rest]).strip("\n").splitlines()
+        return f"{self.name} — {self._def} още е дефинирана и тук, вместо `{line}`"
+
+
+_WORDS = {"един": 1, "една": 1, "два": 2, "две": 2, "три": 3, "четири": 4, "пет": 5, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+# Цялата молба: познава се само ако няма нищо друго в нея („с ERROR“, „и сортирай“).
+_ROWS_ASK = re.compile(
+    r"\s*(?:моля\s+|please\s+)?(?:(?P<keep>остави\s+само|запази\s+само|keep\s+only)|(?:изтрий|махни|премахни|delete|remove|drop))\s+(?:the\s+)?"
+    r"(?:(?P<first>първ(?:ия|ите)|first)|(?:последн(?:ия|ите)|last))\s+(?:(?P<n>\d{1,6}|" + "|".join(_WORDS) + r")\s+)?(?:ред(?:а|ове|овете)?|lines?|rows?)\s+"
+    r"(?:от|в|на|във|of|in|from)\s+(?:файла\s+|the\s+file\s+)?(?P<f>[\w./-]+\.(?:txt|log|list|lst))\s*[.!]?\s*", re.IGNORECASE)
+
+
+class RowsCheck(_ListCheck):
+    """„Остави само последните 2 реда в log.txt“. Жив qwen3:4b, 2027-01-02: „последните 2 реда са: e“,
+    файлът — същият, ok:true. Таблиците не влизат: първият им ред е заглавие и не е ясно брои ли се."""
+
+    warn = ROWS_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        m = _ROWS_ASK.fullmatch(request or "")
+        if not m:
+            return
+        self._path = root / m["f"]
+        self._was = self._text()
+        rows = self._was.splitlines()
+        count = 1 if not m["n"] else _WORDS.get(m["n"].lower()) or int(m["n"])
+        if not 0 < count < len(rows) or any(not r.strip() for r in rows):
+            return
+        if m["keep"]:
+            self._expected = rows[:count] if m["first"] else rows[-count:]
+        else:
+            self._expected = rows[count:] if m["first"] else rows[:-count]
+        self.name = m["f"]
+
+    def hint(self) -> str:
+        return ""
+
+    def wrong(self) -> str:
+        if not self.name or self._text().splitlines() == self._expected:
+            return ""
+        return f"{self.name} — трябва да останат точно {len(self._expected)} реда: " + " | ".join(ln[:60] for ln in self._expected[:3]) \
+            + (" | …" if len(self._expected) > 3 else "")
+
+
+_PACKAGE = {"cv2": "opencv-python", "PIL": "Pillow", "yaml": "PyYAML", "bs4": "beautifulsoup4", "sklearn": "scikit-learn",
+            "dotenv": "python-dotenv", "dateutil": "python-dateutil", "serial": "pyserial", "jwt": "PyJWT", "docx": "python-docx",
+            "psycopg2": "psycopg2-binary", "MySQLdb": "mysqlclient", "OpenSSL": "pyOpenSSL", "fitz": "PyMuPDF", "telegram": "python-telegram-bot"}
+_MISSING_ASK = re.compile(r"\b(?:липсва\w*|допълни|missing)\b", re.IGNORECASE)
+_ADD_ASK = re.compile(r"\b(?:добави|допълни|впиши|add|fill\s+in)\b", re.IGNORECASE)
+
+
+class PackagesCheck(_ListCheck):
+    """„В requirements.txt липсва ли нещо, което app.py ползва? Добави го“. Жив qwen3:4b, 2027-01-02:
+    „няма нужда от добавяне“, а app.py внася flask. Внос в try не се брои: той е по желание."""
+
+    warn = PACKAGES_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        self._missing: list[tuple[str, str]] = []
+        if "requirements.txt" not in (request or "") or not _MISSING_ASK.search(request):
+            return
+        self._path, self._add = root / "requirements.txt", bool(_ADD_ASK.search(request))
+        # `-r base.txt` и `git+https://…`: какво има там, оттук не се вижда.
+        if not self._path.is_file() or re.search(r"^\s*(?:-|git\+|https?:)", self._text(), re.MULTILINE):
+            return
+        said = [f for f in _FILE.findall(request) if f.endswith(".py") and (root / f).is_file()]
+        for file in said or sorted(p.relative_to(root).as_posix() for p in root.glob("*.py"))[:200]:
+            for module in self._outside(root / file, root):
+                package = _PACKAGE.get(module, module)
+                if package not in [p for p, _ in self._missing]:
+                    self._missing.append((package, file))
+        self._missing = [(p, f) for p, f in self._missing if self._key(p) not in self._listed()]
+        if self._missing:
+            self.name = "requirements.txt"
+
+    @staticmethod
+    def _key(package: str) -> str:
+        return re.sub(r"[-_.]+", "-", package).lower().removesuffix("-binary")
+
+    def _listed(self) -> set[str]:
+        return {self._key(m[0]) for ln in self._text().splitlines() if (m := re.match(r"[A-Za-z0-9][\w.-]*", ln.strip()))}
+
+    @staticmethod
+    def _outside(path: Path, root: Path) -> list[str]:
+        from genesis_agent import sandbox
+        try:
+            if sandbox.file_secret_reason(path) or path.stat().st_size > _MAX_BYTES:
+                return []
+            body = ast.parse(path.read_text(encoding="utf-8")).body
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return []
+        names: list[str] = []
+        for n in body:
+            if isinstance(n, ast.Import):
+                names += [a.name for a in n.names]
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                names.append(n.module)
+        tops = dict.fromkeys(n.split(".")[0] for n in names)
+        return [t for t in tops if t not in sys.stdlib_module_names and not (root / f"{t}.py").exists() and not (root / t).is_dir()
+                and not (path.parent / f"{t}.py").exists() and not (root / "src" / t).exists()]
+
+    def hint(self) -> str:
+        return ("\n\n(В requirements.txt липсват: " + ", ".join(f"{p} (внася го {f})" for p, f in self._missing[:20]) + ".)") if self.name else ""
+
+    def wrong(self) -> str:
+        if not self.name or not self._add:
+            return ""
+        left = [p for p, _ in self._missing if self._key(p) not in self._listed()]
+        self._expected = [*self._text().rstrip("\n").splitlines(), *left]
+        return f"{self.name} — липсват {', '.join(left)}" if left else ""
+
+
+_ADDS = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|допиши|впиши|add|append)\b", re.IGNORECASE)
+# Тук старите редове се сменят по поръчка: колона, знак пред всеки ред, сбор, втора молба.
+_ADD_CHANGES = re.compile(r"\b(?:колон\w*|column\w*|всек\w+|each|every|пред|отпред|числото|стойност\w*|броя?ч\w*|counter|number\s+in|value\w*|"
+                          r"махни|изтрий|премахни|смени|замени|промени|подреди|сортирай|премести|презапиши|обедини|без|"
+                          r"remove|delete|replace|change|sort|reorder|move|overwrite|merge|without)\b", re.IGNORECASE)
+
+
+class AddCheck(_ListCheck):
+    """„Добави към n.txt числата от 4 до 20“. Жив qwen3:4b, 2027-01-02: WRITE_FILE само с новите,
+    1, 2 и 3 изчезнаха, а отговорът — „всички останали редове са запазени“, ok:true."""
+
+    warn = ADD_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1 or not _ADDS.match(request) or _ADD_CHANGES.search(request):
+            return
+        self._path = root / names[0]
+        self._was = self._text().splitlines()
+        if self._path.suffix.lower() in _TYPES - {".md"} and any(ln.strip() for ln in self._was):
+            self.name = names[0]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        now = self._text().splitlines() if self.name else []
+        if not any(ln.strip() for ln in now):
+            return ""
+        kept = [ln.rstrip() for ln in now]
+        gone = [ln for ln in self._was if ln.strip() and ln.rstrip() not in kept]
+        if not gone:
+            return ""
+        if len(gone) == sum(bool(ln.strip()) for ln in self._was):
+            self._expected = [*self._was, *now]         # само новите са записани: мястото на старите е ясно
+        return f"{self.name} — при добавянето изчезнаха: " + " | ".join(ln.strip()[:60] for ln in gone[:8]) + (" | …" if len(gone) > 8 else "")
+
+
+_MUTATES_ASK = re.compile(r"\b(?:разбърква|променя|пипа|сменя|разваля|пренарежда|mutates|modifies|changes|alters)\s+(?:и\s+)?(?:(?:the|its)\s+)?"
+                          r"(?:подаден\w*|входн\w*|оригинал\w*|input|original|passed|argument)\b[^.\n]*[.;!]\s*\S", re.IGNORECASE)
+_IN_PLACE = {"sort", "reverse", "append", "extend", "insert", "pop", "remove", "clear", "update", "add", "discard", "popitem", "setdefault"}
+
+
+class MutatesCheck(_ListCheck):
+    """„median греши при четен брой и разбърква подадения списък“. Жив qwen3:4b, 2027-01-02:
+    поправи първото, остави `xs.sort()` и каза „успешно поправена“ — пробата не го показва."""
+
+    warn = MUTATES_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.endswith(".py")))
+        if len(names) != 1 or not _MUTATES_ASK.search(request):
+            return
+        self._path, self._said = root / names[0], set(re.findall(r"[A-Za-z_]\w*", request))
+        if self._found():
+            self.name = names[0]
+
+    def _found(self) -> str:
+        try:
+            body = ast.parse(self._text()).body
+        except (SyntaxError, ValueError, RecursionError):
+            return ""
+        for f in body:
+            if not isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) or f.name not in self._said:
+                continue
+            params = {a.arg for a in [*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs]}
+            own = {t.id: n.lineno for n in ast.walk(f) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+            for n in ast.walk(f):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) \
+                        and n.func.attr in _IN_PLACE and (name := n.func.value.id) in params and own.get(name, n.lineno + 1) > n.lineno:
+                    instead = f"на негово място: {name} = sorted({name})" if n.func.attr == "sort" and not n.args and not n.keywords \
+                        else f"първи ред във функцията: {name} = list({name})"
+                    return f"{ast.unparse(n)} (ред {n.lineno}) променя подадения {name}; {instead}"
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        return f"\n\n({self._found()}. Другото от заявката също се поправя.)" if self.name else ""
+
+    def wrong(self) -> str:
+        return f"{self.name} — {found}" if self.name and (found := self._found()) else ""
+
+
+_CLASS_ASK = re.compile(r"\b(?:клас(?:а|ът)?|class)\s+[`'\"„“.]?(?P<c>[A-Za-z][\w-]*)", re.IGNORECASE)
+_NO_CLASS = re.compile(r"\b(?:махни|изтрий|премахни|обясни|защо|какво|как|remove|delete|explain|why|what|how)\b", re.IGNORECASE)
+
+
+class ClassCheck(_ListCheck):
+    """„Направи връзката „Начало“ в index.html удебелена чрез клас active в s.css“. Жив qwen3:4b,
+    2027-01-02: само правилото в CSS, а „класът може да се приложи при нужда“ — на страницата нищо."""
+
+    warn = CLASS_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        pages = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".html", ".htm"))))
+        asked = _CLASS_ASK.search(request or "")
+        words = re.findall(r"[„\"“«]([^„“”\"»\n]{1,80})[“”\"»]", request or "")
+        if len(pages) != 1 or not asked or len(words) != 1 or _NO_CLASS.search(request):
+            return
+        self._path, self._class = root / pages[0], asked["c"]
+        self._tag = re.compile(rf"<(?P<t>[a-z][a-z0-9]*)(?P<a>[^<>]*)>\s*{re.escape(words[0].strip())}\s*</(?P=t)>", re.IGNORECASE)
+        styles = list(dict.fromkeys(f for f in _FILE.findall(request) if f.lower().endswith((".css", ".scss", ".less"))))
+        self._css = styles[0] if len(styles) == 1 else ""
+        if self._made():
+            self.name = pages[0]
+
+    def _no_rule(self) -> bool:
+        """Елементът има класа, но в CSS файла от заявката няма ред за него (същата проба, втори опит)."""
+        try:
+            return bool(self._css) and not re.search(rf"\.{re.escape(self._class)}(?![\w-])", (self._path.parent / self._css).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+
+    def _made(self) -> tuple[str, str] | None:
+        """(елементът сега, както трябва) — само ако е един и още няма класа."""
+        found = list(self._tag.finditer(self._text()))
+        if len(found) != 1:
+            return None
+        was, attrs = found[0][0], found[0]["a"]
+        has = re.search(r"\bclass\s*=\s*([\"'])(.*?)\1", attrs)
+        if has and self._class in has[2].split():
+            return None
+        now = attrs[:has.start(2)] + f"{has[2]} {self._class}".strip() + attrs[has.end(2):] if has else f'{attrs.rstrip()} class="{self._class}"'
+        return was, was.replace(attrs + ">", now + ">", 1) if attrs else was.replace(">", now + ">", 1)
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        made = self._made() if self.name else None
+        return f"Прати точно това:\n[EDIT_FILE: {self.name}]\n{made[0]}\n---GENESIS-REPLACE-WITH---\n{made[1]}\n[END_EDIT]" if made else ""
+
+    def after(self, results: list[str]) -> str:
+        return ""                           # готовият елемент е още в заявката
+
+    def hint(self) -> str:
+        made = self._made() if self.name else None
+        rule = f" А в {self._css} се добавя правило .{self._class} {{ … }}." if made and self._no_rule() else ""
+        return f"\n\n(Класът {self._class} се слага и на самия елемент в {self.name}: {made[1]}{rule})" if made else ""
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        if self._made():
+            return f"{self.name} — никой елемент не носи клас {self._class}, правилото в CSS само по себе си не сменя нищо"
+        return f"{self._css} — още няма правило .{self._class} {{ … }}, класът на елемента сам не сменя нищо" if self._no_rule() else ""
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
-                                          TidyCheck, FileMoveCheck, ImportCheck, SectionCheck)
+                                          TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
+                                          RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck)

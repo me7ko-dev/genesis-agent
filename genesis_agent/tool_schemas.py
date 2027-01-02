@@ -1082,6 +1082,15 @@ def _parses(text: str, json_file: bool, python: bool) -> bool:
     return True
 
 
+def _same_keys(new: object, old: object) -> bool:
+    """Същите ключове и видове стойности навсякъде: сменени са само стойностите."""
+    if isinstance(old, dict):
+        return isinstance(new, dict) and new.keys() == old.keys() and all(_same_keys(new[k], old[k]) for k in old)
+    if isinstance(old, list):
+        return isinstance(new, list) and len(new) == len(old) and all(map(_same_keys, new, old))
+    return type(new) is type(old) or {type(new), type(old)} == {int, float}
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
@@ -1104,11 +1113,23 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         return source, new + ("\n" if source.endswith("\n") else "")
     if python and _whole_after_move(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
+    # „Преведи стойностите в msg.json“: сменен е всеки ред, ключовете — не (жив qwen3:4b,
+    # 2027-01-02: верният файл беше отказан три пъти и ходът спря).
+    if json_file:
+        try:
+            if _same_keys(json.loads(new), json.loads(source)):
+                return source, new + ("\n" if source.endswith("\n") else "")
+        except (ValueError, RecursionError):
+            pass
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
-    # Файл от един ред: сменен път в `print(open('report.txt').read())`, отказан два пъти (същият ден).
-    if len(was) == len(now) == 1 and was != now and difflib.SequenceMatcher(None, was[0], now[0]).ratio() > 0.6 \
-            and "..." not in new and "…" not in new and _parses(new, json_file, python):
+    # Ред срещу ред със същия брой: целият файл е, и когато е сменен първият. Файл от един ред —
+    # път в `print(open('report.txt').read())`, отказан два пъти (същият ден); страница от два —
+    # `class="active"` на първия, пет отказа до края на хода (жив qwen3:4b, 2027-01-02).
+    # За Python — само от един ред: половинчато преименуване също е ред срещу ред.
+    if len(was) == len(now) <= (1 if python else 60) and was != now and "..." not in new and "…" not in new and _parses(new, json_file, python) \
+            and all(a == b or b not in was and difflib.SequenceMatcher(None, a, b).ratio() > (0.6 if len(was) == 1 else 0.75)
+                    for a, b in zip(was, now, strict=True)):
         return source, new + ("\n" if source.endswith("\n") else "")
     # Един ред и към него още: `.gitignore` с „*.log“ и „build/“, отказан три пъти (същият ден).
     if len(was) == 1 and now.count(was[0]) == 1 and len(now) > 1 and "..." not in new and "…" not in new \

@@ -2410,6 +2410,10 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
         # „махни повторенията от names.txt“ — верният списък беше отказан).
         if not old_part.strip() and isinstance(whole := _whole_from_edit(path, new_part), tuple):
             return whole
+        # Новият текст и от двете страни на разделителя: „Anchor-ът не е намерен“, после 111 s
+        # обяснение защо не става, а правилото за s.css беше вярно (жив qwen3:4b, 2027-01-02).
+        if old_part.strip() and old_part.strip() == new_part.strip() and isinstance(whole := _whole_from_edit(path, new_part), tuple):
+            return whole
         # Интервали след разделителя са край на неговия ред, не ред от новия текст.
         new_part = re.sub(r"\A[ \t]+(?=\r?\n)", "", new_part)
         return _not_twice(path, old_part, new_part) or (old_part, new_part)
