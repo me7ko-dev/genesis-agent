@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
@@ -204,33 +203,107 @@ def best_hint(request: str, workspace: Path) -> list[str]:
     return [] if more is None else _ranked(name, rows, fit[0], values, top, count, more, what + where)
 
 
-def stat_hint(request: str, workspace: Path) -> list[str]:
-    """„Каква е общата сума на sum“, „обща и средна sum за Русе“ — точно числата, които се питат."""
-    name, said, mark, rows = _rows(request, workspace)
-    if not name or not re.match(r"\s*(?:колко|каква|какъв|какво|what|how\s+much)\b", said, re.IGNORECASE) or (only := _only(said, rows, mark)) is None:
-        return []
-    said, rows, where = only
-    if _HARD.search(said):
-        return []
+_PERCENT = re.compile(r"[,+]?\s*(?:\b(?:с|със|плюс|with|plus)\s+)?(?:\b(?:ддс|данък|vat|tax)\b\s*(?:от\s+|of\s+)?)?(?<![\d.,])(?P<p>\d{1,2}(?:[.,]\d+)?)\s*(?:%|процента)(?:\s*(?:ддс|данък|vat|tax|отгоре|надценка)\b)?", re.IGNORECASE)
+_GAP = re.compile(r"\b(?:разлика(?:та)?|difference)\b", re.IGNORECASE)
+_THEIR = re.compile(r"\b(?:им|тяхн\w*|техн\w*|their|that)\b", re.IGNORECASE)
+
+
+def _stats(said: str, mark: str, rows: list[list[str]]) -> tuple[int, list[str]] | None:
+    """(колона, какво се пита за нея); None — остана нещо неразбрано."""
     columns = [i for i in range(len(rows[0])) if all(_number(r[i], mark == ";") is not None for r in rows[1:])]
     # „общата сума на sum“: името на колоната е казано отделно от това, което се иска за нея.
     exact = [i for i in columns if re.search(rf"(?<!\w){re.escape(rows[0][i])}(?!\w)", said, re.IGNORECASE)]
     fit = exact or [i for i in columns if re.search(_named(rows[0][i]), said, re.IGNORECASE)]
-    if len(fit) != 1:
-        return []
+    if len(fit) != 1 or _HARD.search(said):
+        return None
     head = rows[0][fit[0]]
     left = re.sub(rf"(?<!\w){re.escape(head)}(?!\w)", " ", said, count=1, flags=re.IGNORECASE) if exact else said
     kinds = [(rx, kind) for rx, kind in _KINDS if rx.search(left)]
     for rx, _ in kinds:
         left = rx.sub(" ", left)
     left = re.sub(_named(head), " ", left, flags=re.IGNORECASE)
-    if not kinds or "," in left or re.search(r"\bи\b", left) and len(kinds) == 1 or _BEST.search(left) or _words(left):
-        return []
-    values = [v for r in rows[1:] if (v := _number(r[fit[0]], mark == ";")) is not None]
+    if not kinds or "," in left or re.search(r"\b(?:и|and)\b", left) and len(kinds) == 1 or _BEST.search(left) or _words(left):
+        return None
+    return fit[0], [kind for _, kind in kinds]
+
+
+def _told(rows: list[list[str]], mark: str, column: int, kinds: list[str]) -> dict[str, Decimal]:
+    values = [v for r in rows[1:] if (v := _number(r[column], mark == ";")) is not None]
     total = sum(values, Decimal(0))
-    what: dict[str, Callable[[], Decimal]] = {"сума": lambda: total, "средно": lambda: round(total / len(values), 4), "най-голямо": lambda: max(values), "най-малко": lambda: min(values)}
-    numbers = ", ".join(f"{kind}: {_shown(what[kind]())}" for _, kind in kinds)
-    return [f"Сметнато от Genesis: {head} в {name}{where} ({len(values)} {'ред' if len(values) == 1 else 'реда'}) — {numbers}. {WHOLE_ANSWER}"]
+    known = {"сума": total, "средно": round(total / len(values), 4), "най-голямо": max(values), "най-малко": min(values)}
+    return {kind: known[kind] for kind in kinds}
+
+
+def stat_hint(request: str, workspace: Path) -> list[str]:
+    """„Каква е общата сума на sum“, „… с ДДС 20%“, „разликата между най-голямата и най-малката“, „обща и средна sum
+    за Русе“ — точно числата, които се питат."""
+    name, said, mark, rows = _rows(request, workspace)
+    if not name or not re.match(r"\s*(?:колко|каква|какъв|какво|what|how\s+much)\b", said, re.IGNORECASE) or (only := _only(said, rows, mark)) is None:
+        return []
+    said, rows, where = only
+    more = _PERCENT.search(said)
+    if more:
+        said = said.replace(more[0], " ", 1)
+    gap = _GAP.search(said)
+    if gap:
+        said = re.sub(r"\b(?:между|between)\b", " ", said.replace(gap[0], " ", 1), flags=re.IGNORECASE)
+    if (asked := _stats(said, mark, rows)) is None:
+        return []
+    column, kinds = asked
+    if gap and (more or kinds != ["най-голямо", "най-малко"]) or more and (kinds != ["сума"] or not re.search(r"ддс|данък|vat|tax|отгоре|надценка|\+|плюс|plus", more[0], re.IGNORECASE)):
+        return []
+    told = _told(rows, mark, column, kinds)
+    numbers = ", ".join(f"{kind}: {_shown(v)}" for kind, v in told.items())
+    if gap:
+        numbers += f", разлика: {_shown(told['най-голямо'] - told['най-малко'])}"
+    if more:
+        percent = Decimal(more["p"].replace(",", "."))
+        numbers += f", с {_shown(percent)}% отгоре: {_shown(round(told['сума'] * (100 + percent) / 100, 2))}"
+    return [f"Сметнато от Genesis: {rows[0][column]} в {name}{where} ({len(rows) - 1} {'ред' if len(rows) == 2 else 'реда'}) — {numbers}. {WHOLE_ANSWER}"]
+
+
+def count_and_sum_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко клиента са от Варна и каква е сумата им?“ — на английски каза 32 и 1647 вместо 27 и 1479
+    (жив qwen3:4b, 2027-01-02)."""
+    name, whole, mark, rows = _rows(request, workspace)
+    parts = _TAIL.split(whole, maxsplit=1)
+    if not name or len(parts) != 2 or (only := _only(parts[0], rows, mark)) is None:
+        return []
+    said, rows, where = only
+    asked = _COUNT.fullmatch(said.strip() + " ")
+    if not asked or not _THINGS.fullmatch(asked["what"]) or _HARD.search(said) or _BEST.search(said) or _words(asked["rest"]) or any(rx.search(asked["rest"]) for rx, _ in _KINDS) \
+            or _values_in(parts[1], rows, mark) or (stats := _stats(_THEIR.sub(" ", parts[1]), mark, rows)) is None:
+        return []
+    numbers = ", ".join(f"{kind}: {_shown(v)}" for kind, v in _told(rows, mark, *stats).items())
+    return [f"Сметнато от Genesis: {len(rows) - 1} записа в {name}{where}; {rows[0][stats[0]]} — {numbers}. {WHOLE_ANSWER}"]
+
+
+_IS_THERE = re.compile(r"\s*(?:има\s+ли|съществува\s+ли)\s+(?:запис\s+|ред\s+)?(?P<what>(?:[^\W\d]+\s+)??)(?:(?:с\s+)?име(?:то)?\s+|на\s+име\s+|named\s+)?(?P<q>[`'\"„“”])?(?P<v>[^`'\"„“”]+?)(?(q)[`'\"“”])\s*(?:в|във|in)?\s*", re.IGNORECASE)
+
+
+def is_there_hint(request: str, workspace: Path) -> list[str]:
+    """„Има ли клиент Клиент99 в c.csv?“ → „Да, има… следователно не съществува“, 56 s (жив qwen3:4b, 2027-01-02)."""
+    name, said, _, rows = _rows(request, workspace)
+    asked = _IS_THERE.fullmatch(said) if name else None
+    if not asked:
+        return []
+    value, what = asked["v"].strip(), asked["what"].strip()
+    if not what and " " in value and value[0].islower():
+        what, _, value = value.partition(" ")
+    if what and not _THINGS.fullmatch(what) and not any(re.fullmatch(_named(h), what, re.IGNORECASE) for h in rows[0]):
+        return []
+    # „Има ли грешка“ и „Има ли Ана от Русе“ не са име на ред.
+    if not asked["q"] and (not re.search(r"^[^\W\d_a-zа-я]|\d", value) or any(_FILLER.fullmatch(w) or not re.match(r"[^\Wa-zа-я]", w) for w in value.split())):
+        return []
+    if value.isupper() and not asked["q"] and not re.search(r"\d", value) or value.lower() in (h.lower() for h in rows[0]):
+        return []                           # „Има ли ДДС“ пита за нещо, не за ред с това име
+    hits = [r for r in rows[1:] if any(c.lower() == value.lower() for c in r)]
+    if not hits:
+        if any(value.lower() in c.lower() for r in rows[1:] for c in r):
+            return []                       # част от по-дълга стойност: „Ана“ в „Ана Иванова“
+        return [f"Преброено от Genesis: не — в {name} няма {value} (0 от {len(rows) - 1} записа). {WHOLE_ANSWER}"]
+    about = f" {', '.join(f'{h}: {c or EMPTY}' for h, c in zip(rows[0], hits[0], strict=True))}." if len(hits) == 1 else ""
+    return [f"Преброено от Genesis: да — {value} е в {len(hits)} от {len(rows) - 1} записа в {name}.{about} {WHOLE_ANSWER}"]
 
 
 def cell_hint(request: str, workspace: Path) -> list[str]:
@@ -310,7 +383,7 @@ def groups_hint(request: str, workspace: Path) -> list[str]:
              f"Всички по {rows[0][by]}: {'; '.join(f'{g}: {_shown(round(v, 4))}' for g, v in order)}. {WHOLE_ANSWER}")]
 
 
-_HINTS = (count_hint, best_hint, stat_hint, cell_hint, groups_hint)
+_HINTS = (count_hint, best_hint, stat_hint, count_and_sum_hint, cell_hint, groups_hint, is_there_hint)
 
 
 def table_answer(request: str, workspace: Path) -> list[str]:
@@ -330,6 +403,8 @@ def _covered(fact: str, request: str, workspace: Path) -> bool:
         key = re.match(r"По колоната (\S+):", fact)
         said = _FILE.sub(" ", request)
         return key is not None and not _BEST.search(said) and not re.search(r"\d", said) and not [w for w in _words(re.sub(_named(key[1]), " ", said, flags=re.IGNORECASE)) if w.lower() != "ги"]
+    if fact.startswith(("не е безопасно: ", "по кода е безопасно: ")):
+        return True                                              # removal_hint иска цялата заявка
     if re.match(r"\w+ в \S+ (?:не )?се ползва", fact):
         said = re.sub(r"(?<![\w./\\-])[\w./-]*\w\.py\b", " ", request).strip().rstrip("?.! ")
         said = re.sub(rf"(?<!\w){re.escape(fact.split()[0])}(?!\w)", " ", said)
@@ -362,12 +437,43 @@ def _covered(fact: str, request: str, workspace: Path) -> bool:
         and not [w for w in _words(re.sub(r"\([^)]*\)", " ", said)) if not re.fullmatch(r"струват?", w, re.IGNORECASE)]
 
 
+_SHOW = re.compile(r"\s*(?:моля\s+)?(?:покажи|изведи|дай)\s+(?:ми\s+)?(?P<edge>първите|последните)\s+(?P<n>\d{1,2}|" + "|".join(_HOW_MANY) + r")\s+(?:реда|записа)\s+(?:от|на|в|във)\s+(?:файла\s+)?[`'\"„“]?(?P<f>[\w./-]*\w\.\w{1,5})[`'\"“”]?\s*[.!?]?\s*", re.IGNORECASE)
+
+
+def shown_rows(request: str, workspace: Path) -> str:
+    """„Покажи първите 5 реда от c.csv“ — самите редове, от файла; до 25 s, а броеше и заглавния ред (2027-01-02)."""
+    from genesis_agent import sandbox
+    asked = _SHOW.fullmatch(request or "")
+    count = (int(asked["n"]) if asked["n"].isdigit() else _HOW_MANY[asked["n"].lower()]) if asked else 0
+    if not asked or not 0 < count <= 50:
+        return ""
+    path = workspace / asked["f"]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return ""
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return ""
+    table = path.suffix.lower() in (".csv", ".tsv")
+    head, body = (lines[:1], lines[1:]) if table else ([], lines)
+    first = asked["edge"].lower() == "първите"
+    some = body[:count] if first else body[-count:]
+    shown = "\n".join(ln[:300] + ("…" if len(ln) > 300 else "") for ln in head + some)
+    if not some or "```" in shown or redact(shown) != shown:
+        return ""
+    what = f"{len(body)} {'записа, със заглавния ред' if table else 'реда'}"
+    said = f"Всички {len(body)} реда" if len(some) == len(body) else f"{'Първите' if first else 'Последните'} {len(some)} реда"
+    return f"{said} от {asked['f']} ({what}):\n```\n{shown}\n```"
+
+
 def whole_answer(hint: str, request: str, workspace: Path) -> str:
     """Сметнатото като отговор, когато въпросът е един и то го изчерпва; "" — отговаря моделът."""
+    if shown := shown_rows(request, workspace):
+        return shown
     plain = hint.strip()
     if not plain.startswith("(") or not plain.endswith(f"{WHOLE_ANSWER})") or plain.count(WHOLE_ANSWER) != 1 or "\n" in plain or plain.count(" от Genesis") > 1:
         return ""
-    if not re.search(r"[а-я]", _FILE.sub(" ", request or ""), re.IGNORECASE):
+    if not re.search(r"[а-я]", _FILE.sub(" ", request or ""), re.IGNORECASE) or re.match(r"\s*[a-z]+\s+[a-z]+\b", request, re.IGNORECASE):     # „How many … from Варна“
         return ""
     sure = plain[1:-1] in table_answer(request, workspace)
     fact = plain[1:-1].removesuffix(WHOLE_ANSWER).strip()
@@ -380,4 +486,4 @@ def whole_answer(hint: str, request: str, workspace: Path) -> str:
         listed = parts["rest"].split("; ")
         if len(listed) > 2:
             fact = parts["head"] + ":\n" + "\n".join(f"- {g}" for g in listed)
-    return fact[:1].upper() + fact[1:] if re.match(r"(?:в|за|най|по|с)\b", fact) else fact        # „b в util.py“ е име
+    return fact[:1].upper() + fact[1:] if re.match(r"(?:в|за|най|по|с|не|да)\b", fact) else fact        # „b в util.py“ е име

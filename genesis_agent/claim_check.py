@@ -1793,6 +1793,7 @@ def local_hint(request: str, workspace: Path) -> str:
         log_hint,
         marks_hint,
         product_hint,
+        removal_hint,
         sizes_hint,
         slowest_hint,
         status_hint,
@@ -1835,7 +1836,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + ([] if hints else column_hint(request or "", workspace)) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
-    callers = callers_hint(request or "", workspace)
+    callers = removal_hint(request or "", workspace) or callers_hint(request or "", workspace)
     hints += callers or one_function_hint(request or "", workspace) or js_hint(request or "", workspace)
     hints += (slowest_hint(request or "", workspace) or status_hint(request or "", workspace)) + (product_hint(request or "", workspace) or ([] if one else rows_hint(request or "", workspace)))
     hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)

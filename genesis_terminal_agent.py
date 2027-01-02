@@ -2173,7 +2173,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         if _direct is not None and (_shown := _direct.shown("")):
             ui.info(f"Заявката е ясна — записвам {_direct.name} направо, без да питам модела.")
             response, tool_calls = _shown, None
-        elif _facts and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input, Path(genesis_skills._WORKSPACE))):
+        elif os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input, Path(genesis_skills._WORKSPACE))):
             ui.info("Отговорът е сметнат от файла, без модела.")
             response, tool_calls, _direct = _answer, None, None
         else:

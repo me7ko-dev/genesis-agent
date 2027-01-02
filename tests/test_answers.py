@@ -37,7 +37,12 @@ def ws(tmp_path, monkeypatch):
     ("Каква е средната sum на клиентите от Русе в c.csv?", "sum в c.csv за city Русе (26 реда) — средно: 49.5385."), ("Кой клиент от Варна има най-голяма sum в c.csv?", "за city Варна в c.csv е Клиент19 — sum: 97."),
     ("Кои са трите най-скъпи стоки в items.json?", "(price) са:\n- Стока 39: 39\n- Стока 38: 38\n- Стока 37: 37"), ("Кои градове има в c.csv?", "3 различни city в c.csv: Варна, Пловдив, Русе."),
     ("Кой град има най-много клиенти в c.csv?", "Най-много записа в c.csv — Варна, Пловдив (по 27)."), ("Кой град има най-голяма обща sum в c.csv?", "Най-голям сбор на sum в c.csv — Варна (1479)."),
-    ("Колко процента от клиентите в c.csv са от Русе?", "32.5% — 26 от 80 записа в c.csv са с city Русе."), ("Колко клиента са от Варна и имат sum под 20 в c.csv?", "4 от 80 реда в c.csv")])
+    ("Колко процента от клиентите в c.csv са от Русе?", "32.5% — 26 от 80 записа в c.csv са с city Русе."), ("Колко клиента са от Варна и имат sum под 20 в c.csv?", "4 от 80 реда в c.csv"),
+    ("Каква е сумата на sum в c.csv с ДДС 20%?", "сума: 4033, с 20% отгоре: 4839.6."), ("Каква е разликата между най-голямата и най-малката sum в c.csv?", "най-голямо: 100, най-малко: 1, разлика: 99."),
+    ("Колко клиента са от Варна и каква е сумата им в c.csv?", "27 записа в c.csv за city Варна; sum — сума: 1479."), ("Има ли клиент Клиент99 в c.csv?", "Не — в c.csv няма Клиент99 (0 от 80 записа)."),
+    ("Има ли клиент Клиент7 в c.csv?", "Да — Клиент7 е в 1 от 80 записа в c.csv. name: Клиент7, city: Варна, sum: 57"), ("Покажи първите 2 реда от c.csv", f"```\nname,city,sum,date\n{ROWS[0]}\n{ROWS[1]}\n```"),
+    ("Кой ползва b в util.py и безопасно ли е да го махна?", "Не е безопасно: b (util.py ред 5) се ползва на 1 място — util.py ред 2: return b()."),
+    ("Мога ли да изтрия функцията a в util.py?", "По кода е безопасно: a (util.py ред 1) не се ползва никъде другаде")])
 def test_the_answer_is_known(ws, monkeypatch, capsys, ask, said):
     from genesis_agent import headless
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
@@ -51,9 +56,10 @@ def test_the_answer_is_known(ws, monkeypatch, capsys, ask, said):
 @pytest.mark.parametrize("ask", [
     "Кой е най-скъпият в items.json и защо?", "Колко е общо sum на Ана в c.csv?", "Каква е медианата на sum в c.csv?", "Колко неплатени поръчки има в c.csv?", "Колко клиента има без Русе в c.csv?", "Колко различни клиента има в c.csv?",
     "How many clients are there in c.csv?", "Колко клиента има в c.csv? Напиши го в a.txt.", "Колко клиента има в c.csv и кои са от Русе?", "Напиши скрипт, който брои колко клиента има в c.csv", "Обясни сумата на sum в c.csv",
-    "Каква е сумата по месеци и по градове в c.csv?", "Коя е най-голямата sum в c.csv за всеки град?", "Кой ползва b в util.py и безопасно ли е да го махна?", "Какво има в c.csv за Русе?", "Какво ще стане със сумата на sum в c.csv, ако махна Клиент3?",
+    "Каква е сумата по месеци и по градове в c.csv?", "Коя е най-голямата sum в c.csv за всеки град?", "Какво има в c.csv за Русе?", "Какво ще стане със сумата на sum в c.csv, ако махна Клиент3?",
     "Кой е най-евтиният продукт с наличност в items.json?", "Кой град има най-голяма sum в c.csv?", "Каква е sum на Клиент7 спрямо средната в c.csv?", "Каква беше sum на Клиент7 в c.csv миналата година?", "Колко е общата sum за Русе и Варна в c.csv?",
-    "Каква е разликата между най-голямата и най-малката sum в c.csv?", "Кой е вторият най-скъп продукт в items.json?", "Колко клиента от Русе са платили в c.csv?", "Каква е сумата на sum в c.csv с ДДС?", "Кой клиент извън Русе има най-голяма sum в c.csv?"])
+    "Каква е разликата между най-голямата и средната sum в c.csv?", "Кой е вторият най-скъп продукт в items.json?", "Колко клиента от Русе са платили в c.csv?", "Каква е сумата на sum в c.csv с ДДС?", "Каква е сумата на sum в c.csv без ДДС 20%?", "Каква е сумата на sum в c.csv с 10% отстъпка?", "How many clients are from Варна in c.csv and what is their total sum?",
+    "Има ли Клиент7 от Варна в c.csv?", "Има ли Клиент в c.csv?", "Има ли грешка в c.csv?", "Има ли ДДС в c.csv?", "Мога ли да изтриеш b?", "Покажи първите 2 реда от c.csv и ги сортирай", "Кой клиент извън Русе има най-голяма sum в c.csv?"])
 def test_other_questions_go_to_the_model(ws, ask):
     assert not whole_answer(local_hint(ask, ws), ask, ws)
 
@@ -66,8 +72,29 @@ def test_a_client_with_many_rows_is_not_guessed(ws):
 
 
 def test_half_an_answer_is_not_called_whole(ws):
-    hint = local_hint("Кой ползва b в util.py и безопасно ли е да го махна?", ws)
+    hint = local_hint("Кой ползва b в util.py и защо?", ws)
     assert "се ползва от: a (ред 2)" in hint and "целият отговор" not in hint and "останалото" in hint
+
+
+def test_english_gets_the_numbers_too(ws):
+    """На английски каза 32 и 1647 вместо 27 и 1479 (жив qwen3:4b, 2027-01-02)."""
+    hint = local_hint("How many clients are from Варна in c.csv and what is their total sum?", ws)
+    assert "27 записа" in hint and "сума: 1479" in hint
+
+
+@pytest.mark.parametrize("extra, safe", [
+    ("from util import b\n", False), ("import util\nutil.b()\n", False), ("x = 1\n", True), ("getattr(m, 'b')\n", None), ("class K:\n    def b(self): ...\n", None), ("def broken(:\n", None), ("def g(b):\n    return b\n", None), ("b = 3\nprint(b)\n", None)])
+def test_removal_looks_in_the_whole_project(ws, extra, safe):
+    (ws / "util.py").write_text("def a():\n    return 1\n\n\ndef b(n):\n    return n and b(n - 1)\n", encoding="utf-8")
+    (ws / "other.py").write_text(extra, encoding="utf-8")
+    hint = local_hint("Безопасно ли е да махна b от util.py?", ws)
+    assert ("не е безопасно" in hint, "по кода е безопасно" in hint) == (safe is False, safe is True), hint
+
+
+def test_rows_with_secrets_are_not_shown(ws):
+    (ws / ".env").write_text("A=1\nB=2\n", encoding="utf-8")
+    (ws / "a.log").write_text("token sk-ant-api03-" + "a1B2" * 12 + "\n", encoding="utf-8")
+    assert not whole_answer("", "Покажи първите 2 реда от .env", ws) and not whole_answer("", "Покажи първите 2 реда от a.log", ws) and not whole_answer("", "Покажи първите 2 реда от ../a.log", ws)
 
 
 def test_the_number_is_still_checked_when_the_model_answers(ws):

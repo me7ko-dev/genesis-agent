@@ -338,6 +338,55 @@ def callers_hint(request: str, workspace: Path) -> list[str]:
 _BIGGEST = frozenset({"max", "min", "sorted", "sort", "nlargest", "nsmallest"})
 
 
+_REMOVE_ASK = re.compile(r"\s*(?:(?:кой|какво|кои|къде)\s+(?:функции\s+)?(?:се\s+)?(?:(?:из)?ползва\w*|(?:из)?вика\w*)\s+(?P<a>[A-Za-z_]\w*)(?:\(\))?(?:\s+(?:в|във|от)\s+[\w./-]+\.py)?\s*(?:,\s*и|,|и)\s+)?"
+                         r"(?:безопасно\s+ли\s+е\s+да|мога\s+ли(?:\s+спокойно)?\s+да|ще\s+(?:се\s+)?(?:счупи|гръмне)\s+ли\s+нещо,?\s+ако)\s+(?:(?:го|я)\s+)?(?:махна|изтрия|премахна)"
+                         r"(?:\s+(?:функцията\s+|класа\s+)?[`'\"]?(?P<b>[A-Za-z_]\w*)(?:\(\))?[`'\"]?)?(?:\s+(?:в|във|от)\s+[\w./-]+\.py)?\s*\??\s*", re.IGNORECASE)
+
+
+def removal_hint(request: str, workspace: Path) -> list[str]:
+    """„Безопасно ли е да махна b?“ → „Да, безопасно е“, а a() го вика и гърми (жив qwen3:4b, 2027-01-02)."""
+    from genesis_agent.notifier import redact
+    from genesis_skills import _few_files
+    asked = _REMOVE_ASK.fullmatch(request or "")
+    if not asked or not (asked["a"] or asked["b"]) or asked["a"] and asked["b"] and asked["a"] != asked["b"]:
+        return []
+    name = asked["b"] or asked["a"]
+    files = [f for f in _few_files(workspace, 200).split(", ") if f.endswith(".py")]
+    made: list[tuple[str, ast.stmt]] = []
+    found: list[str] = []
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for f in files:
+        try:
+            if (workspace / f).stat().st_size > 1_000_000:
+                return []
+            text = (workspace / f).read_text(encoding="utf-8")
+            tree = ast.parse(text)
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return []                       # непълен отговор е по-лош от никакъв
+        rows = text.splitlines()
+        own = [n for n in tree.body if isinstance(n, defs) and n.name == name]
+        made += [(f, n) for n in own]
+        # Рекурсията вътре в самата функция си отива с нея.
+        inside = {id(x) for n in own for x in ast.walk(n)}
+        at = set()
+        for n in ast.walk(tree):
+            if id(n) in inside:
+                continue
+            if isinstance(n, ast.Constant) and n.value == name or isinstance(n, defs) and n.name == name \
+                    or isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load) or isinstance(n, ast.arg) and n.arg == name:
+                return []                   # getattr(x, "b"), __all__, метод или променлива със същото име: не се знае
+            if isinstance(n, ast.Name) and n.id == name or isinstance(n, ast.Attribute) and n.attr == name or isinstance(n, ast.ImportFrom) and any(a.name == name for a in n.names):
+                at.add(n.lineno)
+        found += [f"{f} ред {i}: {redact(rows[i - 1].strip())[:100]}" for i in sorted(at)]
+    if len(made) != 1 or len(files) >= 200 or made[0][1].decorator_list or re.match(r"test|main$|__", name):  # type: ignore[attr-defined]
+        return []
+    where = f"{name} ({made[0][0]} ред {made[0][1].lineno})"
+    if found:
+        more = f" и още {len(found) - 12}" if len(found) > 12 else ""
+        return [f"Сметнато от Genesis: не е безопасно: {where} се ползва на {len(found)} {'място' if len(found) == 1 else 'места'} — {'; '.join(found[:12])}{more}. Махне ли се, там ще гръмне; първо смени тези редове. {WHOLE_ANSWER}"]
+    return [f"Сметнато от Genesis: по кода е безопасно: {where} не се ползва никъде другаде в {len(files)} .py файла. Ползване извън проекта не се вижда оттук. {WHOLE_ANSWER}"]
+
+
 def text_numbers_hint(request: str, workspace: Path) -> list[str]:
     """Числа от CSV, сравнени като текст ('90' > '1200').
 
