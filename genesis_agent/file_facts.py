@@ -607,7 +607,7 @@ def missing_numbers(hint: str, reply: str) -> str:
     if not fact:
         return ""
     told = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", reply)
-    wanted = re.findall(r": (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
+    wanted = re.findall(r"(?::| е) (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно| \(\d+ реда\)| —)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
     # Изброил е и 17-те стоки, без да каже „17“: това е отговорът на „кои“ (жив qwen3:4b, 2027-01-02).
     listed = fact[0].partition("отговарят на условието: ")[2].rstrip(". ").split(", ")
     if listed != [""] and all(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", reply) for name in listed):

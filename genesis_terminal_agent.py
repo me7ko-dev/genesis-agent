@@ -143,6 +143,7 @@ except Exception:
 from genesis_agent import claim_check, math_check
 from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
+from genesis_agent.answers import whole_answer
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
 from genesis_agent.code_check import CrashCheck as _CrashCheck
 from genesis_agent.code_check import MismatchCheck as _MismatchCheck
@@ -2172,6 +2173,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         if _direct is not None and (_shown := _direct.shown("")):
             ui.info(f"Заявката е ясна — записвам {_direct.name} направо, без да питам модела.")
             response, tool_calls = _shown, None
+        elif _facts and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input)):
+            ui.info("Отговорът е сметнат от файла, без модела.")
+            response, tool_calls, _direct = _answer, None, None
         else:
             _direct = None
             with ui.thinking("Genesis мисли...", "dots2"):

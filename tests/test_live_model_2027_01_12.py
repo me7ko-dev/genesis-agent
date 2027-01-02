@@ -83,8 +83,8 @@ SALES = "date,amount,city\n" + "".join(f"2026-12-{d:02d},{d * 37 % 113 + 0.5},{'
 
 
 @pytest.mark.parametrize("request_text, hint", [
-    ("Каква е общата сума на amount в sales.csv?", "(30 числа): сума 1965, средно 65.5, най-малко 19.5, най-голямо 111.5"),
-    ("What is the average amount in sales.csv?", "средно 65.5"), ("Колко е средната цена в bg.csv?", "средно 7.5"),
+    ("Каква е общата сума на amount в sales.csv?", "сумата на amount в sales.csv е 1965 (30 реда)"),
+    ("What is the average amount in sales.csv?", "средното на amount в sales.csv е 65.5 (30 реда)"), ("Колко е средната цена в bg.csv?", "средно 7.5"),
     ("Каква е сумата на цена в bg.csv?", "(2 числа, 1 празни): сума 15, средно 7.5"),
     ("Каква е сумата на amount за Русе в sales.csv?", "само при търсените редове (15 от 30 реда в sales.csv): сума 987.5,"), ("Сума на amount над 50 в sales.csv", ""),
     ("Каква е сумата на city в sales.csv?", ""), ("Сумата на amount по city в sales.csv", "по city (30 реда): Русе: 987.5; Варна: 977.5."),

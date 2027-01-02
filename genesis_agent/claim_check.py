@@ -1781,6 +1781,7 @@ def local_hint(request: str, workspace: Path) -> str:
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
+    from genesis_agent.answers import count_hint, most_hint, stat_hint
     from genesis_agent.commit_check import asks_commit
     from genesis_agent.file_check import common_hint
     from genesis_agent.file_facts import (
@@ -1803,7 +1804,8 @@ def local_hint(request: str, workspace: Path) -> str:
     from genesis_agent.overview import overview_hint
     from genesis_agent.table_check import new_row_hint, rows_hint, twice_hint
     from genesis_agent.text_check import one_function_hint
-    hints = overview_hint(request or "", workspace) + common_hint(request or "", workspace)
+    hints = overview_hint(request or "", workspace) + common_hint(request or "", workspace) + count_hint(request or "", workspace)
+    hints += (one := most_hint(request or "", workspace) or stat_hint(request or "", workspace))
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
         about = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != name and (workspace / f).is_file()]
@@ -1829,7 +1831,7 @@ def local_hint(request: str, workspace: Path) -> str:
             hints.append(f"Файловете са: {few}. Прочети всеки с READ_FILE, преди да кажеш какво прави; не гадай по името.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
-    hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
+    hints += _count_hint(request or "", workspace) + ([] if one or hints else column_hint(request or "", workspace)) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
     callers = callers_hint(request or "", workspace)
