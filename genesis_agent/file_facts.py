@@ -17,7 +17,9 @@ _PART = re.compile(r"\b(?:за(?!\s+(?:цял|всички))|само|къдет
                    r"only|where|for|above|below|over|under|between|after|before|without|each|every|per|by|first|last)\b", re.IGNORECASE)
 # „Кой е под нея“ не е условие кои редове да се броят, а въпрос за самите редове.
 _SIDE = re.compile(r"\b(?:(?P<low>под|below|under)|(?P<high>над|above|over))\s+(?:нея|него|това|средн\w*|it|that|(?:the\s+)?(?:average|mean))\b", re.IGNORECASE)
-_NOT_A_VALUE = re.compile(r"(?:.*[ _])?(?:id|no|nr|№|номер|year|година|date|дата|phone|телефон|zip|code|код)", re.IGNORECASE)
+_NOT_A_VALUE = re.compile(r"(?:.*[ _])?(?:id|no|nr|№|номер|year|година|date|дата|day|ден|month|месец|week|седмица|phone|телефон|zip|code|код)", re.IGNORECASE)
+_EDGE = re.compile(r"\b(?:(?P<low>най-(?:малк|ниск|евтин|слаб|млад)\w*|минимал\w*|min(?:imum)?|lowest|smallest|least|cheapest)"
+                   r"|най-(?:голям|висок|скъп|добр|стар|много)\w*|максимал\w*|max(?:imum)?|highest|largest|biggest|most)\b", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(?:напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
@@ -82,9 +84,13 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         return []
     said = [i for i, name in enumerate(rows[0]) if name.strip()
             and re.search(rf"(?<!\w){re.escape(name.strip())}(?!\w)", asked, re.IGNORECASE)]
+    if len(said) > 1:                               # Which day has the lowest sum?
+        said = [i for i in said if not _NOT_A_VALUE.fullmatch(rows[0][i].strip())] or said
     if not said:
         # „средната оценка“, а колоната е grade: единствената с числа (жив qwen3:4b, 2027-01-01).
         said = [i for i in range(len(rows[0])) if all(_number(r[i], mark == ";") is not None for r in rows[1:])]
+        # day,sum: и двете са числа, но денят не се сумира (жив qwen3:4b, 2027-01-02).
+        said = [i for i in said if not _NOT_A_VALUE.fullmatch(rows[0][i].strip())] if len(said) > 1 else said
         if len(said) == 1 and (_NOT_A_VALUE.fullmatch(rows[0][said[0]].strip()) or _number(rows[0][said[0]], mark == ";") is not None):
             return []
     if len(said) != 1:
@@ -101,6 +107,12 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         picked = [f"{r[0].strip()} ({r[said[0]].strip()})" for r in rows[1:] if (v := _number(r[said[0]], mark == ";")) is not None
                   and (v * len(values) < total if side["low"] else v * len(values) > total)]
         near = f"; {'под' if side['low'] else 'над'} средното: {', '.join(picked) or 'няма'}" if len(picked) <= 20 else ""
+    # „В кой ден е най-голям?“ — стойността не стига: каза ден 37, а бяха 7 и 57 (същата проба).
+    edge = ""
+    if said[0] != 0 and (most := _EDGE.search(asked)):
+        top = min(values) if most["low"] else max(values)
+        who = [r[0].strip() for r in rows[1:] if _number(r[said[0]], mark == ";") == top]
+        edge = f"; {'най-малкото' if most['low'] else 'най-голямото'} е при {rows[0][0].strip()} {', '.join(who)}" if len(who) <= 10 else ""
     return [f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} ({len(values)} числа"
             + (f", {empty} празни" if empty else "") + f"): сума {_shown(total)}, средно {_shown(mean)}, "
-            f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}{near}."]
+            f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}{edge}{near}."]

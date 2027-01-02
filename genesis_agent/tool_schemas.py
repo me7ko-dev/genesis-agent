@@ -1123,9 +1123,13 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
             pass
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
-    # Файл от един ред: сменен път в `print(open('report.txt').read())`, отказан два пъти (същият ден).
-    if len(was) == len(now) == 1 and was != now and difflib.SequenceMatcher(None, was[0], now[0]).ratio() > 0.6 \
-            and "..." not in new and "…" not in new and _parses(new, json_file, python):
+    # Ред срещу ред със същия брой: целият файл е, и когато е сменен първият. Файл от един ред —
+    # път в `print(open('report.txt').read())`, отказан два пъти (същият ден); страница от два —
+    # `class="active"` на първия, пет отказа до края на хода (жив qwen3:4b, 2027-01-02).
+    # За Python — само от един ред: половинчато преименуване също е ред срещу ред.
+    if len(was) == len(now) <= (1 if python else 60) and was != now and "..." not in new and "…" not in new and _parses(new, json_file, python) \
+            and all(a == b or b not in was and difflib.SequenceMatcher(None, a, b).ratio() > (0.6 if len(was) == 1 else 0.75)
+                    for a, b in zip(was, now, strict=True)):
         return source, new + ("\n" if source.endswith("\n") else "")
     # Един ред и към него още: `.gitignore` с „*.log“ и „build/“, отказан три пъти (същият ден).
     if len(was) == 1 and now.count(was[0]) == 1 and len(now) > 1 and "..." not in new and "…" not in new \

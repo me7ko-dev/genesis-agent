@@ -1664,6 +1664,20 @@ def _mutable_hint(request: str, workspace: Path) -> list[str]:
              f"Сложи {arg}=None, а като първи редове във функцията: if {arg} is None: {arg} = {value}.")]
 
 
+# „X в f.py приема 'a@'. Поправи я.“ — оплакване; „Нека X приема 'a@'“ и „трябва да приема“ — желание.
+_ACCEPTS_RE = re.compile(r"(?:^|[.!?]\s+)(?:функцията\s+|the\s+function\s+)?(?P<f>[A-Za-z_]\w*)(?:\(\))?\s+(?:в|във|in|from)\s+[\w./-]+\.py\s+"
+                         r"(?:приема|пропуска|accepts|allows)\s+(?P<what>[^\n]*?['\"„“`»”])[.;!]\s+"
+                         r"(?:направи|поправи|оправи|make|fix)\b(?!\s+(?:документац|docs|теста|тестовете|the\s+(?:docs|tests?)))", re.IGNORECASE)
+
+
+def _accepts_hint(request: str) -> list[str]:
+    """Жив qwen3:4b, 2027-01-02: „valid_email приема 'a@'. Направи проверката истинска“ разбра
+    наопаки — добави `if s.startswith('a@'): return True` и тест, че трябва да е така."""
+    if not (m := _ACCEPTS_RE.search(request)):
+        return []
+    return [f"Това, че {m['f']} приема {m['what'].strip()}, е грешката: след поправката трябва да отхвърля точно тези и подобните им."]
+
+
 _DARK_RE = re.compile(r"\b(?:тъмн\w+|тъмен)\s+(?:тема|режим|вариант)\b|\bdark\s+(?:mode|theme)\b", re.IGNORECASE)
 
 
@@ -1704,7 +1718,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
-    hints += _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
+    hints += _accepts_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
