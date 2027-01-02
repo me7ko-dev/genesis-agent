@@ -2356,7 +2356,8 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
             return f"Точно това вече е във файла — нищо не е сменено{before}."
         return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
                 f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
-    if body.strip().count("\n") and (at := f"\n{source}\n".find(f"\n{body.strip(chr(10)).rstrip()}\n")) >= 0:
+    # Черта може да е бил разделителят на самия модел: тогава не е „вече там“, а неясно.
+    if body.strip().count("\n") and not re.search(r"^[=\-]{3,}\s*$", body, re.MULTILINE) and (at := f"\n{source}\n".find(f"\n{body.strip(chr(10)).rstrip()}\n")) >= 0:
         # Добавена функция, пратена пак, за да „махне“ старата до нея: „липсва разделителят“, пак
         # същото (жив qwen3:4b, 2027-01-02). Редовете са там; другото се маха изрично.
         line = f"\n{source}"[:at + 1].count("\n")

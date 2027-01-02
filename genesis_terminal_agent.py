@@ -155,7 +155,9 @@ from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
+from genesis_agent.file_facts import missing_numbers
 from genesis_agent.list_check import CHECKS as _LIST_CHECKS
+from genesis_agent.list_check import FACT_WARNING as _FACT_WARNING
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.paths import (
     CONFIG_PATH,
@@ -2055,8 +2057,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         content = f"{content}\n\n{notes}"
         ui.info(f"📒 от наръчника: {', '.join(note_names)}")
     content += extra
+    _facts, _fact_asked = "", False
     if genesis_skills and os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        content += claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
+        _facts = claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
+        content += _facts
     # Без таван до края на хода: deque(maxlen) изхвърляше посред задачата
     # системния промпт и самата заявка (виж agent_core.bounded_history).
     limit = getattr(messages, "maxlen", None)
@@ -2513,10 +2517,20 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Правя комита…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                if _facts and not _fact_asked and (_fact := missing_numbers(_facts, response)):
+                    # Едно кратко питане (7 s) вместо грешен отговор: „сумата по месеци е 26“ (2027-01-02).
+                    _fact_asked = True
+                    ui.warn("В отговора липсват сметнатите числа — питам го пак.")
+                    messages.append({"role": "system", "content": f"[Система]: В отговора липсват сметнатите числа. {_fact} Отговори с всички тях, без да смяташ."})
+                    with ui.thinking("Довършвам отговора…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
                 for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _unchanged.warning(response),
                                                      *(c.warning() for c in _lists), _trial.still()):
                     if _line:
                         ui.warn(_line)
+                if _facts and (_fact := missing_numbers(_facts, response)):
+                    ui.warn(f"{_FACT_WARNING}: {_fact}")
                 if not _planning and _commit.missing(response):
                     ui.warn(f"{_COMMIT_WARNING}: промените още не са записани в git.")
                 _red_rc = claim_check.green_claim_after_red(_unsupported, _executed)

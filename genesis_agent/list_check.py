@@ -53,10 +53,11 @@ REQUIRED_WARNING = "⚠ Полетата не са задължителни"
 DELETE_WARNING = "⚠ Файловете не са изтрити"
 ARGV_WARNING = "⚠ Команда от заявката не тръгва"
 CSV_JSON_WARNING = "⚠ JSON файлът не е като таблицата"
+FACT_WARNING = "⚠ Отговорът не е това, което Genesis сметна"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"

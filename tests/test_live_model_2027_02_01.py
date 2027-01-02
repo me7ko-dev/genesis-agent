@@ -7,6 +7,7 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
+from genesis_agent.file_facts import missing_numbers
 from genesis_agent.list_check import CsvJsonCheck
 
 GREAT = "def great(name):\n    return f'Здравей, {name}'\n"
@@ -89,3 +90,60 @@ def test_a_block_closed_with_a_slash(ws):
     gs.parse_and_execute_tools("[WRITE_FILE: b.txt]таг [/WRITE_FILE] в текста\n[END_WRITE]")
     assert "[/WRITE_FILE] в текста" in (ws / "b.txt").read_text(encoding="utf-8")
     assert gs.unfinished_block("[WRITE_FILE: a.txt]едно") == "WRITE_FILE"
+
+
+MONTHS = "date,client,sum\n" + "".join(f"2026-{i % 3 + 1:02d}-{i % 27 + 1:02d},{'Ана' if i % 2 else 'Боян'},{i}\n" for i in range(1, 61))
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Каква е сумата по месеци в d.csv?", "по месеци (60 реда): 2026-01: 630; 2026-02: 590; 2026-03: 610."),
+    ("What is the total sum per month in d.csv?", "2026-02: 590"), ("Сума по клиенти в d.csv", ""),
+    ("Каква е сумата за всеки client в d.csv?", "по client (60 реда): Ана: 900; Боян: 930"), ("Средната sum по client в d.csv", "Ана: 900 (средно 30 от 30 реда)")])
+def test_the_sums_of_groups(ws, ask, said):
+    (ws / "d.csv").write_text(MONTHS, encoding="utf-8")
+    assert said in local_hint(ask, ws)
+
+
+@pytest.mark.parametrize("ask", ["Каква е сумата по месеци в d.csv за Ана?", "Сумата по месеци в d.csv над 10", "Напиши скрипт за сумата по месеци в d.csv"])
+def test_groups_with_a_condition(ws, ask):
+    (ws / "d.csv").write_text(MONTHS, encoding="utf-8")
+    assert "по месеци (" not in local_hint(ask, ws)
+
+
+def test_the_last_commit_is_shown(ws):
+    (ws / ".git").mkdir()
+    assert "git show" in local_hint("Какво се промени в последния комит?", ws)
+    assert "git show" not in local_hint("Какво съм променил?", ws)
+
+
+@pytest.mark.parametrize("ask, reply, lost", [
+    ("Каква е сумата по месеци в d.csv?", "Януари 630, февруари 590, март 610.", False), ("Каква е сумата по месеци в d.csv?", "Януари 330, февруари 470, март 480.", True),
+    ("Каква е сумата по месеци в d.csv?", "Кой месец?", False), ("Колко Ана реда има в d.csv и кой е последният?", "Не са 42.", False),
+    ("Какво има в d.csv?", "Таблица.", False)])
+def test_an_answer_that_was_calculated_again(ws, ask, reply, lost):
+    (ws / "d.csv").write_text(MONTHS, encoding="utf-8")
+    assert ("2026-01: 630" in missing_numbers(local_hint(ask, ws), reply)) is lost
+
+
+def test_big_numbers_may_be_spaced(ws):
+    (ws / "d.csv").write_text("date,sum\n2026-01-01,12000.5\n2026-01-02,1\n2026-02-01,5\n", encoding="utf-8")
+    hint = local_hint("Сумата по месеци в d.csv", ws)
+    assert not missing_numbers(hint, "Януари: 12 001,5 лв., февруари: 5 лв.") and missing_numbers(hint, "Януари: 12 001,5, февруари: 50")
+
+
+@pytest.mark.parametrize("again, ok", [("2026-01: 630, 2026-02: 590, 2026-03: 610", True), ("Общо 1830.", False)])
+def test_the_model_is_asked_once_for_the_missing_numbers(ws, monkeypatch, capsys, again, ok):
+    import genesis_terminal_agent as gta
+    from genesis_agent import headless
+    (ws / "d.csv").write_text(MONTHS, encoding="utf-8")
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    replies, asked = ["Сумата е 1830."], []
+
+    def ask(messages, tools=None):
+        asked.append(str(messages[-1]["content"]))
+        return (replies.pop(0) if replies else again), None
+    monkeypatch.setattr(gta, "ask_genesis", ask)
+    rc = headless.run(["Каква е сумата по месеци в d.csv?", "--output-format", "json"])
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert sum("липсват сметнатите числа" in a for a in asked) == 1 and out["result"] == again
+    assert (rc == 0, out["ok"]) == (ok, ok), out["warnings"]
