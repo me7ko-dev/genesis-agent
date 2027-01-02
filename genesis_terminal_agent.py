@@ -155,6 +155,7 @@ from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
+from genesis_agent.file_check import FILE_CHECKS as _FILE_CHECKS
 from genesis_agent.file_facts import missing_numbers
 from genesis_agent.item_check import JsonItemCheck as _JsonItemCheck
 from genesis_agent.item_check import brief_page
@@ -183,7 +184,7 @@ from genesis_agent.text_check import brief_code
 from genesis_agent.tool_schemas import load_tool_arguments
 from genesis_agent.unchanged_check import UnchangedCheck as _UnchangedCheck
 
-_KNOWN_CHECKS = (*_TEXT_CHECKS, _JsonItemCheck, *_LINE_CHECKS, _PartsCheck)
+_KNOWN_CHECKS = (*_TEXT_CHECKS, _JsonItemCheck, *_LINE_CHECKS, *_FILE_CHECKS, _PartsCheck)
 
 # load_config проверява и формата (одит 2026-10-22): `workspace: ~/proj` вместо
 # `workspace:` + `path:` убиваше чата по-долу с AttributeError и стектрейс.

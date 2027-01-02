@@ -158,7 +158,9 @@ class KnownFileCheck(_ListCheck):
         """Какво остава в историята от записа на Genesis: целият файл моделът го четеше пак (63 s)."""
         if not self._taken or len(self._want) <= self.small or not reply.startswith(f"[WRITE_FILE: {self.name}]"):
             return reply
-        return f"Genesis записва {self.name} с готовото съдържание ({len(self._want)} реда)."
+        # Без фактите допълваше от себе си: „порт 9000, хост 0.0.0.0“, а хост такъв няма (жив qwen3:4b, 2027-01-02).
+        fact = self.what.format(rows=len(self._want) - 1, source=" и ".join(self._sources), target=self.name)
+        return f"Genesis записва {self.name} с готовото съдържание ({len(self._want)} реда). {fact}"
 
     def _fine(self, now: list[str], want: list[str]) -> bool:
         return now == want
