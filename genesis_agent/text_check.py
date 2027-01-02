@@ -10,7 +10,12 @@ import re
 from pathlib import Path
 
 from genesis_agent.list_check import TEXT_WARNING
-from genesis_agent.table_check import TABLE_CHECKS, KnownFileCheck, _unseen
+from genesis_agent.table_check import (
+    TABLE_CHECKS,
+    KnownFileCheck,
+    _unseen,
+    new_row_hint,
+)
 
 _LONG = 40
 _PLAIN = {".md", ".txt", ".html", ".htm", ".csv", ".rst"}
@@ -293,6 +298,13 @@ def brief_code(request: str, result: str, workspace: Path) -> str:
     head, _, body = result.partition("\n")
     names = list(dict.fromkeys(_CODE_FILE.findall(request)))
     rows = body.splitlines()
+    if head.startswith("[READ_FILE") and "|" not in head and len(rows) > 12 and (row := new_row_hint(request, workspace)):
+        # „Не го чети“ не стигна: прочете го и преписа 80 реда заради един (2027-01-02).
+        table = next((n for n in re.findall(r"[\w./-]*\w\.[ct]sv\b", request, re.IGNORECASE) if n in head), "")
+        if not table:
+            return result
+        _unseen(workspace, [table])
+        return "\n".join([head, *rows[:3], f"… (още {len(rows) - 5} реда)", *rows[-2:], row[0]])
     if not head.startswith("[READ_FILE") or len(names) != 1 or names[0] not in head or "|" in head or len(rows) < _LONG_CODE \
             or not (hint := one_function_hint(request, workspace)):
         return result

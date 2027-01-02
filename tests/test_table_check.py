@@ -284,6 +284,13 @@ def test_only_the_new_row_is_sent(ws, monkeypatch, capsys):
     assert rc == 0 and out["ok"] and _lines(ws) == [HEAD, *ROWS, "Клиент81,София,55"] and "не го преписвай" in asked[0], out["warnings"]
 
 
+def test_a_table_read_for_one_new_row_comes_short(ws, monkeypatch, capsys):
+    """Прочете я въпреки „не я чети“ и преписа и 80-те реда, над 200 s (жив qwen3:4b, 2027-01-02)."""
+    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv клиент Клиент81 от София със sum 55.", _replies("[READ_FILE: c.csv]", NEW, "Клиент81 е добавен в c.csv."))
+    assert rc == 0 and out["ok"] and _lines(ws) == [HEAD, *ROWS, "Клиент81,София,55"], out["warnings"]
+    assert ROWS[-1] in asked[1] and ROWS[40] not in asked[1] and "Прати само новия ред" in asked[1]
+
+
 @pytest.mark.parametrize("ask, body", [("Смени града на Клиент4", "Клиент4,София,55"), ("Добави клиент", "Клиент81,София"), ("Добави клиент", ROWS[0]), ("Добави клиент", "Клиент81,София,…")])
 def test_other_bodies_are_not_new_rows(ws, monkeypatch, ask, body):
     monkeypatch.setattr(gs, "ASKED_ABOUT", ask)
