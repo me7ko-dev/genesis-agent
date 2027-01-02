@@ -1781,7 +1781,7 @@ def local_hint(request: str, workspace: Path) -> str:
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
-    from genesis_agent.answers import table_answer
+    from genesis_agent.answers import log_last_hint, table_answer
     from genesis_agent.commit_check import asks_commit
     from genesis_agent.file_check import common_hint
     from genesis_agent.file_facts import (
@@ -1793,6 +1793,7 @@ def local_hint(request: str, workspace: Path) -> str:
         log_hint,
         marks_hint,
         product_hint,
+        removal_hint,
         sizes_hint,
         slowest_hint,
         status_hint,
@@ -1806,7 +1807,7 @@ def local_hint(request: str, workspace: Path) -> str:
     from genesis_agent.text_check import one_function_hint
     hints = overview_hint(request or "", workspace) + common_hint(request or "", workspace)
     # Точният отговор измества по-общите: „сумата за Русе“ вървеше заедно със сумата на всички (2027-01-02).
-    hints += (one := table_answer(request or "", workspace))
+    hints += (one := table_answer(request or "", workspace)) + log_last_hint(request or "", workspace)
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
         about = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != name and (workspace / f).is_file()]
@@ -1835,7 +1836,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + ([] if hints else column_hint(request or "", workspace)) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
-    callers = callers_hint(request or "", workspace)
+    callers = removal_hint(request or "", workspace) or callers_hint(request or "", workspace)
     hints += callers or one_function_hint(request or "", workspace) or js_hint(request or "", workspace)
     hints += (slowest_hint(request or "", workspace) or status_hint(request or "", workspace)) + (product_hint(request or "", workspace) or ([] if one else rows_hint(request or "", workspace)))
     hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)
@@ -1865,7 +1866,13 @@ def local_hint(request: str, workspace: Path) -> str:
         from genesis_skills import _few_files
         if few := _few_files(workspace, 30):
             hints.append(f"Файлове в проекта: {few}.")
+    if hints and not re.search(r"[а-я]", _MENTIONED_FILE_RE.sub(" ", request or ""), re.IGNORECASE) or hints and _IN_ENGLISH.match(request or ""):
+        # Подсказката е на български и „How many clients…“ получаваше отговор на български (2027-01-02).
+        hints.append("Answer in English.")
     return "\n\n(" + " ".join(hints) + ")" if hints else ""
+
+
+_IN_ENGLISH = re.compile(r"\s*(?:how|what|which|who|where|why|when|is|are|does|do|can|list|show|add|change|fix|remove|delete|write|make|create)\s+[a-z]+\b", re.IGNORECASE)
 
 
 def wanted_file_nudge(name: str) -> str:
