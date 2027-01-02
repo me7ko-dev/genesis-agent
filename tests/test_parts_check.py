@@ -28,6 +28,7 @@ def ws(tmp_path, monkeypatch):
 def _turn(monkeypatch, capsys, request: str, *replies: str) -> tuple[int, dict, list[str]]:
     from genesis_agent import headless
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    monkeypatch.setenv("GENESIS_DIRECT", "0")      # пътят през модела; прекият е в test_direct.py
     left, asked = list(replies), []
 
     def ask(messages, tools=None):

@@ -7,6 +7,7 @@ Genesis смята таблицата и я записва по обичайни
 from __future__ import annotations
 
 import datetime
+import difflib
 import re
 from collections.abc import Callable
 from decimal import Decimal
@@ -26,7 +27,7 @@ _CODE = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|кл
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
 # „по цена“, а колоната е price.
 _ALSO = {"name": "име(?:то|на|ната)?", "price": "цен[аи](?:та|те)?", "sum": "сум[аи](?:та|те)?", "amount": "сум[аи](?:та|те)?", "date": "дат[аи](?:та|те)?",
-         "city": "град(?:а|ове)?", "age": "възраст(?:та)?", "qty": "количеств[оа](?:то)?", "quantity": "количеств[оа](?:то)?", "total": "общо", "year": "година(?:та)?",
+         "city": "град(?:а|ът|ове|овете)?", "age": "възраст(?:та)?", "qty": "количеств[оа](?:то)?", "quantity": "количеств[оа](?:то)?", "total": "общо", "year": "година(?:та)?",
          "email": "(?:имейл|е-?мейл|e-?mail)[а-яa-z]*", "phone": "телефон\\w*", "client": "клиент(?:а|ът|и|ите)?", "product": "продукт(?:а|ът|и|ите)?", "category": "категори[ия](?:та|те)?",
          "status": "статус(?:а|ът)?", "stock": "наличност(?:та|и)?"}
 
@@ -79,6 +80,18 @@ def _unseen(root: Path, names: list[str]) -> None:
         genesis_skills._SEEN_STAMPS.pop(path, None)
 
 
+_MORE_ASKED = re.compile(r"\?|\b(?:кажи|обясни|опиши|покажи|напиши|провери|пусни|изпълни|изброй|прочети|комит\w*|защо|tell|explain|describe|show|run|check|list|read|why|commit)\b|[.!;]\s+\S", re.IGNORECASE)
+
+
+def nothing_else_asked(request: str, names: list[str]) -> bool:
+    """Заявката е само промяната: без въпрос, без второ изречение, без „и ми кажи“; на български, защото
+    отговорът го пише Genesis."""
+    for n in names:
+        request = request.replace(n, " ")
+    request = re.sub(r"[„“\"'`][^„“”\"'`]*[“”\"'`]", " ", request)        # „Провери сметката“ е име на задача
+    return bool(re.search(r"[а-я]", request, re.IGNORECASE)) and not _MORE_ASKED.search(request.strip().rstrip(".! "))
+
+
 class KnownFileCheck(_ListCheck):
     """Файл, който Genesis смята от заявката и записва сам. Наследникът попълва всичко с _knows."""
 
@@ -87,17 +100,33 @@ class KnownFileCheck(_ListCheck):
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         self._root, self._want, self._sources = root, list[str](), list[str]()
+        self._was: list[str] = []
         self._stamp: tuple[int, int] | None = None
 
     def partly(self) -> bool:
         """Смята само част от заявката: другите подсказки остават."""
         return False
 
+    def done_text(self) -> str:
+        """Отговорът, когато Genesis е свършил всичко сам — от файла, не от модела."""
+        said = self.what.format(rows=len(self._want) - 1, source=" и ".join(self._sources), target=self.name).replace(" — кажи го", "")
+        now = [ln.rstrip() for ln in self._text().splitlines()]
+        # При голяма разбъркана таблица сравнението е бавно, а и никой няма да го чете.
+        near = self._was and abs(len(now) - len(self._was)) <= 8 and len(set(now) ^ set(self._was)) <= 8
+        changed = [ln for ln in list(difflib.unified_diff(self._was, now, lineterm="", n=0))[2:] if not ln.startswith("@@")] if near else []
+        more = "\n```diff\n" + "\n".join(ln[:200] for ln in changed) + "\n```" if 0 < len(changed) <= 8 else ""
+        return f"Готово, записах {self.name}. {said}{more}"
+
     def _knows(self, target: str, want: list[str]) -> None:
         import genesis_skills
         self._want = want
         self._path, self.name, self._from = self._root / target, target, self._sources[0]
+        self._was = [ln.rstrip() for ln in self._text().splitlines()]
         self._stamp = genesis_skills._file_stamp(self._path.resolve()) if self._path.exists() else None
+
+    def sure(self) -> bool:
+        """Може да се запише направо, без модел — и малък файл."""
+        return bool(self.name and not self.partly() and self.wrong() and self._ready())
 
     def hint(self) -> str:
         if not self.name or len(self._want) <= self.small or not self.wrong() or not self._ready():

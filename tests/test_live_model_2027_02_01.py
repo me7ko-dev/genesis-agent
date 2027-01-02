@@ -137,6 +137,7 @@ def test_the_model_is_asked_once_for_the_missing_numbers(ws, monkeypatch, capsys
     from genesis_agent import headless
     (ws / "d.csv").write_text(MONTHS, encoding="utf-8")
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    monkeypatch.setenv("GENESIS_DIRECT", "0")
     replies, asked = ["Сумата е 1830."], []
 
     def ask(messages, tools=None):

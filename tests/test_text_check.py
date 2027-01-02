@@ -39,6 +39,7 @@ def _turn(monkeypatch, capsys, request, *replies):
     import genesis_terminal_agent as gta
     from genesis_agent import headless
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    monkeypatch.setenv("GENESIS_DIRECT", "0")      # пътят през модела; прекият е в test_direct.py
     left, asked = list(replies), []
 
     def ask(messages, tools=None):

@@ -83,10 +83,10 @@ SALES = "date,amount,city\n" + "".join(f"2026-12-{d:02d},{d * 37 % 113 + 0.5},{'
 
 
 @pytest.mark.parametrize("request_text, hint", [
-    ("Каква е общата сума на amount в sales.csv?", "(30 числа): сума 1965, средно 65.5, най-малко 19.5, най-голямо 111.5"),
-    ("What is the average amount in sales.csv?", "средно 65.5"), ("Колко е средната цена в bg.csv?", "средно 7.5"),
+    ("Каква е общата сума на amount в sales.csv?", "amount в sales.csv (30 реда) — сума: 1965."),
+    ("What is the average amount in sales.csv?", "amount в sales.csv (30 реда) — средно: 65.5."), ("Колко е средната цена в bg.csv?", "средно 7.5"),
     ("Каква е сумата на цена в bg.csv?", "(2 числа, 1 празни): сума 15, средно 7.5"),
-    ("Каква е сумата на amount за Русе в sales.csv?", "само при търсените редове (15 от 30 реда в sales.csv): сума 987.5,"), ("Сума на amount над 50 в sales.csv", ""),
+    ("Каква е сумата на amount за Русе в sales.csv?", "amount в sales.csv за city Русе (15 реда) — сума: 987.5."), ("Сума на amount над 50 в sales.csv", ""),
     ("Каква е сумата на city в sales.csv?", ""), ("Сумата на amount по city в sales.csv", "по city (30 реда): Русе: 987.5; Варна: 977.5."),
     ("Напиши скрипт за сума на amount в sales.csv", ""), ("Добави ред със сумата на amount в sales.csv", "")])
 def test_a_column_is_summed_by_genesis(ws, request_text, hint):

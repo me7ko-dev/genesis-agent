@@ -1,0 +1,75 @@
+"""Въпроси за таблица, на които Genesis отговаря сам (жив qwen3:4b, 2027-01-02: 12–21 s само за повторение)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import genesis_skills as gs
+import genesis_terminal_agent as gta
+from genesis_agent.answers import whole_answer
+from genesis_agent.claim_check import local_hint
+from genesis_agent.file_facts import missing_numbers
+
+CITIES = ["Русе", "Варна", "Пловдив"]
+ROWS = [f"Клиент{i},{CITIES[i % 3]},{i * 37 % 101},2026-{i % 12 + 1:02d}-10" for i in range(1, 81)]
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    gs.set_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "c.csv").write_text("name,city,sum,date\n" + "\n".join(ROWS) + "\n", encoding="utf-8")
+    (tmp_path / "items.json").write_text(json.dumps([{"name": f"Стока {i}", "price": i, "stock": i % 7} for i in range(1, 40)], ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "util.py").write_text("def a():\n    return b()\n\n\ndef b():\n    return 1\n", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Колко клиента има в c.csv?", "80 записа в c.csv (без заглавния ред)."), ("Колко клиента имаме общо в c.csv?", "80 записа в c.csv"), ("Колко стоки има в items.json?", "39 записа в items.json."),
+    ("Колко клиента има във всеки град в c.csv?", "80 записа в c.csv по city:\n- Варна: 27\n- Пловдив: 27\n- Русе: 26"), ("Кой е най-евтиният продукт в items.json?", "Най-евтиният в items.json е Стока 1 — price: 1."),
+    ("Каква е общата сума на sum в c.csv?", "sum в c.csv (80 реда) — сума: 4033."), ("Каква е средната цена в items.json?", "price в items.json (39 реда) — средно: 20."),
+    ("Кой клиент има най-голяма sum в c.csv?", "С най-голямо sum в c.csv е Клиент30 — sum: 100."), ("Средната sum по градове в c.csv?", "- Варна: сума 1479, средно 54.7778 от 27 реда\n"),
+    ("Кой ползва b в util.py?", "b в util.py се ползва от: a (ред 2)."), ("Какво има в c.csv?", "В c.csv има 80 записа с 4 полета:\n- name — 80 различни"),
+    # Две части или условие: до 47 s през модела, а прякото казваше само половината (същият ден).
+    ("Кой е най-евтиният продукт в items.json и колко струва?", "Стока 1 — price: 1."), ("Кой клиент има най-голяма sum и от кой град е в c.csv?", "Клиент30 (city: Русе) — sum: 100."),
+    ("Каква е общата и средната sum в c.csv?", "сума: 4033, средно: 50.4125."), ("От кой град е Клиент7 в c.csv?", "Клиент7 в c.csv — city: Варна."), ("Колко струва Стока 12 в items.json?", "Стока 12 в items.json — price: 12."),
+    ("Каква е средната sum на клиентите от Русе в c.csv?", "sum в c.csv за city Русе (26 реда) — средно: 49.5385."), ("Кой клиент от Варна има най-голяма sum в c.csv?", "за city Варна в c.csv е Клиент19 — sum: 97."),
+    ("Кои са трите най-скъпи стоки в items.json?", "(price) са:\n- Стока 39: 39\n- Стока 38: 38\n- Стока 37: 37"), ("Кои градове има в c.csv?", "3 различни city в c.csv: Варна, Пловдив, Русе."),
+    ("Кой град има най-много клиенти в c.csv?", "Най-много записа в c.csv — Варна, Пловдив (по 27)."), ("Кой град има най-голяма обща sum в c.csv?", "Най-голям сбор на sum в c.csv — Варна (1479)."),
+    ("Колко процента от клиентите в c.csv са от Русе?", "32.5% — 26 от 80 записа в c.csv са с city Русе."), ("Колко клиента са от Варна и имат sum под 20 в c.csv?", "4 от 80 реда в c.csv")])
+def test_the_answer_is_known(ws, monkeypatch, capsys, ask, said):
+    from genesis_agent import headless
+    monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    monkeypatch.delenv("GENESIS_DIRECT", raising=False)
+    monkeypatch.setattr(gta, "ask_genesis", lambda *a, **k: pytest.fail("питан е моделът"))
+    assert headless.run([ask, "--output-format", "json"]) == 0
+    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert out["ok"] and not out["warnings"] and said in out["result"], out
+
+
+@pytest.mark.parametrize("ask", [
+    "Кой е най-скъпият в items.json и защо?", "Колко е общо sum на Ана в c.csv?", "Каква е медианата на sum в c.csv?", "Колко неплатени поръчки има в c.csv?", "Колко клиента има без Русе в c.csv?", "Колко различни клиента има в c.csv?",
+    "How many clients are there in c.csv?", "Колко клиента има в c.csv? Напиши го в a.txt.", "Колко клиента има в c.csv и кои са от Русе?", "Напиши скрипт, който брои колко клиента има в c.csv", "Обясни сумата на sum в c.csv",
+    "Каква е сумата по месеци и по градове в c.csv?", "Коя е най-голямата sum в c.csv за всеки град?", "Кой ползва b в util.py и безопасно ли е да го махна?", "Какво има в c.csv за Русе?", "Какво ще стане със сумата на sum в c.csv, ако махна Клиент3?",
+    "Кой е най-евтиният продукт с наличност в items.json?", "Кой град има най-голяма sum в c.csv?", "Каква е sum на Клиент7 спрямо средната в c.csv?", "Каква беше sum на Клиент7 в c.csv миналата година?", "Колко е общата sum за Русе и Варна в c.csv?",
+    "Каква е разликата между най-голямата и най-малката sum в c.csv?", "Кой е вторият най-скъп продукт в items.json?", "Колко клиента от Русе са платили в c.csv?", "Каква е сумата на sum в c.csv с ДДС?", "Кой клиент извън Русе има най-голяма sum в c.csv?"])
+def test_other_questions_go_to_the_model(ws, ask):
+    assert not whole_answer(local_hint(ask, ws), ask, ws)
+
+
+def test_a_client_with_many_rows_is_not_guessed(ws):
+    """Най-големият ред не е „най-много“, щом клиентът има няколко; празна клетка не е нула."""
+    (ws / "d.csv").write_text("name,sum\nАна,10\nАна,20\nБоби,25\nВеси,\n", encoding="utf-8")
+    for ask in ("Кой клиент има най-голяма sum в d.csv?", "Каква е средната sum в d.csv?", "Каква е sum на Ана в d.csv?"):
+        assert not whole_answer(local_hint(ask, ws), ask, ws), ask
+
+
+def test_half_an_answer_is_not_called_whole(ws):
+    hint = local_hint("Кой ползва b в util.py и безопасно ли е да го махна?", ws)
+    assert "се ползва от: a (ред 2)" in hint and "целият отговор" not in hint and "останалото" in hint
+
+
+def test_the_number_is_still_checked_when_the_model_answers(ws):
+    hint = local_hint("What is the total of sum in c.csv?", ws)
+    assert missing_numbers(hint, "The total is 4000.") and not missing_numbers(hint, "The total is 4033.")

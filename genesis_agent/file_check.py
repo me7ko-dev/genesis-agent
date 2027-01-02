@@ -100,7 +100,7 @@ class RenameValueCheck(_TextCheck):
             return
         old, new = (m["aq"] or m["aw"]).strip(), (m["bq"] or m["bw"]).strip()
         kind = Path(m["f"]).suffix.lower()
-        self._was, self._now = old, new
+        self._old, self._now = old, new
         if kind == ".json":
             want = re.sub(rf"(?<![\\\w]){re.escape(json.dumps(old, ensure_ascii=False))}(?!\s*:)", lambda _: json.dumps(new, ensure_ascii=False), text)
         elif kind in (".csv", ".tsv") and (table := _Table(text)).rows and '"' not in text and table.mark not in new:
@@ -118,7 +118,7 @@ class RenameValueCheck(_TextCheck):
         return False
 
     def _still(self, text: str) -> str:
-        return f"„{self._was}“ трябва да стане „{self._now}“, а другото да остане"
+        return f"„{self._old}“ трябва да стане „{self._now}“, а другото да остане"
 
 
 class SplitCheck(KnownFileCheck):

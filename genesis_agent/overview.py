@@ -8,7 +8,7 @@ import ast
 import re
 from pathlib import Path
 
-from genesis_agent.file_facts import _CHANGE, _number, _shown, _table
+from genesis_agent.file_facts import _CHANGE, WHOLE_ANSWER, _number, _shown, _table
 from genesis_agent.line_check import _js_functions
 from genesis_agent.notifier import redact
 from genesis_agent.table_check import _unseen
@@ -50,7 +50,7 @@ def _data(name: str, workspace: Path) -> str:
         parts.append(f"{head.strip()} — {said}{empty}")
     more = f"; и още {len(rows[0]) - 12} колони" if len(rows[0]) > 12 else ""
     return (f"Сметнато от Genesis: в {name} има {len(rows) - 1} записа с {len(rows[0])} полета: {'; '.join(parts)}{more}. "
-            "Това стига за отговора — файлът няма нужда да се чете; не добавяй закономерности, които не са тук.")
+            f"{WHOLE_ANSWER}")
 
 
 def _blocks(name: str, text: str) -> list[tuple[str, int, int]] | None:

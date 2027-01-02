@@ -95,6 +95,7 @@ def test_two_checks_do_not_fight_over_one_file(ws, monkeypatch, capsys):
     rows = [f"Човек{i % 45},u{i % 45}@a.bg" for i in range(80)]
     (ws / "u.csv").write_text("\n".join(["name,email", *rows]) + "\n", encoding="utf-8")
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
+    monkeypatch.setenv("GENESIS_DIRECT", "0")
     asked = []
 
     def ask(messages, tools=None):

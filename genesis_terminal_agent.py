@@ -143,6 +143,7 @@ except Exception:
 from genesis_agent import claim_check, math_check
 from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
+from genesis_agent.answers import whole_answer
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
 from genesis_agent.code_check import CrashCheck as _CrashCheck
 from genesis_agent.code_check import MismatchCheck as _MismatchCheck
@@ -178,6 +179,7 @@ from genesis_agent.paths import (
 from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
 from genesis_agent.table_check import ReportCheck as _ReportCheck
+from genesis_agent.table_check import nothing_else_asked as _nothing_else_asked
 from genesis_agent.terminal_text import safe as _terminal_safe
 from genesis_agent.text_check import KNOWN_CHECKS as _TEXT_CHECKS
 from genesis_agent.text_check import brief_code
@@ -2163,8 +2165,21 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     # още върви (None извън него) — за Ctrl-C посред рунда (2026-10-22).
     _text_done: list[str] | None = None
     try:
-        with ui.thinking("Genesis мисли...", "dots2"):
-            response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+        # Цялата заявка е файл, който Genesis вече е сметнал: моделът само повтаряше с две изречения какво
+        # е станало (GENESIS_DIRECT=0 го връща) — 12–40 s на ход и измислени подробности („хост 0.0.0.0“, жив qwen3:4b, 2027-01-02).
+        _sure_files = [k for k in _known_files if k.sure()] if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images and not plan_mode.active() else []
+        _direct = _sure_files[0] if len(_sure_files) == 1 and not _commit.hint() and not _rename.hint() \
+            and _nothing_else_asked(user_input, [*_sure_files[0]._sources, *_sure_files[0].name.split(", ")]) else None
+        if _direct is not None and (_shown := _direct.shown("")):
+            ui.info(f"Заявката е ясна — записвам {_direct.name} направо, без да питам модела.")
+            response, tool_calls = _shown, None
+        elif _facts and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input, Path(genesis_skills._WORKSPACE))):
+            ui.info("Отговорът е сметнат от файла, без модела.")
+            response, tool_calls, _direct = _answer, None, None
+        else:
+            _direct = None
+            with ui.thinking("Genesis мисли...", "dots2"):
+                response, tool_calls = ask_genesis(messages, tools=_turn_tools())
         from genesis_agent import local_context
         _ctx_note = local_context.take_note()
         if _ctx_note:
@@ -2639,6 +2654,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                               "\n\n".join(clip_for_context(r) for r in tool_results) + _ready_list +
                               TEXT_RESULT_FOLLOWUP})
             _attach_viewed(messages)
+            if _direct is not None and not _direct.wrong() and not any("❌" in r.split("\n", 1)[0] for r in tool_results):
+                response, tool_calls, _direct = _direct.done_text(), None, None
+                continue
+            _direct = None      # отказан или непълен запис: оттук нататък е работа на модела
             with ui.thinking("Анализирам...", "aesthetic"):
                 response, tool_calls = ask_genesis(messages, tools=_turn_tools())
     except KeyboardInterrupt:
