@@ -268,7 +268,8 @@ BRANCH = '    elif cmd == "del":\n        notes.pop(int(sys.argv[2]) - 1)\n'
 LIST = '    elif cmd == "list":\n        for i, n in enumerate(notes, 1):\n            print(i, n)\n'
 
 
-@pytest.mark.parametrize("body", [BRANCH, BRANCH + LIST, LIST + BRANCH, BRANCH.replace("    elif", "elif").replace("        notes", "    notes"), "```python\n" + BRANCH + "```"])
+@pytest.mark.parametrize("body", [BRANCH, BRANCH + LIST, LIST + BRANCH, BRANCH.replace("    elif", "elif").replace("        notes", "    notes"), "```python\n" + BRANCH + "```",
+                                  BRANCH + LIST + '\n\nif __name__ == "__main__":\n    main()\n'])
 def test_only_the_new_branch_is_enough(turn, tmp_path, body):
     """Верният клон без разделител беше отказан два пъти: 90 s и нищо записано."""
     (tmp_path / "notes.py").write_text(USAGE, encoding="utf-8")
@@ -278,7 +279,7 @@ def test_only_the_new_branch_is_enough(turn, tmp_path, body):
 
 
 @pytest.mark.parametrize("body", [
-    LIST.replace("print(i, n)", "print(n)") + BRANCH, BRANCH.replace("cmd", "other"), BRANCH + BRANCH.replace("del", "pop"), BRANCH + "    else:\n        print('?')\n",
+    BRANCH + "\n\nif __name__ == '__main__':\n    other()\n", LIST.replace("print(i, n)", "print(n)") + BRANCH, BRANCH.replace("cmd", "other"), BRANCH + BRANCH.replace("del", "pop"), BRANCH + "    else:\n        print('?')\n",
     BRANCH.replace("notes.pop(int(sys.argv[2]) - 1)", "..."), LIST, "    print(1)\n"])
 def test_an_unclear_branch_is_refused(body):
     from genesis_agent.tool_schemas import new_branch

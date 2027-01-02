@@ -985,7 +985,12 @@ def new_branch(body: str, source: str) -> tuple[str, str] | None:
     Жив qwen3:4b, 2027-01-02, „Добави команда del“: верният клон без разделител беше отказан два пъти
     поред (37 + 53 s) и ходът изтече. Отива преди последния клон на същата верига, и в упътването."""
     fenced = _WHOLE_FENCE_RE.fullmatch(body)
-    new = textwrap.dedent((fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n"))
+    sent = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n").split("\n")
+    if sent[0][:1] == " ":
+        # Веригата и непроменения край на файла след нея (`if __name__ …`) — 1 от 3 пъти, същия ден.
+        end = next((i for i, ln in enumerate(sent) if ln[:1].strip() and source.rstrip().endswith("\n" + "\n".join(sent[i:]).rstrip())), len(sent))
+        sent = sent[:end]
+    new = textwrap.dedent("\n".join(sent).strip("\n"))
     if "…" in new or "..." in new or not re.match(r"(?:el)?if\b", new):
         return None
     text = re.sub(r"\Aelif\b", "if", new)

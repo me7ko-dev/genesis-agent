@@ -205,7 +205,7 @@ def first_read(request: str, hint: str, workspace: Path) -> str:
 
     Във всички 20 кодови задачи с жив qwen3:4b (2027-01-02) първият отговор беше точно този, за 6–9 s."""
     names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.(?:py|js|html|css|sh)\b", request)))
-    if len(names) != 1 or "?" in request or not (_ORDERS.search(request) or re.search(r"\bда\s+(?:не\s+)?[а-я]{3,}", request)) or "не го чети пак" in hint or "READ_FILE" in hint or "Първо прочети" in hint:
+    if len(names) != 1 or "?" in request or not (_ORDERS.search(request) or re.search(r"\bда\s+(?:не\s+)?[а-я]{3,}", request)) or "не го чети" in hint or "READ_FILE" in hint or "Първо прочети" in hint:
         return ""
     path = workspace / names[0]
     try:
