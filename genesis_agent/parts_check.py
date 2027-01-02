@@ -18,8 +18,8 @@ from genesis_agent.table_check import (
 )
 from genesis_agent.text_check import ReplaceCheck, SetValueCheck
 
-_VERB = (r"(?:добави|впиши|допиши|сложи|махни|изтрий|премахни|смени|промени|замени|направи|задай|подреди|сортирай|отметни|преименувай|увеличи|намали|поправи|запиши|създай|"
-         r"add|append|insert|remove|delete|drop|change|set|replace|rename|sort|tick|mark|increase|decrease|make|fix|write|create)")
+_VERB = (r"(?:добави|впиши|допиши|сложи|махни|изтрий|премахни|смени|промени|замени|направи|напиши|задай|подреди|сортирай|отметни|преименувай|увеличи|намали|поправи|запиши|създай|"
+         r"add|append|insert|remove|delete|drop|change|set|replace|rename|sort|tick|mark|increase|decrease|make|fix|write|create|lower|raise|reduce)")
 _BETWEEN = re.compile(rf"(?:\s*[,;.]\s+(?:и\s+|а\s+|and\s+)?|\s+(?:и|а|and)\s+)(?:(?:след\s+това|после|накрая|също|then|also)\s+)*(?={_VERB}\b)", re.IGNORECASE)
 _EACH = re.compile(r"(?:(?:на|of)\s+)?(?P<who>\S.*?)\s+(?:на|to)\s+(?P<v>\S.*)", re.IGNORECASE)
 _FILES = re.compile(r"(?<![\w./\\-])[\w./-]*\w\.(?:csv|tsv|json|md|txt|html?|ini|cfg|conf|ya?ml|toml|properties)\b", re.IGNORECASE)
@@ -30,6 +30,16 @@ _SINGLE: tuple[type[KnownFileCheck], ...] = (*(c for c in TABLE_CHECKS if c is n
 def split_request(request: str) -> tuple[str, list[str]]:
     """(файлът, частите — всяка с името му); без файл — заявката е една или не е ясно."""
     names = list(dict.fromkeys(_FILES.findall(request or "")))
+    if len(names) == 2:
+        # „Махни Клиент3 от c.csv и напиши в notes.txt защо“: всяка част си има файл.
+        pieces = [p.strip() for p in _BETWEEN.split(request.strip().rstrip(".!"))]
+        own = [list(dict.fromkeys(_FILES.findall(p))) for p in pieces]
+        # „… и запиши резултата в sorted.csv“ не е втора промяна, а къде отива първата.
+        if len(pieces) != 2 or [len(o) for o in own] != [1, 1] or own[0] == own[1] or not all(re.match(rf"{_VERB}\b", p, re.IGNORECASE) for p in pieces) \
+                or re.match(r"(?:запиши|създай|направи|save|create|make)\b", pieces[1], re.IGNORECASE) \
+                or re.search(r"\b(?:резултат\w*|новия|новата|получен\w*|така|result|copy|копие)\b", pieces[1], re.IGNORECASE):
+            return "", []
+        return own[0][0], pieces
     if len(names) != 1:
         return "", []
     name = names[0]

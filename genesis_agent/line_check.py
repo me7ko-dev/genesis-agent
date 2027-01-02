@@ -8,7 +8,8 @@ import difflib
 import re
 from pathlib import Path
 
-from genesis_agent.table_check import _SET_CELL, _named, _unseen
+from genesis_agent.list_check import PERCENT_WARNING, PercentCheck, StepCheck
+from genesis_agent.table_check import _SET_CELL, KnownFileCheck, _named, _unseen
 from genesis_agent.text_check import _LONG_CODE, _NAME, _TextCheck
 
 _ANY_FILE = re.compile(r"(?<![\w./\\-])[\w./-]*\w\.(?:md|txt|html?)\b", re.IGNORECASE)
@@ -151,7 +152,28 @@ class DeleteSectionCheck(_TextCheck):
         return f"разделът „{self._head}“ още е там"
 
 
-LINE_CHECKS: tuple[type[_TextCheck], ...] = (TickCheck, PriceCheck, DeleteSectionCheck)
+class NumbersCheck(KnownFileCheck):
+    """Процентът и „с 5“ върху колона се знаят отначало: четене и преписване на 80 реда бяха 80–96 s
+    (жив qwen3:4b, 2027-01-02), макар че накрая записа пак Genesis."""
+
+    warn, rows, said = PERCENT_WARNING, "стойностите", "е сменено в"
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__(request, root)
+        for kind in (PercentCheck, StepCheck):
+            made = kind(request, root)
+            if made.name and made.wrong():
+                pairs = [(was, now) for (_, _, was), now in zip(made._spots_was, made._want, strict=True) if was != now]
+                self._sources = [made.name]
+                self.what = f"Сменят се {len(pairs)} от {len(made._want)} стойности на {made._field}; първата е от {pairs[0][0]:f} на {pairs[0][1]:f}."
+                self._knows(made.name, made._full)
+                return
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return now == want
+
+
+LINE_CHECKS: tuple[type[KnownFileCheck], ...] = (TickCheck, PriceCheck, DeleteSectionCheck, NumbersCheck)
 
 
 def one_line_changed(body: str, source: str, asked: str) -> tuple[str, str] | None:

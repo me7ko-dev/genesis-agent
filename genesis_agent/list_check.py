@@ -1853,6 +1853,8 @@ class IgnoreCheck(_ListCheck):
 _PERCENT_ASK = re.compile(r"\b(?:(?P<up>увеличи|вдигни|повиши|качи|increase|raise)|намали|свали|понижи|reduce|decrease|lower)\b[^\n]*?"
                           r"(?<![\d.,])(?P<n>\d{1,3}(?:[.,]\d+)?)\s*(?:%|процент\w*|percent)", re.IGNORECASE)
 _PERCENT_SOME = re.compile(r"\b(?:само|над|под|освен|без|ако|които|който|която|only|except|above|below|over|under|where|if|първ\w*|последн\w*)\b|[„“\"'`]", re.IGNORECASE)
+_STEP_ASK = re.compile(r"\b(?:(?P<up>увеличи|вдигни|повиши|качи|increase|raise)|намали|свали|понижи|reduce|decrease|lower)\b[^\n]*?"
+                       r"\b(?:с|със|by)\s+(?P<n>\d{1,9}(?:[.,]\d+)?)(?![\w.,]*\d)(?!\s*(?:%|процент|percent|пъти|times|\w*(?:px|em|ms)\b))", re.IGNORECASE)
 _PERCENT_VERB = re.compile(r"\b(?:увеличи|вдигни|повиши|качи|намали|свали|понижи|increase|raise|reduce|decrease|lower)\b", re.IGNORECASE)
 # Какво има в таблицата — не стеснява кои редове.
 _THINGS = re.compile(r"(?<!\w)(?:цен\w*|заплат\w*|стойност\w*|числ\w*|сум\w*|сток\w*|продукт\w*|артикул\w*|клиент\w*|служител\w*|хора\w*|запис\w*|ред(?:ове|овете)?|неща\w*|точно|колона\w*|поле\w*|"
@@ -1864,20 +1866,25 @@ class PercentCheck(_ListCheck):
     """„Увеличи всички цени в p.json с 10%“. Жив qwen3:4b, 2027-01-02: 2.0 стана 2.3 и отговорът
     беше „увеличени с 10%, променен и проверен“. Сметка, която Genesis може да направи точно."""
 
-    warn = PERCENT_WARNING
+    warn, percent = PERCENT_WARNING, True
+    _times, _plus = Decimal(1), Decimal(0)
 
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         said = (request or "").replace(names[0], " ") if len(names) == 1 else ""
-        asked = _PERCENT_ASK.search(said)
+        asked = (_PERCENT_ASK if self.percent else _STEP_ASK).search(said)
         if not asked or _PERCENT_SOME.search(said) or len(re.findall(r"\d+(?:[.,]\d+)?", said)) != 1 \
                 or Path(names[0]).suffix.lower() not in (".json", ".csv", ".tsv"):
             return
         self._path, self._prices = root / names[0], bool(re.search(r"\b(?:цен\w*|prices?)\b", said, re.IGNORECASE))
-        share = Decimal(asked["n"].replace(",", ".")) / 100
-        self._times = 1 + share if asked["up"] else 1 - share
+        number = Decimal(asked["n"].replace(",", "."))
+        if self.percent:
+            self._times = 1 + number / 100 if asked["up"] else 1 - number / 100
+        else:
+            self._plus = number if asked["up"] else -number
         text = self._text()
+        self._said = said
         self._field = self._one_field(text)
         self._spots_was = self._numbers(text) if self._field else []
         if not self._spots_was or self._times <= 0:
@@ -1900,7 +1907,7 @@ class PercentCheck(_ListCheck):
         а отговорът беше „за всички клиенти от Русе“ (жив qwen3:4b, 2027-01-02, 80 реда)."""
         from genesis_agent.file_facts import _table
         from genesis_agent.table_check import _FILLER, _named, _Table, _tests
-        plain = re.sub(r"[+-]?\d+(?:[.,]\d+)?\s*(?:%|процент\w*|percent)", " ", _PERCENT_VERB.sub(" ", said), flags=re.IGNORECASE)
+        plain = re.sub(r"(?:\b(?:с|със|by)\s+)?[+-]?\d+(?:[.,]\d+)?\s*(?:%|процент\w*|percent|лв\.?|лева|евро|euros?|€)?(?!\w)", " ", _PERCENT_VERB.sub(" ", said), flags=re.IGNORECASE)
         mark, rows = _table(name, root)
         table = _Table("")
         if len(rows) > 1 and all(len(r) == len(rows[0]) for r in rows):
@@ -1935,7 +1942,10 @@ class PercentCheck(_ListCheck):
             rows = self._cells(text)
             found = [c.strip() for i, c in enumerate(rows[0]) if len(rows) > 1 and all(len(r) == len(rows[0]) and self._value(r[i]) is not None for r in rows[1:])] if rows else []
         fields = dict.fromkeys(found, True)
-        fit = [f for f in fields if _PRICE_KEY.search(f)] if self._prices else list(fields)
+        from genesis_agent.table_check import _named
+        # „намали sum с 5“ при колони sum и qty: казаната е една.
+        named = [f for f in fields if re.search(_named(f), self._said, re.IGNORECASE)]
+        fit = [f for f in fields if _PRICE_KEY.search(f)] if self._prices else named if len(named) == 1 else list(fields)
         return fit[0] if len(fit) == 1 else ""
 
     def _mark(self, text: str) -> str:
@@ -1969,7 +1979,7 @@ class PercentCheck(_ListCheck):
         return out
 
     def _shown_number(self, value: Decimal, was: str) -> str:
-        fresh = value * self._times
+        fresh = value * self._times + self._plus
         if self._prices:
             fresh = fresh.quantize(Decimal("0.01"), ROUND_HALF_UP)       # цена — до стотинка
         places = len(re.split(r"[.,]", was.strip())[1]) if re.search(r"[.,]", was) else 0
@@ -1995,6 +2005,12 @@ class PercentCheck(_ListCheck):
         self._expected = self._full
         pairs = [f"{was[2]:f} → {want:f}" for was, want in zip(self._spots_was, self._want, strict=True)]
         return f"{self.name} — {self._field} трябва да стане: {', '.join(pairs[:12])}" + (", …" if len(pairs) > 12 else "")
+
+
+class StepCheck(PercentCheck):
+    """„Намали sum с 5 за клиентите от Варна в c.csv“ — наум не свърши за 170 s (жив qwen3:4b, 2027-01-02, 80 реда)."""
+
+    percent = False
 
 
 _MUST_FILL = re.compile(r"\b(?:задължителн\w*|required|mandatory)\b", re.IGNORECASE)
@@ -2342,5 +2358,5 @@ class PageTableCheck(_ListCheck):
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, StepCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
                                           PageTableCheck)

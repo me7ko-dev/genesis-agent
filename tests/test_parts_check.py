@@ -41,7 +41,8 @@ def _turn(monkeypatch, capsys, request: str, *replies: str) -> tuple[int, dict, 
 @pytest.mark.parametrize("ask, parts", [
     ("Добави в c.csv клиент А и махни Клиент3.", ["Добави клиент А в c.csv", "махни Клиент3 от c.csv"]), ("Смени цената на Стока 5 на 10 и на Стока 6 на 12 в items.json.", ["Смени цената на Стока 5 на 10 в items.json", "Смени цената на Стока 6 на 12 в items.json"]),
     ("Смени port на 5 и host на b в app.ini", ["Смени port на 5 в app.ini", "Смени host на b в app.ini"]), ("Отметни задача 3, после изтрий раздел „А“ от todo.md", ["Отметни задача 3 в todo.md", "изтрий раздел „А“ от todo.md"]),
-    ("Добави „Иди и махни“ в todo.md", []), ("Смени Иван и Петър на Х в a.md", []), ("Колко клиента има в c.csv и кои са?", []), ("Добави ред в a.csv и махни ред от b.csv", [])])
+    ("Добави „Иди и махни“ в todo.md", []), ("Смени Иван и Петър на Х в a.md", []), ("Колко клиента има в c.csv и кои са?", []), ("Добави ред в a.csv и махни ред от b.csv", ["Добави ред в a.csv", "махни ред от b.csv"]),
+    ("Махни А от c.csv и напиши в notes.txt защо", ["Махни А от c.csv", "напиши в notes.txt защо"]), ("Подреди c.csv по sum и запиши в d.csv", []), ("Подреди c.csv по sum и добави резултата в d.csv", []), ("Обедини a.csv и b.csv и добави в all.csv", [])])
 def test_a_request_is_split(ask, parts):
     assert [" ".join(p.split()) for p in split_request(ask)[1]] == parts
 
@@ -71,6 +72,28 @@ def test_the_half_that_was_forgotten_is_done(ws, monkeypatch, capsys):
 def test_a_row_and_a_removal_are_one_file(ws):
     check = PartsCheck("Добави в c.csv клиент Клиент81 от София със sum 55 и махни Клиент3.", ws)
     assert check.hint() and check._want == [HEAD, *(r for r in ROWS if not r.startswith("Клиент3,")), "Клиент81,София,55"]
+
+
+def test_the_other_file_is_left_to_the_model(ws, monkeypatch, capsys):
+    """„Махни Клиент3 от c.csv и напиши в notes.txt защо“ — преписваше таблицата и не стигна до бележката."""
+    rc, out, asked = _turn(monkeypatch, capsys, "Махни Клиент3 от c.csv и напиши в notes.txt защо го махна: вече не работи с нас.",
+                           "[WRITE_FILE: notes.txt]\nКлиент3 вече не работи с нас.\n[END_WRITE]", "Готово е.")
+    assert "само: напиши в notes.txt защо" in asked[0] and (ws / "notes.txt").exists()
+    assert rc == 0 and out["ok"] and (ws / "c.csv").read_text(encoding="utf-8").splitlines() == [HEAD, *(r for r in ROWS if not r.startswith("Клиент3,"))], out["warnings"]
+
+
+@pytest.mark.parametrize("ask, change", [("Намали sum с 5 за клиентите от Варна в c.csv.", lambda c, v: v - 5 if c == "Варна" else v), ("Увеличи sum с 100% за всички клиенти от Русе в c.csv.", lambda c, v: v * 2 if c == "Русе" else v),
+                                         ("Вдигни sum с 3 в c.csv", lambda c, v: v + 3)])
+def test_numbers_are_known_from_the_start(ws, monkeypatch, capsys, ask, change):
+    rc, out, asked = _turn(monkeypatch, capsys, ask, "Сумите са сменени в c.csv.")
+    want = [f"{n},{c},{change(c, int(v))}" for n, c, v in (r.split(",") for r in ROWS)]
+    assert "Не чети и не преписвай" in asked[0] and rc == 0 and out["ok"] and (ws / "c.csv").read_text(encoding="utf-8").splitlines() == [HEAD, *want], out["warnings"]
+
+
+@pytest.mark.parametrize("ask", ["Увеличи sum с 2 пъти в c.csv", "Намали шрифта с 5 в c.csv", "Намали sum с 5 за Бургас в c.csv", "Намали sum с 5 до 10 в c.csv"])
+def test_unclear_steps_are_left(ws, ask):
+    from genesis_agent.line_check import NumbersCheck
+    assert not NumbersCheck(ask, ws).name
 
 
 def test_nothing_known_is_left_to_the_model(ws):
