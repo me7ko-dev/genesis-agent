@@ -157,6 +157,19 @@ def one_change(request: str, names: list[str]) -> bool:
 _NEW_COMMAND = re.compile(r"\b(?:команда(?:та)?|command)\s+[`'\"„“]?(?P<name>[A-Za-z][\w-]*)(?:\s+<(?P<arg>[^<>\n]{1,30})>)?", re.IGNORECASE)
 
 
+_KEEPS = re.compile(r"\b(?:трие|изтрива\w*|изтрий|маха|премахва\w*|изчиства\w*|сменя|променя|редактира\w*|отбелязва\w*|маркира\w*|deletes?|removes?|clears?|changes?|edits?|marks?)\b", re.IGNORECASE)
+
+
+def _saving(tree: ast.Module) -> str:
+    """Как „add“ записва данните: последното `save(notes)` в клона му."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.If) and re.search(r"== ['\"](?:add|new|create)['\"]$", ast.unparse(n.test)):
+            for x in n.body:
+                if isinstance(x, ast.Expr) and isinstance(x.value, ast.Call) and isinstance(x.value.func, ast.Name) and re.search(r"save|write|store|dump", x.value.func.id):
+                    return ast.unparse(x)
+    return ""
+
+
 def command_hint(request: str, workspace: Path) -> list[str]:
     """„Добави команда find <дума> в notes.py“: клонът, на който ѝ е мястото, и откъде идва думата.
 
@@ -178,7 +191,11 @@ def command_hint(request: str, workspace: Path) -> list[str]:
         return []
     head = heads[-1]
     new = re.sub(r"""(["'])[\w-]+\1:$""", lambda m: f"{m[1]}{asked['name']}{m[1]}:", head)
-    given = f" <{asked['arg']}> е sys.argv[2] (текст; за число — int)." if asked["arg"] else ""
+    given = f" <{asked['arg']}> е sys.argv[2], низ." if asked["arg"] else ""
+    if given and re.search(r"\benumerate\([^()]+,\s*(?:start\s*=\s*)?1\)", source) and re.search(r"номер|индекс|number|index", asked["arg"], re.IGNORECASE):
+        given += " Номерата в списъка почват от 1: мястото е int(sys.argv[2]) - 1."          # del 1 триеше втората, 3 от 4 пъти
+    if _KEEPS.search(request) and (saves := _saving(tree)):
+        given += f" Накрая запиши промяната с `{saves}`, както при другите."             # del без запис: „работи както трябва“, 110 s
     return [(f"Новата команда е нов клон до другите.{given} Прати само него, без останалото от файла — Genesis го слага на мястото му:\n"
              f"[EDIT_FILE: {names[0]}]\n{new}\n{re.match(r'[ ]*', head)[0]}    <тялото>\n[END_EDIT]")]          # type: ignore[index]
 
@@ -372,6 +389,22 @@ class RunCheck:
         run = f"{PYTHON} {path.name}"
         return [f'{run} {add} "milk and bread"', f'{run} {add} "call Ana"', f"{run} {name} {given}".strip(), f"{run} {listed}"]
 
+    def _branch(self) -> str:
+        """Сегашният клон на командата — иначе чете файла пак и го преписва целия (11 + 60 s, същия ден)."""
+        name = _NEW_COMMAND.search(self._task)
+        path = next(iter(self._written.values()))
+        try:
+            source = (path if path.is_absolute() or self._root is None else self._root / path).read_text(encoding="utf-8")
+            found = [n for n in ast.walk(ast.parse(source)) if name and isinstance(n, ast.If) and re.search(rf"== ['\"]{re.escape(name['name'])}['\"]$", ast.unparse(n.test))]
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return ""
+        if len(found) != 1:
+            return ""
+        code = "\n".join(source.splitlines()[found[0].lineno - 1:max(x.end_lineno or x.lineno for x in found[0].body)])
+        saves = _saving(ast.parse(source))
+        why = f" Липсва `{saves}` след промяната." if saves and _KEEPS.search(self._task) and saves not in code else ""
+        return f"{why} Не чети файла пак; прати само клона, поправен:\n[EDIT_FILE: {path.name}]\n{code}\n[END_EDIT]"
+
     def _trial_wrong(self, results: list[str]) -> str:
         """Пробата мина с rc=0, а новата команда не е свършила своето."""
         said = {m[1]: r[m.end():].strip() for r in results if (m := _RUN_HEADER.match(r or ""))}
@@ -536,7 +569,7 @@ class RunCheck:
         if wrong := self._trial_wrong(results):
             self._steps, self._ran_ok = [], False
             self._unrun |= set(self._written)
-            return f"\n\n[проверка на кода] {wrong}. Поправи го СЕГА с EDIT_FILE; пробата я пускам аз."
+            return f"\n\n[проверка на кода] {wrong}. Поправи го СЕГА; пробата я пускам аз.{self._branch()}"
         wrote = bool(results) and all(_WRITTEN.match(r or "") for r in results)
         if not self._brief or not wrote and (not read or not all(m and Path(m[1].strip()).name in self._unrun for m in read)) or not self.due():
             return ""

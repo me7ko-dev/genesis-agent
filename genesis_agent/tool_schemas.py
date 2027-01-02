@@ -980,7 +980,7 @@ def _choice(node: ast.If) -> tuple[str, str]:
 
 
 def new_branch(body: str, source: str) -> tuple[str, str] | None:
-    """(стар, нов), когато редакцията е само нов клон `elif cmd == "del":` — сам или до непроменени съседи.
+    """(стар, нов), когато редакцията е само нов или поправен клон `elif cmd == "del":` — сам или до непроменени съседи.
 
     Жив qwen3:4b, 2027-01-02, „Добави команда del“: верният клон без разделител беше отказан два пъти
     поред (37 + 53 s) и ходът изтече. Отива преди последния клон на същата верига, и в упътването."""
@@ -1003,11 +1003,12 @@ def new_branch(body: str, source: str) -> tuple[str, str] | None:
     if any(not {id(b) for b in c} <= {id(b) for b in chain} for c in chains):
         return None                                             # две отделни вериги: мястото не е ясно
     old = {_choice(b)[1]: [ast.dump(x) for x in b.body] for b in chain}
-    fresh = [b for b in branches if _choice(b)[1] not in old]
-    if len(fresh) != 1 or any(old[_choice(b)[1]] != [ast.dump(x) for x in b.body] for b in branches if b is not fresh[0]):
+    fresh = [b for b in branches if old.get(_choice(b)[1]) != [ast.dump(x) for x in b.body]]
+    if len(fresh) != 1:
         return None
     lines = source.split("\n")
-    at = chain[-1].lineno - 1
+    there = next((b for b in chain if _choice(b)[1] == _choice(fresh[0])[1]), None)
+    at = (there or chain[-1]).lineno - 1
     if not lines[at].lstrip().startswith("elif "):
         return None
     pad = lines[at][:len(lines[at]) - len(lines[at].lstrip())]
@@ -1015,6 +1016,9 @@ def new_branch(body: str, source: str) -> tuple[str, str] | None:
     added = text.split("\n")[fresh[0].lineno - 1:last]
     added[0] = re.sub(r"^\s*(?:el)?if\b", "elif", added[0])
     added = [pad + ln if ln.strip() else ln for ln in added]
+    if there is not None:                                       # поправеният клон замества стария
+        was = "\n".join(lines[at:max(x.end_lineno or x.lineno for x in there.body)])
+        return (was, "\n".join(added)) if source.count(was) == 1 else None
     name, known = _choice(fresh[0])[1], _choice(chain[-1])[1]
     code = "\n".join(added)
     arg = "" if "sys.argv[2" not in code else " <number>" if re.search(r"int\(\s*sys\.argv\[2\]", code) else " <text>"

@@ -228,7 +228,8 @@ def test_a_new_command_is_tried_on_two_records(turn, tmp_path, ask, good, bad, s
     assert not (tmp_path / "notes.json").exists()
     (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
     _, out, asked = turn(ask, "[READ_FILE: notes.py]", bad)
-    assert wrong in asked[2] and "го пробвах" not in out["result"], asked
+    assert "elif cmd ==" in asked[1] and "---GENESIS" not in asked[1]          # образецът е след файла
+    assert wrong in asked[2] and "прати само клона, поправен:\n[EDIT_FILE: notes.py]\n    elif cmd ==" in asked[2] and "го пробвах" not in out["result"], asked
 
 
 def test_with_real_notes_no_trial_records_are_added(turn, tmp_path):
@@ -257,7 +258,7 @@ def test_a_new_command_has_its_place(tmp_path):
     from genesis_agent.code_check import command_hint
     (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
     hint = command_hint("Добави команда del <номер> в notes.py", tmp_path)[0]
-    assert '[EDIT_FILE: notes.py]\n    elif cmd == "del":\n' in hint and "<номер> е sys.argv[2]" in hint
+    assert '[EDIT_FILE: notes.py]\n    elif cmd == "del":\n' in hint and "мястото е int(sys.argv[2]) - 1" in hint
     for other in ("Добави команда list в notes.py", "Какво прави команда del в notes.py", "Добави команда del"):
         assert command_hint(other, tmp_path) == []
 
@@ -287,3 +288,21 @@ def test_an_unclear_branch_is_refused(body):
 def test_two_chains_have_no_single_place():
     from genesis_agent.tool_schemas import new_branch
     assert new_branch(BRANCH, USAGE + "\n\ndef other(cmd):\n    if cmd == 'x':\n        return 1\n    elif cmd == 'y':\n        return 2\n") is None
+
+
+def test_a_fixed_branch_replaces_the_old():
+    from genesis_agent.tool_schemas import new_branch
+    was = USAGE.replace(LIST, BRANCH.replace(" - 1", "") + LIST)
+    assert was.replace(*(new_branch(BRANCH, was) or ("", ""))) == was.replace("pop(int(sys.argv[2]))", "pop(int(sys.argv[2]) - 1)")
+
+
+def test_the_change_has_to_be_saved(turn, tmp_path):
+    """notes.pop(index) без save(notes): верен на вид клон, бележката си остава."""
+    saving = USAGE.replace("        notes.append(sys.argv[2])\n", "        notes.append(sys.argv[2])\n        save(notes)\n").replace(
+        '    with open(FILE, "w", encoding="utf-8") as f:\n        json.dump(notes, f)\n', "").replace(
+        "def main", 'def save(notes):\n    with open(FILE, "w", encoding="utf-8") as f:\n        json.dump(notes, f)\n\n\ndef main')
+    (tmp_path / "notes.py").write_text(saving, encoding="utf-8")
+    good = BRANCH + "        save(notes)\n"
+    _, out, asked = turn("Добави команда del <номер> в notes.py, която трие бележка", f"[EDIT_FILE: notes.py]\n{BRANCH}[END_EDIT]", f"[EDIT_FILE: notes.py]\n{good}[END_EDIT]")
+    assert "запиши промяната с `save(notes)`" in asked[0] and "Липсва `save(notes)` след промяната." in asked[1]
+    assert len(asked) == 2 and "1 call Ana" in out["result"] and good in (tmp_path / "notes.py").read_text(encoding="utf-8")

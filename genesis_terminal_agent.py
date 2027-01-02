@@ -152,6 +152,7 @@ from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.code_check import TrialDataCheck as _TrialDataCheck
+from genesis_agent.code_check import command_hint as _command_hint
 from genesis_agent.code_check import first_read as _first_read
 from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
@@ -2665,6 +2666,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _full, tool_results = tool_results, [brief_overview(user_input, brief_js(user_input, brief_page(user_input, brief_code(user_input, r, _root), _root), _root), _root) for r in tool_results]
                     _read_once = _full != tool_results
                 _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
+                # След файла, не преди него: казано в заявката, не личеше и той преписваше всичко (4 от 4, 2027-01-02).
+                if not _ready_list and len(tool_results) == 1 and tool_results[0].startswith("[READ_FILE: ") and not _run_check._written:
+                    _ready_list = "".join(f"\n\n{h}" for h in _command_hint(user_input, Path(genesis_skills._WORKSPACE)))
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).
             messages.append({"role": "system",
