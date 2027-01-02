@@ -62,10 +62,10 @@ def test_two_changes_of_a_table(ws, monkeypatch, capsys):
 
 def test_the_half_that_was_forgotten_is_done(ws, monkeypatch, capsys):
     """Добави реда, остави Клиент3 и отговори „и Клиент3 е махнат“ (2027-01-02)."""
-    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv клиент Клиент81 от София и махни Клиент3.",
+    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv още един клиент от София и махни Клиент3.",
                            "[EDIT_FILE: c.csv]\nКлиент81,София,55\n[END_EDIT]", "Клиент81 е добавен, а Клиент3 е махнат.")
     assert "махни Клиент3 — направено е" in asked[-1]
-    assert "Прати само новия ред" in asked[0] and "само: Добави клиент Клиент81 от София. Другото — махни Клиент3 — Genesis го прави" in asked[0]
+    assert "Прати само новия ред" in asked[0] and "само: Добави още един клиент от София. Другото — махни Клиент3 — Genesis го прави" in asked[0]
     assert rc == 0 and out["ok"] and (ws / "c.csv").read_text(encoding="utf-8").splitlines() == [HEAD, *(r for r in ROWS if not r.startswith("Клиент3,")), "Клиент81,София,55"], out["warnings"]
 
 
@@ -122,7 +122,7 @@ def test_a_condition_is_never_ignored(ws, ask):
 
 @pytest.mark.parametrize("ask, line", [
     ("Добави в c.csv клиент Клиент81 от София със sum 55.", "Клиент81,София,55"), ("Добави клиент Иван Петров от Велико Търново със сума 12 в c.csv", "Иван Петров,Велико Търново,12"), ("Add a new row to c.csv: name Ivan, city Sofia, sum 7", "Ivan,Sofia,7"),
-    ("Добави в c.csv клиент Клиент81 от София", ""), ("Добави в c.csv клиент Клиент81 от София със sum много", ""), ("Добави в c.csv двама клиенти от София със sum 5", ""), ("Добави в c.csv клиент Клиент81 от София със sum 55 и телефон 0888", "")])
+    ("Добави в c.csv клиент Клиент81 от София", "Клиент81,София,"), ("Добави в c.csv още един клиент от София", ""), ("Добави в c.csv клиент Клиент81 от София със sum много", ""), ("Добави в c.csv двама клиенти от София със sum 5", ""), ("Добави в c.csv клиент Клиент81 от София със sum 55 и телефон 0888", "")])
 def test_a_row_with_every_value_said(ws, ask, line):
     from genesis_agent.table_check import NewRowCheck
     check = NewRowCheck(ask, ws)

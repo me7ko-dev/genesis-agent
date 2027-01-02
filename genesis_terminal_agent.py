@@ -162,6 +162,7 @@ from genesis_agent.line_check import LINE_CHECKS as _LINE_CHECKS
 from genesis_agent.line_check import brief_js
 from genesis_agent.list_check import CHECKS as _LIST_CHECKS
 from genesis_agent.list_check import FACT_WARNING as _FACT_WARNING
+from genesis_agent.overview import brief_overview
 from genesis_agent.page_check import FinalCheck as _PageCheck
 from genesis_agent.parts_check import PartsCheck as _PartsCheck
 from genesis_agent.paths import (
@@ -2627,7 +2628,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     tool_results = [_known.brief(r) for r in tool_results]
                 if not _read_once:
                     _root = Path(genesis_skills._WORKSPACE)
-                    _full, tool_results = tool_results, [brief_js(user_input, brief_page(user_input, brief_code(user_input, r, _root), _root), _root) for r in tool_results]
+                    _full, tool_results = tool_results, [brief_overview(user_input, brief_js(user_input, brief_page(user_input, brief_code(user_input, r, _root), _root), _root), _root) for r in tool_results]
                     _read_once = _full != tool_results
                 _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
             # Инструкцията живее в budget, за да я маха budget_history от

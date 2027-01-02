@@ -647,8 +647,6 @@ class NewRowCheck(_TableCheck):
 
     what = "Новият ред е добавен накрая, общо {rows}."
 
-    unsaid: tuple[str, ...] = ()
-
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         if len(names) != 1 or not _ADD_ROW.match(said) or _NOT_A_ROW.search(said):
             return None
@@ -665,23 +663,24 @@ class NewRowCheck(_TableCheck):
                 row[i] = (found["q"] or found["w"]).strip()
                 left = left[:found.start()] + " " + left[found.end():]
         missing = [i for i in range(len(table.head)) if i not in row]
-        if len(missing) == 2 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
+        if len(missing) > 1 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
             row[missing.pop(0)] = str(ids[-1] + 1)
         rest = re.sub(r"(?<!\w)(?:със?|и|на|за|нов[аио]?|with|and|new|an?|the)(?!\w)|[,;:]", " ", left, flags=re.IGNORECASE)
         named = re.fullmatch(rf"\s*(?:[a-zа-я]+\s+)?(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}))\s*", rest)
-        if len(missing) > 1 and row and named:
-            # Първата е името, за другите не е казано нищо.
-            self.unsaid = tuple(table.head[i] for i in missing[1:])
-        if missing and (len(missing) != 1 or not named) or not missing and rest.strip():
+        # Първата неказана е името, другите остават празни: за „клиент Клиент81 от София“ моделът
+        # записваше измислена сума 0, и след „не измисляй“ (жив qwen3:4b, 2027-01-02, 5 от 5).
+        unsaid = missing[1:] if row and named else []
+        if missing and (len(missing) != 1 + len(unsaid) or not named) or not missing and rest.strip():
             return None
         if missing and named:
             row[missing[0]] = (named["q"] or named["w"]).strip()
-        cells = [row[i] for i in range(len(table.head))]
-        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells)):
+        cells = [row.get(i, "") for i in range(len(table.head))]
+        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells) if i not in unsaid):
             return None
         line = table.mark.join(cells)
         self._sources = names
-        self.what = f"Новият ред {line} се добавя накрая.".replace("{", "(").replace("}", ")")
+        empty = f" За {', '.join(table.head[i] for i in unsaid)} не е казано нищо и остава празно — кажи го." if unsaid else ""
+        self.what = f"Новият ред {line} се добавя накрая.{empty}".replace("{", "(").replace("}", ")")
         return names[0], [*table.lines, line]
 
     def _fine(self, now: list[str], want: list[str]) -> bool:
@@ -698,11 +697,8 @@ def new_row_hint(request: str, workspace: Path) -> list[str]:
     table = check._read(names[0])
     if len(table.rows) <= _SMALL:
         return []
-    # Иначе „клиент Клиент81 от София“ влизаше с измислена сума 0 (жив qwen3:4b, 2027-01-02, 3 от 3).
-    unsaid = NewRowCheck(request, workspace).unsaid
-    empty = f"\nЗа {', '.join(unsaid)} не е казано нищо — остави празно след „{table.mark}“, не измисляй, и кажи, че липсва." if unsaid else ""
     return [(f"{names[0]} е {len(table.rows) - 1} реда с колони {table.lines[0]} — не го чети и не го преписвай. Прати само новия ред, Genesis го слага накрая:\n"
-             f"[EDIT_FILE: {names[0]}]\nстойностите, разделени с „{table.mark}“\n[END_EDIT]" + empty)]
+             f"[EDIT_FILE: {names[0]}]\nстойностите, разделени с „{table.mark}“\n[END_EDIT]")]
 
 
 _ROWS_ASK = re.compile(r"\b(?:колко|кои|кой|коя|брой|изброй|каква|какво|какъв|средн\w*|сбор\w*|сума\w*|which|how\s+many|how\s+much|list|what|who|count)\b", re.IGNORECASE)

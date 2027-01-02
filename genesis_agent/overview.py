@@ -11,6 +11,7 @@ from pathlib import Path
 from genesis_agent.file_facts import _CHANGE, _number, _shown, _table
 from genesis_agent.line_check import _js_functions
 from genesis_agent.notifier import redact
+from genesis_agent.table_check import _unseen
 
 _ASK = re.compile(r"\b(?:какво\s+(?:има|съдържа|е|прави|правят|пише)|опиши|обясни|обобщи|разкажи|what\s+(?:is|does|do)|what's|describe|explain|summari[sz]e)\b", re.IGNORECASE)
 _ANY = re.compile(r"(?<![\w./\\-])[\w./-]*\w\.(?:csv|tsv|json|py|jsx?|mjs|cjs|tsx?)\b", re.IGNORECASE)
@@ -98,3 +99,14 @@ def _code(name: str, workspace: Path) -> str:
     if len(shown.splitlines()) > min(_MOST_LINES, total * 2 // 3):
         return ""
     return f"{name} е {total} реда с {len(blocks)} функции/класа. Ето го целия, само повторенията са събрани — няма нужда да го четеш:\n{shown}\n"
+
+
+def brief_overview(request: str, result: str, workspace: Path) -> str:
+    """Прочетен въпреки „няма нужда“: същото кратко вместо целия файл. Поиска ли го пак, получава го."""
+    head = result.partition("\n")[0]
+    names = list(dict.fromkeys(_ANY.findall(request or "")))
+    if not head.startswith("[READ_FILE") or "|" in head or len(names) != 1 or not re.search(rf"(?:^|[\s/\\]){re.escape(Path(names[0]).name)}\]", head) \
+            or not (hint := overview_hint(request, workspace)):
+        return result
+    _unseen(workspace, names)
+    return f"{head}\n{hint[0]}\n(За част от него: [READ_FILE: {names[0]} | 1 | 80].)"

@@ -6,7 +6,8 @@ import json
 import pytest
 
 from genesis_agent.claim_check import local_hint
-from genesis_agent.overview import overview_hint
+from genesis_agent.overview import brief_overview, overview_hint
+from genesis_agent.table_check import NewRowCheck
 
 JS = "".join(f"function f{i}(x) {{\n  return x + {i};\n}}\n\n" for i in range(50)) + "function total(items) {\n  let s = 0;\n  return s;\n}\n\nmodule.exports = { total, f1 };\n"
 
@@ -34,6 +35,15 @@ def test_other_questions_are_left(ws, ask):
     assert not overview_hint(ask, ws)
 
 
+def test_a_file_read_anyway_comes_short(ws):
+    """Прочете го въпреки „няма нужда“: 103 s вместо 30 (същия ден)."""
+    full = f"[READ_FILE: {ws / 'shop.js'}]\n{JS}"
+    short = brief_overview("Обясни накратко какво прави shop.js.", full, ws)
+    assert "function total" in short and "f48" not in short and len(short) < len(full) / 3
+    assert brief_overview("Обясни накратко какво прави shop.js.", full.replace("shop.js", "a.js"), ws) == full.replace("shop.js", "a.js")
+    assert brief_overview("Обясни какво прави total в shop.js.", full, ws) == full
+
+
 def test_a_secret_is_not_shown(ws):
     (ws / "u.csv").write_text("name,token\n" + "".join(f"К{i},ghp_{'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'}\n" for i in range(20)), encoding="utf-8")
     assert "ghp_" not in local_hint("Какво има в u.csv?", ws)
@@ -41,5 +51,5 @@ def test_a_secret_is_not_shown(ws):
 
 def test_an_unsaid_value_is_not_made_up(ws):
     (ws / "c.csv").write_text("name,city,sum\n" + "".join(f"К{i},Русе,{i}\n" for i in range(1, 31)), encoding="utf-8")
-    assert "За sum не е казано нищо — остави празно" in local_hint("Добави в c.csv клиент К81 от София.", ws)
-    assert "не е казано" not in local_hint("Добави ред в c.csv", ws)
+    check = NewRowCheck("Добави в c.csv клиент К81 от София.", ws)
+    assert check._want[-1] == "К81,София," and "За sum не е казано нищо и остава празно — кажи го" in check.hint()
