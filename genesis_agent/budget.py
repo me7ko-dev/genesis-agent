@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import math
+import os
 import posixpath
 import re
 from collections import defaultdict
@@ -338,6 +339,10 @@ def _elide_old_writes(messages: list[dict], k: int) -> list[dict]:
     return out
 
 
+# Без системния промпт (него local_context го скъсява отделно): ~2600 токена, побира се и в 4096 с отговора; над това старото се свива, както за всички.
+LOCAL_KEEP_CHARS = 6000
+
+
 def budget_history(messages, *, fresh: int | None = None,
                    stale_limit: int | None = None) -> list[dict]:
     """Свива СТАРИТЕ tool резултати точно преди заявката тръгне към модела.
@@ -368,6 +373,11 @@ def budget_history(messages, *, fresh: int | None = None,
     if ELIDE_OLD_WRITES:
         msgs = _elide_old_writes(msgs, ELIDE_WRITE_ROUNDS)
     if stale_limit <= 0:
+        return request_window(msgs)
+
+    # Локалният модел чете само новото, докато старото е непипнато. Махнатото указание от първия
+    # резултат го караше да препрочете 1028 от 1626 токена: 12–15 s на ход (жив qwen3:4b, 2027-01-02).
+    if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and sum(len(str(m.get("content", ""))) for m in msgs[1:] if isinstance(m, dict)) <= LOCAL_KEEP_CHARS:
         return request_window(msgs)
 
     result_idx = [i for i, m in enumerate(msgs) if isinstance(m, dict) and _is_tool_result(m)]

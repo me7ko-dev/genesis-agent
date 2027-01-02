@@ -140,6 +140,20 @@ _LIST_ARGS = frozenset({"items", "lst", "xs", "nums", "numbers", "arr", "array",
 _TEXT_ARGS = frozenset({"s", "text", "word", "string", "txt"})
 
 
+_WAITS = re.compile(r"\b(?:input|serve_forever|mainloop|run_forever|socket|tkinter|flask|uvicorn|http\.server|requests|urllib|webbrowser|smtplib)\b|\.run\(|\bwhile\s+True\b|\bsleep\(", re.IGNORECASE)
+_ORDERS = re.compile(r"\b(?:добави|сложи|махни|изтрий|премахни|смени|замени|преименувай|премести|направи|поправи|оправи|създай|раздели|извади|обедини|вмъкни|допиши|преведи|"
+                     r"add|remove|delete|change|replace|rename|move|make|fix|create|split|insert)\b", re.IGNORECASE)
+
+
+def one_change(request: str, names: list[str]) -> bool:
+    """Една промяна и нищо друго — само тогава отчетът може да е от Genesis."""
+    from genesis_agent.table_check import nothing_else_asked
+    # „median греши при четен брой. Поправи я.“ е една молба в две изречения.
+    request = re.sub(r"[.!]\s+(?:поправи|оправи)(?:\s+(?:го|я|ги|грешката))?\s*[.!]?\s*$", "", request or "", flags=re.IGNORECASE)
+    return len(_ORDERS.findall(request)) <= 1 and not re.search(r"\bи\s+(?:да\b|(?:(?:го|я|ги|ми)\s+)*[а-я]{2,}(?:и|й)\b|тест\w*|документ\w*|readme)|\bтест\w*", request, re.IGNORECASE) \
+        and nothing_else_asked(request, names)
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
@@ -154,6 +168,8 @@ class RunCheck:
         self._written: dict[str, Path] = {}
         self._unrun: set[str] = set()
         self._nudged = False
+        self._others = False
+        self._edits, self._diff = 0, ""     # за отчета след зелено пускане
         self._literals = literals(task)
         self._options = OPTION_RE.findall(task or "")
         self._same, self._same_file = self._same_command(task or ""), ""
@@ -221,6 +237,26 @@ class RunCheck:
         names = [n for n in found if re.fullmatch(r"[\w./-]+", n)][:5]
         return f"\nЗапочни с готовите тестове: [RUN_CMD: {PYTHON} -m pytest -q {' '.join(names)}]" if names else ""
 
+    def _not_called(self, tree: ast.Module) -> ast.FunctionDef | None:
+        """Сменена или нова функция, която самият файл не вика: `python3 inv.py` → 6 не казва нищо за нея
+        (жив qwen3:4b, 2027-01-02 — „пробвах го“ след добавена cheapest)."""
+        if not self._brief or not self._diff:
+            return None
+        rows, at = set(), 0
+        for ln in self._diff.splitlines():
+            if hunk := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln):
+                at = int(hunk[1])
+            elif at and not ln.startswith("-"):
+                if ln.startswith("+"):
+                    rows.add(at)
+                at += 1
+        for f in tree.body:
+            if isinstance(f, ast.FunctionDef) and not f.name.startswith("_") and not f.decorator_list and rows & set(range(f.lineno, (f.end_lineno or f.lineno) + 1)):
+                own = {id(x) for x in ast.walk(f)}
+                if not any(isinstance(x, ast.Name) and x.id == f.name and id(x) not in own for x in ast.walk(tree)):
+                    return f
+        return None
+
     def _run_command(self) -> str:
         """Готова команда за записания файл; `<вход>` нарочно не е валиден Python —
         преписан буквално гърми, а `print(...)` би минал за пускане."""
@@ -235,6 +271,10 @@ class RunCheck:
             in_root = self._root is None or path.parent in (Path("."), self._root, self._root.resolve())
             plain = all(isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign,
                                        ast.AnnAssign)) or _is_docstring(n) for n in tree.body)
+            guarded = all(isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign)) or _is_docstring(n)
+                          or isinstance(n, ast.If) and "__name__" in ast.unparse(n.test) for n in tree.body)
+            if guarded and in_root and path.stem.isidentifier() and (new := self._not_called(tree)):
+                return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{new.name}({_inputs(new)}))"]'
             if funcs and plain and in_root and path.stem.isidentifier():
                 return f'[RUN_CMD: {PYTHON} -c "import {path.stem}; print({path.stem}.{funcs[-1].name}({_inputs(funcs[-1])}))"]'
             if re.fullmatch(r"[\w./:\\-]+", str(path)):
@@ -280,7 +320,11 @@ class RunCheck:
         result = result or ""
         for p in _WRITTEN.findall(result):
             path = Path(p.strip())
-            if path.suffix.lower() == ".py":
+            if path.suffix.lower() != ".py":
+                self._others = True         # измислен items.json: отчетът само за inv.py би го скрил
+            else:
+                self._edits += 1
+                self._diff = result.partition("\n")[2] if result.startswith("[EDIT_FILE") else ""
                 self._written[path.name] = path
                 self._unrun.add(path.name)
                 self._ran_ok = self._compared = False
@@ -332,13 +376,58 @@ class RunCheck:
             return False
         return bool(self._written) and not self._nudged
 
+    def ready_run(self) -> str:
+        """Командата, която Genesis пуска сам веднага след редакцията; "" — входът е работа на модела.
+
+        Жив qwen3:4b, 2027-01-02: „готово“ преди пробата (21 s), после самата команда (5 s) — а
+        `python3 inv.py` се знаеше от самото начало. Минава през същата защита като негова."""
+        if not self._brief or self._same or len(self._unrun) != 1 or not self.due():
+            return ""
+        path = next(iter(p for n, p in self._written.items() if n in self._unrun))
+        if tests := self._tests_command():
+            return tests.split(": ", 1)[1]
+        command = self._run_command()
+        try:
+            source = path.read_text(encoding="utf-8") if path.is_absolute() or self._root is None else (self._root / path).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return ""
+        # Сървър, прозорец, въпрос към човека, запис по диска: не се пуска само за проба.
+        if not re.fullmatch(rf"\[RUN_CMD: {PYTHON} [\w./:\\-]+\]", command) or _CHANGES_FILES.search(source) or _WAITS.search(source):
+            return ""
+        return command
+
+    def report(self, request: str, results: list[str]) -> str:
+        """Отчетът след зелено пускане — какво е сменено и какво излезе; "" — пише го моделът.
+
+        Същият ден: 14–17 s, за да преразкаже изход, който вече се вижда, веднъж с „файлът е преименуван“."""
+        run = _RUN_HEADER.match(results[-1] or "") if results else None
+        if not self._brief or not run or run[2] != "0" or not self._ran_ok or self._unrun or self._others or len(self._written) != 1 or not one_change(request, list(self._written)):
+            return ""
+        out = (results[-1] or "")[run.end():].strip()
+        if len(out) > 600 or "[SANDBOX" in out or _ERROR_LINE.search(out) or _FAIL_COUNT.search(out):
+            return ""
+        name = next(iter(self._written))
+        changed = [ln for ln in self._diff.splitlines() if re.match(r"[+-](?!\+\+ |-- )", ln)]
+        shown = "\n```diff\n" + "\n".join(ln[:200] for ln in changed) + "\n```" if 0 < len(changed) <= 16 and self._edits == 1 else ""
+        said = f"Изходът:\n```\n{out}\n```" if out else "Минава без грешка и не печата нищо."
+        path = next(iter(self._written.values()))
+        try:
+            new = self._not_called(ast.parse((path if path.is_absolute() or self._root is None else self._root / path).read_text(encoding="utf-8")))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return ""
+        if new is not None and not re.search(rf"\b{re.escape(new.name)}\b", run[1]):
+            said += f" Тази проба не вика {new.name}."
+        return f"{'Смених' if self._edits == 1 and self._diff else 'Записах'} {name} и го пробвах с `{run[1]}`. {said}{shown}"
+
     def after(self, results: list[str]) -> str:
         """Само препрочете сменения файл → пробата веднага, не чак при „готово“.
 
         Жив qwen3:4b, 2027-01-02: верният fmt беше записан на 42-ата секунда, после го
         прочете пак и го смята наум 167 s, до края на времето, без да го пусне."""
         read = [re.match(r"\[READ_FILE: ([^\n]*?)\]\n", r or "") for r in results]
-        if not self._brief or not read or not all(m and Path(m[1].strip()).name in self._unrun for m in read) or not self.due():
+        # Току-що записан код: пробата веднага, иначе първо пише „готово“ (21 s на ход, същия ден).
+        wrote = bool(results) and all(_WRITTEN.match(r or "") for r in results)
+        if not self._brief or not wrote and (not read or not all(m and Path(m[1].strip()).name in self._unrun for m in read)) or not self.due():
             return ""
         said = self.note()
         self._nudged = False                # това не е подканата в края на хода

@@ -2638,8 +2638,20 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 ui.warn(f"Достигнат таван от {_TOOL_ROUND_CAP} инструмент-рунда "
                         "за това съобщение — спирам тук, продължи с ново съобщение.")
                 break
-            _ready_list = ""
+            _ready_list = _report = ""
             if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
+                _clean = not any("❌" in (r or "").split("\n", 1)[0] for r in tool_results)
+                if _clean and os.environ.get("GENESIS_DIRECT") != "0" and not any(c.due() for c in _lists) and (_command := _run_check.ready_run()):
+                    ui.info("Пробвам записания код.")
+                    _ran = parse_and_execute_tools(_command)
+                    _executed.extend(claim_check.executed_from_text_results(_ran))
+                    for _r in _ran:
+                        ui.tool("RUN_CMD", _r)
+                        for _watch in (_run_check, _mismatch, _crash, _silent, _trial, _option_check, _refused, _accept):
+                            _watch.observe(_r)
+                    tool_results = [*tool_results, *_ran]
+                if _clean and os.environ.get("GENESIS_DIRECT") != "0" and not any(c.due() for c in _lists):
+                    _report = _run_check.report(user_input, tool_results)
                 for _known in _known_files:
                     tool_results = [_known.brief(r) for r in tool_results]
                 if not _read_once:
@@ -2658,6 +2670,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 response, tool_calls, _direct = _direct.done_text(), None, None
                 continue
             _direct = None      # отказан или непълен запис: оттук нататък е работа на модела
+            if _report:
+                response, tool_calls = _report, None
+                continue
             with ui.thinking("Анализирам...", "aesthetic"):
                 response, tool_calls = ask_genesis(messages, tools=_turn_tools())
     except KeyboardInterrupt:
