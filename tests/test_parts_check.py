@@ -47,9 +47,10 @@ def test_a_request_is_split(ask, parts):
 
 
 def test_both_prices_are_changed(ws, monkeypatch, capsys):
-    rc, out, _ = _turn(monkeypatch, capsys, "Смени цената на Стока 5 на 10 и на Стока 6 на 12 в items.json.", "Двете цени са сменени в items.json.")
+    rc, out, asked = _turn(monkeypatch, capsys, "Смени цената на Стока 5 на 10 и на Стока 6 на 12 в items.json.", "Двете цени са сменени в items.json.")
     want = [{**d, "price": {5: 10, 6: 12}.get(d["id"], d["price"])} for d in ITEMS]
     assert rc == 0 and out["ok"] and json.loads((ws / "items.json").read_text(encoding="utf-8")) == want, out["warnings"]
+    assert "price на Стока 5 се сменя от 35.5 на 10. price на Стока 6 се сменя от 42.5 на 12." in asked[0]
 
 
 def test_two_changes_of_a_table(ws, monkeypatch, capsys):
@@ -60,10 +61,16 @@ def test_two_changes_of_a_table(ws, monkeypatch, capsys):
 
 def test_the_half_that_was_forgotten_is_done(ws, monkeypatch, capsys):
     """Добави реда, остави Клиент3 и отговори „и Клиент3 е махнат“ (2027-01-02)."""
-    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv клиент Клиент81 от София със sum 55 и махни Клиент3.",
+    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv клиент Клиент81 от София и махни Клиент3.",
                            "[EDIT_FILE: c.csv]\nКлиент81,София,55\n[END_EDIT]", "Клиент81 е добавен, а Клиент3 е махнат.")
-    assert "Прати само новия ред" in asked[0] and "Genesis я прави сам, след теб: махни Клиент3" in asked[0]
+    assert "махни Клиент3 — направено е" in asked[-1]
+    assert "Прати само новия ред" in asked[0] and "само: Добави клиент Клиент81 от София. Другото — махни Клиент3 — Genesis го прави" in asked[0]
     assert rc == 0 and out["ok"] and (ws / "c.csv").read_text(encoding="utf-8").splitlines() == [HEAD, *(r for r in ROWS if not r.startswith("Клиент3,")), "Клиент81,София,55"], out["warnings"]
+
+
+def test_a_row_and_a_removal_are_one_file(ws):
+    check = PartsCheck("Добави в c.csv клиент Клиент81 от София със sum 55 и махни Клиент3.", ws)
+    assert check.hint() and check._want == [HEAD, *(r for r in ROWS if not r.startswith("Клиент3,")), "Клиент81,София,55"]
 
 
 def test_nothing_known_is_left_to_the_model(ws):
@@ -88,3 +95,12 @@ def test_a_condition_is_never_ignored(ws, ask):
     assert sure(ask)
     for condition in (" само за Русе", " за клиентите от Русе", " без Ана", " само за първите 2 реда", " освен Боян", " за новите клиенти", " за Бургас"):
         assert not sure(ask + condition), condition
+
+
+@pytest.mark.parametrize("ask, line", [
+    ("Добави в c.csv клиент Клиент81 от София със sum 55.", "Клиент81,София,55"), ("Добави клиент Иван Петров от Велико Търново със сума 12 в c.csv", "Иван Петров,Велико Търново,12"), ("Add a new row to c.csv: name Ivan, city Sofia, sum 7", "Ivan,Sofia,7"),
+    ("Добави в c.csv клиент Клиент81 от София", ""), ("Добави в c.csv клиент Клиент81 от София със sum много", ""), ("Добави в c.csv двама клиенти от София със sum 5", ""), ("Добави в c.csv клиент Клиент81 от София със sum 55 и телефон 0888", "")])
+def test_a_row_with_every_value_said(ws, ask, line):
+    from genesis_agent.table_check import NewRowCheck
+    check = NewRowCheck(ask, ws)
+    assert bool(check.name) == bool(line) and (not line or check._want == [HEAD, *ROWS, line])

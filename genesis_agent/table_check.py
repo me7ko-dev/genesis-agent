@@ -634,11 +634,60 @@ def twice_hint(request: str, workspace: Path) -> list[str]:
 _ADD_ROW = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|впиши|допиши|add|append)\b", re.IGNORECASE)
 
 
+_NOT_A_ROW = re.compile(r"\b(?:колон\w*|column\w*|всек\w+|each|every|скрипт\w*|функци\w*|script|function)\b", re.IGNORECASE)
+_WORDS = r"[A-ZА-Я][\w.-]*(?:\s+[A-ZА-Я][\w.-]*)*"
+_CELL = rf"(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}|[^\s,;]+))"
+
+
+class NewRowCheck(_TableCheck):
+    """„Добави в c.csv клиент Клиент81 от София със sum 55“ — всяка стойност е казана, редът се знае.
+
+    С „прати само новия ред“ пак прочете таблицата и я запреписва, над 200 s (жив qwen3:4b, 2027-01-02,
+    1 от 3, когато в заявката има и второ искане)."""
+
+    what = "Новият ред е добавен накрая, общо {rows}."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        if len(names) != 1 or not _ADD_ROW.match(said) or _NOT_A_ROW.search(said):
+            return None
+        table = self._read(names[0])
+        if not table.rows:
+            return None
+        left = re.sub(r"\s+(?:в|във|to|in|into)$", "", _ADD_ROW.sub("", said, count=1).strip(" .!"))
+        left = " " + re.sub(r"^(?:(?:an?\s+|един\s+)?(?:new\s+|нов\s+)?(?:row|ред|запис|record)\b)?\s*(?:(?:в|във|to|in|into)\b)?\s*:?", "", left, flags=re.IGNORECASE) + " "
+        row: dict[int, str] = {}
+        for i, head in enumerate(table.head):
+            place = r"|(?<!\w)(?:от|from)" if head.lower() in ("city", "town", "град") else ""
+            found = re.search(rf"(?i:{_named(head)}{place})\s*[:=]?\s*" + _CELL, left)
+            if found:
+                row[i] = (found["q"] or found["w"]).strip()
+                left = left[:found.start()] + " " + left[found.end():]
+        missing = [i for i in range(len(table.head)) if i not in row]
+        if len(missing) == 2 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
+            row[missing.pop(0)] = str(ids[-1] + 1)
+        rest = re.sub(r"(?<!\w)(?:със?|и|на|за|нов[аио]?|with|and|new|an?|the)(?!\w)|[,;:]", " ", left, flags=re.IGNORECASE)
+        named = re.fullmatch(rf"\s*(?:[a-zа-я]+\s+)?(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}))\s*", rest)
+        if missing and (len(missing) != 1 or not named) or not missing and rest.strip():
+            return None
+        if missing and named:
+            row[missing[0]] = (named["q"] or named["w"]).strip()
+        cells = [row[i] for i in range(len(table.head))]
+        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells)):
+            return None
+        line = table.mark.join(cells)
+        self._sources = names
+        self.what = f"Новият ред {line} се добавя накрая.".replace("{", "(").replace("}", ")")
+        return names[0], [*table.lines, line]
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return now == want
+
+
 def new_row_hint(request: str, workspace: Path) -> list[str]:
     """„Добави в c.csv клиент Клиент81 от София“ — целият файл наново заради един ред, над 200 s."""
     names = list(dict.fromkeys(_FILE.findall(request or "")))
     if len(names) != 1 or Path(names[0]).suffix.lower() not in (".csv", ".tsv") or not _ADD_ROW.match(request) \
-            or re.search(r"\b(?:колон\w*|column\w*|всек\w+|each|every|скрипт\w*|функци\w*|script|function)\b", request, re.IGNORECASE):
+            or _NOT_A_ROW.search(request):
         return []
     check = MergeCsvCheck("", workspace)
     table = check._read(names[0])
@@ -696,4 +745,4 @@ def rows_hint(request: str, workspace: Path) -> list[str]:
     return [f"Преброено от Genesis: {where} отговарят на условието{who}. {WHOLE_ANSWER}"]
 
 
-TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, TwiceCheck, ColumnCheck, CellCheck)
+TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, TwiceCheck, ColumnCheck, CellCheck, NewRowCheck)

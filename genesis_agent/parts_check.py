@@ -73,7 +73,7 @@ class PartsCheck(KnownFileCheck):
     def __init__(self, request: str, root: Path) -> None:
         super().__init__(request, root)
         name, parts = split_request(request)
-        self._later: list[str] = []
+        self._later, self._rest, self._took = list[str](), "", False
         if not name:
             return
         self._path = root / name
@@ -85,7 +85,7 @@ class PartsCheck(KnownFileCheck):
         text = self._text()
         if not text.strip():
             return
-        known: list[str] = []
+        known, facts = list[str](), list[str]()
         with tempfile.TemporaryDirectory() as made:
             copy = Path(made).resolve()
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
@@ -93,14 +93,17 @@ class PartsCheck(KnownFileCheck):
             for part in parts:
                 if found := self._one(part, copy, name):
                     known.append(part)
+                    # Без тях: „променена от 9.0 на 10.0“, а цената беше 35.5 (жив qwen3:4b, 2027-01-02).
+                    facts.append(found.what.format(rows=len(found._want) - 1, source=name, target=name))
                     (copy / name).write_text("\n".join(found._want) + "\n", encoding="utf-8", newline="\n")
             final = (copy / name).read_text(encoding="utf-8").splitlines()
         if len(known) == len(parts):
             self._sources = [name]
-            self.what = f"Заявката има {len(parts)} части и всичките са ясни.".replace("{", "(")
+            self.what = " ".join(dict.fromkeys(facts)).replace("{", "{{").replace("}", "}}")
             self._knows(name, final)
         elif known:
             self._later, self.name, self._from = known, name, name
+            self._rest = "; ".join(self._bare(p) for p in parts if p not in known)
 
     @staticmethod
     def _one(part: str, root: Path, name: str) -> KnownFileCheck | None:
@@ -123,8 +126,12 @@ class PartsCheck(KnownFileCheck):
     def hint(self) -> str:
         if not self._later:
             return super().hint()
-        mine = "; ".join(re.sub(rf"\s+(?:в|от)\s+{re.escape(self.name)}$", "", p) for p in self._later)
-        return f"\n\n(Тази част от заявката Genesis я прави сам, след теб: {mine}. Ти направи само останалото.)"
+        # „Ти направи само останалото“ не стигна: тръгна да маха Клиент3 с целия файл, над 200 s (1 от 2).
+        mine = "; ".join(self._bare(p) for p in self._later)
+        return f"\n\n(Твоята работа сега е само: {self._rest}. Другото — {mine} — Genesis го прави сам след това; не го прави ти.)"
+
+    def _bare(self, part: str) -> str:
+        return " ".join(re.sub(rf"\s+(?:в|от)\s+{re.escape(self.name)}$", "", part).split())
 
     def wrong(self) -> str:
         if not self._later:
@@ -138,7 +145,17 @@ class PartsCheck(KnownFileCheck):
         return said
 
     def after(self, results: list[str]) -> str:
-        return "" if self._later else super().after(results)
+        if not self._later:
+            return super().after(results)
+        if self._took and not self.wrong():
+            # Иначе: „Махането на Клиент3 е изключено от задачата и не е изпълнено“ при махнат ред (2 от 3).
+            self._took = False
+            return (f"\n\n(Записано е от Genesis: {'; '.join(self._bare(p) for p in self._later)} — направено е. Така заявката е изпълнена цялата: {self._rest}; "
+                    f"{'; '.join(self._bare(p) for p in self._later)}. Кажи го на потребителя с едно изречение, без инструменти.)")
+        if self._reminded or not any(self.name in r.split("]", 1)[0] for r in results) or not self.wrong():
+            return ""
+        self._reminded += 1
+        return self.hint()
 
     def brief(self, result: str) -> str:
         return result if self._later else super().brief(result)
@@ -150,7 +167,9 @@ class PartsCheck(KnownFileCheck):
         if not self._later:
             return super().shown(reply)
         found = self._next()
-        return found.shown(reply) if found else ""
+        written = found.shown(reply) if found else ""
+        self._took = self._took or bool(written)
+        return written
 
     def _fine(self, now: list[str], want: list[str]) -> bool:
         return now == want
