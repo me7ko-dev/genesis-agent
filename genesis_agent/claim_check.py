@@ -1723,6 +1723,30 @@ def _dark_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_HOVER_RE = re.compile(r"\bпри\s+(?:посочване|преминаване|задържане)\b|\bпосоч\w+\s+с\s+мишка\w*|\bhover\w*", re.IGNORECASE)
+_LOOK_RE = re.compile(r"\b(?:цвят\w*|червен\w*|зелен\w*|син(?:ьо|я|и)?|жълт\w*|черен|черн\w+|бял\w*|заоблен\w*|сянка|шрифт\w*|фон\w*|"
+                      r"colou?r\w*|red|green|blue|yellow|black|white|rounded|shadow|font|background)\b", re.IGNORECASE)
+
+
+def _look_hint(request: str, workspace: Path) -> list[str]:
+    """Вид на страница, чиито стилове са в друг файл. Жив qwen3:4b, 2027-01-02, „бутонът да е зелен и
+    да потъмнява при посочване“: сложи style="…" в index.html, където :hover изобщо не може."""
+    pages = [n for n in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if n.lower().endswith((".html", ".htm"))]
+    hover = _HOVER_RE.search(request)
+    if len(pages) != 1 or not (hover or _LOOK_RE.search(request)) or re.search(r"[\w-]\.(?:css|scss)\b", request):
+        return []
+    try:
+        text = (workspace / pages[0]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    sheets = [h for tag in re.findall(r"<link\b[^>]*>", text, re.IGNORECASE) if "stylesheet" in tag.lower()
+              for h in re.findall(r"""\bhref\s*=\s*["']([\w./-]+\.css)["']""", tag) if (workspace / pages[0]).parent.joinpath(h).is_file()]
+    where = f"Стиловете на {pages[0]} са в {sheets[0]}: прочети го и добави правилата там" if len(sheets) == 1 else ""
+    if hover:
+        where = (where or "Правилата отиват в <style>") + ", не в style=\"…\" — посочването е отделно правило, например button:hover { … }"
+    return [where + "."] if where else []
+
+
 def local_hint(request: str, workspace: Path) -> str:
     """Подсказка към самата заявка, само за локален модел; "" — няма нужда.
 
@@ -1766,7 +1790,7 @@ def local_hint(request: str, workspace: Path) -> str:
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
-    hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
+    hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)

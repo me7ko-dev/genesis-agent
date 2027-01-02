@@ -68,6 +68,7 @@ from genesis_agent.tool_schemas import (
     edit_list,
     ends_with_fenced_call,
     fix_arguments,
+    html_element,
     load_tool_arguments,
     lost_lines,
     normalize_block_closers,
@@ -2362,6 +2363,8 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     whole = whole or (whole_definition(body, source) if python else None)
     if not whole and suffix in (".css", ".scss", ".less"):
         whole = css_rules(body, source)
+    if not whole and suffix in (".html", ".htm"):
+        whole = html_element(body, source)
     if not whole and seen:
         whole = whole_file(body, source, json_file=suffix == ".json", python=python,
                            table=suffix in (".csv", ".tsv"))

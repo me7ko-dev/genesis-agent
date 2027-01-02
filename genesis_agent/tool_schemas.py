@@ -983,8 +983,14 @@ def css_rules(body: str, source: str) -> tuple[str, str] | None:
     for m in _CSS_RULE_RE.finditer(source):
         theirs.setdefault(key(m["sel"]), []).append(m)
     names = [key(m["sel"]) for m in mine]
-    if len(set(names)) != len(names) or any(len(theirs.get(n, [])) != 1 for n in names):
+    if len(set(names)) != len(names) or any(len(theirs.get(n, [])) > 1 for n in names):
         return None
+    # Съвсем ново правило за таг отива накрая: `button:hover {…}` няма какво да замени (2027-01-02).
+    # Непознат клас остава отказ — може да е сгрешено име.
+    fresh = [m for n, m in zip(names, mine, strict=True) if n not in theirs]
+    if not all(re.fullmatch(r"[a-z][a-z0-9]*(?::[a-z-]+)*", key(m["sel"])) for m in fresh):
+        return None
+    mine, names = [m for m in mine if m not in fresh], [n for n in names if n in theirs]
     out = source
     for name, m in sorted(zip(names, mine, strict=True), key=lambda x: -theirs[x[0]][0].start()):
         old = theirs[name][0]
@@ -995,7 +1001,36 @@ def css_rules(body: str, source: str) -> tuple[str, str] | None:
         if pad and not any(ln.startswith(pad) for ln in text.split("\n")[-1:]):
             text = text.replace("\n", "\n" + pad)
         out = out[:at] + text + out[old.end():]
+    for m in fresh:
+        out = out.rstrip("\n") + "\n\n" + m[0].strip() + "\n"
     return (source, out) if out != source else None
+
+
+_ELEMENT = re.compile(r"<(?P<tag>[a-z][\w-]*)\b(?P<attrs>[^<>]*)>(?P<text>.*?)</(?P=tag)\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def html_element(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията е новият вид на един елемент, който страницата има веднъж —
+    познат по текста си или по id.
+
+    Жив qwen3:4b, 2027-01-02, „бутонът да е зелен“: `<button style="…">Купи</button>` беше отказан
+    четири пъти до края на хода, а на страницата имаше само един бутон „Купи“."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip()
+    mine = _ELEMENT.fullmatch(new)
+    if not mine or "…" in new or "..." in new or len(re.findall(rf"<{mine['tag']}\b", new, re.IGNORECASE)) != 1:
+        return None
+
+    def ident(m: re.Match[str]) -> str:
+        found = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", m["attrs"])
+        return found[1] if found else ""
+
+    # От всеки отварящ таг поотделно: иначе <body>…</body> поглъща бутона в себе си.
+    same = [m for at in re.finditer(rf"<{re.escape(mine['tag'])}(?![\w-])", source, re.IGNORECASE) if (m := _ELEMENT.match(source, at.start()))]
+    here = [m for m in same if (ident(mine) and ident(m) == ident(mine)) or (m["text"].split() == mine["text"].split() and m["text"].strip())]
+    if len(here) != 1 or here[0][0] == new or ident(here[0]) != ident(mine) and ident(here[0]):
+        return None
+    return source, source[:here[0].start()] + new + source[here[0].end():]
 
 
 def _with_its_imports(new: str, source: str) -> str:
