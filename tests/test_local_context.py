@@ -99,7 +99,7 @@ def test_the_task_and_the_last_result_survive(system, ctx):
     msgs = _turn(system, *[8000] * 12)
     before = [dict(m) for m in msgs]
     out = lc.fit(msgs, ctx)
-    assert msgs == before and _size(out) < ctx * 0.85
+    assert msgs == before and _size(out) <= ctx - min(2048, ctx // 5)
     assert {"role": "user", "content": TASK} in out
     assert "НАЧАЛО11" in out[-1]["content"] and "КРАЙ11" in out[-1]["content"]
     assert out[0]["role"] == "system" and "[EDIT_FILE:" in out[0]["content"]

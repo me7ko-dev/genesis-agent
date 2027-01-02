@@ -1453,10 +1453,12 @@ _LINES_RE = re.compile(r"колко\s+реда?\s+(?:има\s+|са\s+)?(?:(?:в
 
 _MARKED = r"(?:[\"'`„“](?P<q>[^\"'`„“”\n]{1,80})[\"'`“”]|(?P<w>[A-ZА-Я][A-ZА-Я_]+))"
 # Без кавички — само дума с главни букви, както в list_check; край „в файл?“ — „ERROR реда без db“ е друго.
+_WHICH_END = (r"(?:,?\s+(?:и|and)\s+(?:кой|кои|коя|what|which)\s+(?:е|са|is|are)\s+(?:the\s+)?(?:(?:първи\w*|последни\w*|first|last)"
+              r"(?:\s+(?:и|and)\s+(?:the\s+)?)?){1,2}(?:\s+(?:ред|one|line))?)?\W*$")
 _LINES_OF_RE = [re.compile(p) for p in (
-    r"(?:[Кк]олко|[Hh]ow many)\s+" + _MARKED + r"\s+(?:реда?|lines)\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$",
+    r"(?:[Кк]олко|[Hh]ow many)\s+" + _MARKED + r"\s+(?:реда?|lines)\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+" + _WHICH_END,
     r"(?:[Кк]олко|[Hh]ow many)\s+(?:реда?|lines)\s+(?:със|с|съдържат|with|contain|containing)\s+" + _MARKED
-    + r"\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+\W*$")]
+    + r"\s+(?:(?:има|са|are|there|are there)\s+)?(?:във|в|in)\s+(?:файла\s+)?[\w./-]+\.\w+" + _WHICH_END)]
 
 
 _NEW_PARAM_RE = re.compile(r"\b(?:приема\w*|параметър\w*|аргумент\w*|accepts?|takes?|parameter|argument)\b[^.;\n]{0,40}?[\s`(]"
@@ -1538,8 +1540,15 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
     if marked and not asked:
         # „Колко ERROR реда има в app.log“ → „13“, а са 14 (същият ден, 40 реда).
         word = marked["q"] or marked["w"]
-        count = sum(1 for ln in text.splitlines() if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", ln))
-        return [f"Преброено от Genesis: {count} реда в {names[0]} съдържат „{word}“."]
+        found = [(i, ln.strip()) for i, ln in enumerate(text.splitlines(), 1) if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", ln)]
+        # „… и кой е последният?“ — при 300 реда и 4096 токена краят на файла може и да не се види (2027-01-02).
+        from genesis_agent.notifier import redact
+        ends = [f" {said} такъв ред е „{redact(ln)[:200]}“ (ред {i} на файла)." for rx, said, (i, ln) in
+                ((r"\b(?:първ\w+|first)\b", "Първият", found[0]), (r"\b(?:последн\w+|last)\b", "Последният", found[-1]))
+                if re.search(rx, request, re.IGNORECASE)] if found else []
+        # Четенето на 300 реда само за да повтори сметнатото струваше 70 s и обърка края.
+        enough = " Това е целият отговор — предай го точно, файлът няма нужда да се чете." if ends else ""
+        return [f"Преброено от Genesis: {len(found)} реда в {names[0]} съдържат „{word}“.{''.join(ends)}{enough}"]
     if not asked:
         return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
     what = asked["q"] or asked["w"]

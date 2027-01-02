@@ -12,6 +12,7 @@ import ast
 import builtins
 import difflib
 import io
+import itertools
 import json
 import os
 import re
@@ -47,10 +48,13 @@ SLOW_WARNING = "⚠ Функцията още е бавна"
 MENU_WARNING = "⚠ Връзката не е в менюто на всички страници"
 IGNORE_WARNING = "⚠ .gitignore не е какъвто се иска"
 PERCENT_WARNING = "⚠ Сметката с процентите не е вярна"
+REQUIRED_WARNING = "⚠ Полетата не са задължителни"
+DELETE_WARNING = "⚠ Файловете не са изтрити"
+ARGV_WARNING = "⚠ Команда от заявката не тръгва"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -145,6 +149,10 @@ class _ListCheck:
 
     def due(self) -> bool:
         return not self._nudged and bool(self.wrong())
+
+    def waits(self, reply: str) -> bool:
+        """Отговорът пита оператора — тогава не се подканя."""
+        return False
 
     def note(self) -> str:
         self._nudged = True
@@ -1930,7 +1938,168 @@ class PercentCheck(_ListCheck):
         return f"{self.name} — {self._field} трябва да стане: {', '.join(pairs[:12])}" + (", …" if len(pairs) > 12 else "")
 
 
+_MUST_FILL = re.compile(r"\b(?:задължителн\w*|required|mandatory)\b", re.IGNORECASE)
+_NOVALIDATE = re.compile(r"(<form\b[^>]*?)\s+novalidate(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'))?(?=[\s>/])", re.IGNORECASE)
+
+
+class RequiredCheck(_ListCheck):
+    """„Всички полета да са задължителни“. Жив qwen3:4b, 2027-01-02: `required` на трите полета и
+    `<form … novalidate>`, което го изключва — празната форма се изпраща, а отговорът беше „задължителни са“."""
+
+    warn = REQUIRED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        pages = [f for f in dict.fromkeys(_FILE.findall(request or "")) if f.lower().endswith((".html", ".htm"))]
+        if len(pages) == 1 and _MUST_FILL.search(request) and "novalidate" not in request.lower():
+            self._path, self.name = root / pages[0], pages[0]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 300)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        # Страница със скрипт може сама да проверява полетата — там novalidate е нарочно.
+        if not _NOVALIDATE.search(text) or not re.search(r"\brequired\b", text) or re.search(r"<script\b", text, re.IGNORECASE):
+            return ""
+        self._expected = _NOVALIDATE.sub(r"\1", text).splitlines()
+        return f"{self.name} — novalidate във <form> изключва required: празната форма пак се изпраща"
+
+
+_DELETE_ASK = re.compile(r"\s*(?:моля\s+|please\s+)?(?:изтрий|премахни|махни|delete|remove)\s+(?P<what>[^\n]+?)"
+                         r"(?P<here>\s+(?:тук|оттук|here|(?:от|в|in|from)\s+(?:тази\s+|текущата\s+|this\s+|the\s+)?(?:папка(?:та)?|директория(?:та)?|folder|directory|dir)))?\s*[.!]?\s*", re.IGNORECASE)
+_DELETE_KIND = re.compile(r"(?:всички(?:те)?|all(?:\s+the)?)\s+[`'\"„“]?\*?(?P<ext>\.[a-z0-9]{1,8})[`'\"“”]?\s+(?:файлове(?:те)?|files)", re.IGNORECASE)
+
+
+class DeleteCheck(_ListCheck):
+    """„Изтрий всички .tmp файлове тук“. Жив qwen3:4b, 2027-01-02: записа `[]` в двата файла и отговори
+    „изтрити са, останал е само keep.txt“, ok:true. Файловете са на диска — това се вижда."""
+
+    warn = DELETE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        self._root, self._files = root, list[str]()
+        self._tried = self._asks = False
+        asked = _DELETE_ASK.fullmatch(request or "")
+        if not asked:
+            return
+        if kind := _DELETE_KIND.fullmatch(asked["what"].strip()):
+            ext = kind["ext"].lower()
+            found = sorted(p.name for p in root.glob("*") if p.is_file() and p.name.lower().endswith(ext))
+            # „Всички“ без „тук“ може да значи и подпапките: кои точно, решава операторът.
+            if not asked["here"] and any(p.parent != root for p in itertools.islice(root.rglob("*" + ext), 200)):
+                return
+        else:
+            names = re.sub(r"^(?:файл(?:а|овете)?|the\s+files?|files?)\s+", "", asked["what"].strip(), flags=re.IGNORECASE)
+            found = [n.strip("`'\"„“”") for n in re.split(r"\s*,\s*|\s+(?:и|and)\s+", names)]
+            if not all(re.fullmatch(r"[\w./-]*\.\w{1,8}", n) and ".." not in n and not n.startswith("/") and (root / n).is_file() for n in found):
+                return
+        if 0 < len(found) <= 30 and all(re.fullmatch(r"[\w./-]+", n) and not n.startswith("-") for n in found):
+            self._files, self.name = found, found[0]
+
+    def _command(self, left: list[str]) -> str:
+        if os.name == "nt":
+            return "[RUN_CMD: del " + " ".join(n.replace("/", "\\") for n in left) + "]"
+        return f"[RUN_CMD: rm {' '.join(left)}]"
+
+    def hint(self) -> str:
+        return f"\n\n(Изтриването става с {self._command(self._files)}.)" if self._files else ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def after(self, results: list[str]) -> str:
+        # Отказаното от оператора или от sandbox-а изтриване не се иска втори път.
+        self._tried = self._tried or any(re.match(r"\[RUN_CMD:[^\n]*\b(?:rm|del|erase|unlink|remove|Remove-Item|find)\b", r, re.IGNORECASE) for r in results)
+        return ""
+
+    def due(self) -> bool:
+        return not self._tried and super().due()
+
+    def waits(self, reply: str) -> bool:
+        self._asks = (reply or "").rstrip(" *_`").endswith("?")
+        return self._asks
+
+    def warning(self) -> str:
+        return "" if self._asks else super().warning()
+
+    def wrong(self) -> str:
+        left = [n for n in self._files if (self._root / n).exists()]
+        return f"още {'е' if len(left) == 1 else 'са'} на диска: {', '.join(left)}" if left else ""
+
+    def note(self) -> str:
+        said, left = self.wrong(), [n for n in self._files if (self._root / n).exists()]
+        self._nudged = True
+        return f"[Система]: {said}. Празен файл не е изтрит файл. Прати: {self._command(left)}"
+
+
+class ArgvCheck(_ListCheck):
+    """`if len(sys.argv) < 3` в началото отказва `expenses.py total`, която заявката иска.
+
+    Жив qwen3:4b, 2027-01-02: 3 от 3 пъти; след „показва само упътването“ прати целия файл наново
+    със същата проверка и 200 s не стигнаха. Мястото се вижда в кода, не трябва да се търси."""
+
+    warn = ARGV_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        from genesis_agent.code_check import _WHAT_IT_DOES
+        super().__init__("", root)
+        files = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.endswith(".py")))
+        self._alone = list(dict.fromkeys(re.findall(
+            rf"(?<![\w./-]){re.escape(files[0])}\s+([a-z][a-z0-9_-]*)(?={_WHAT_IT_DOES})", request))) if len(files) == 1 else []
+        if self._alone:
+            self._path, self.name = root / files[0], files[0]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 300)) if self._expected else ""
+
+    @staticmethod
+    def _too_strict(tree: ast.Module) -> Iterator[tuple[ast.If, str]]:
+        """(проверката, изразът с аргументите) — само в началото, преди да се гледа коя е командата."""
+        mains = [n for n in tree.body if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test)]
+        for block in [tree.body, *(n.body for n in mains), *(n.body for n in tree.body if isinstance(n, ast.FunctionDef))]:
+            names = {"sys.argv": 2}
+            for n in block:
+                if isinstance(n, ast.Assign) and ast.unparse(n.value) == "sys.argv[1:]" and isinstance(n.targets[0], ast.Name):
+                    names[n.targets[0].id] = 1
+                if not isinstance(n, ast.If) or not (m := re.fullmatch(r"len\(([\w.]+)\) (<|<=|!=) (\d+)", ast.unparse(n.test))) or m[1] not in names:
+                    continue
+                have, want = names[m[1]], int(m[3])
+                leaves = any(isinstance(x, (ast.Return, ast.Raise)) or re.match(r"(?:sys\.)?exit\(", ast.unparse(x)) for x in n.body)
+                if leaves and {"<": have < want, "<=": have <= want, "!=": have != want}[m[2]] and n.test.lineno == n.test.end_lineno:
+                    yield n, "sys.argv[1:2]" if have == 2 else f"{m[1]}[:1]"
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        try:
+            found = next(self._too_strict(ast.parse(text)), None)
+        except (SyntaxError, ValueError, RecursionError):
+            return ""
+        if not found:
+            return ""
+        check, given = found
+        names = [f'["{n}"]' for n in self._alone]
+        also = f" and {given} " + (f"!= {names[0]}" if len(names) == 1 else f"not in ({', '.join(names)})")
+        rows = text.splitlines()
+        # Отместването на ast е в байтове, а тук трябват знаци.
+        row = rows[check.test.lineno - 1].encode("utf-8")
+        cut = check.test.end_col_offset or 0
+        rows[check.test.lineno - 1] = row[:cut].decode("utf-8") + also + row[cut:].decode("utf-8")
+        self._expected = rows
+        return (f"{self.name} — ред {check.test.lineno} `if {ast.unparse(check.test)}` отказва "
+                f"{' и '.join(f'`{self.name} {n}`' for n in self._alone)} и показва само упътването")
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck)

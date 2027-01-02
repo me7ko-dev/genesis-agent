@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import Any
 
@@ -86,10 +87,31 @@ def take_note() -> str:
         return _pending.pop(0) if _pending else ""
 
 
+# Всяка цифра е отделен токен при qwen, и знакът до нея. Мерено на 2027-01-02: лог от 79 реда е
+# 1492 токена, а сметката даваше 732; CSV с числа — 1919 срещу 552. Така лог от 300 реда не се
+# съкращаваше и Ollama отказваше заявката (5881 от 4096).
+_LONE = re.compile(r"[0-9]|(?<=[0-9])[^\w ]|[^\w ](?=[0-9])", re.ASCII)
+
+
 def estimate_tokens(text: str) -> int:
     """По-скоро повече, отколкото по-малко: кирилицата е ~2 знака на токен, кодът ~3.5."""
-    ascii_chars = len(text.encode("ascii", "ignore"))
-    return int(ascii_chars / 3.5 + (len(text) - ascii_chars) / 2) + 4
+    ascii_chars, lone = len(text.encode("ascii", "ignore")), len(_LONE.findall(text))
+    return int(lone + max(ascii_chars - lone, 0) / 3.5 + (len(text) - ascii_chars) / 2) + 4
+
+
+_TOO_LONG = re.compile(r"\((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
+
+
+def refit(messages: list[dict], error: str, tools: Any = None) -> list[dict] | None:
+    """По-къса заявка след отказ „не се побира“; None — отказът е за друго или няма какво да се реже.
+
+    Сметката по знаци не познава всеки модел, а отказът казва точното число."""
+    if not (said := _TOO_LONG.search(error)):
+        return None
+    real, ctx = int(said[1]), int(said[2])
+    guess = sum(map(_tokens, messages)) + (estimate_tokens(str(tools)) if tools else 0)
+    shorter = fit(messages, int(ctx * min(guess / max(real, 1), 1) * 0.9), tools)
+    return shorter if shorter != messages else None
 
 
 def _tokens(m: dict) -> int:

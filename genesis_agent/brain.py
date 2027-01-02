@@ -2523,8 +2523,16 @@ class Brain:
                 local_extra.update(extra)
             # Ollama реже мълчаливо и маха първо задачата (2026-12-31).
             messages = local_context.fit(messages, local_context.context_for(model, LOCAL_TIMEOUT), tools)
-            return self._http(base_url, None, model, messages, LOCAL_TIMEOUT, tools=tools,
-                              extra=local_extra)
+            try:
+                return self._http(base_url, None, model, messages, LOCAL_TIMEOUT, tools=tools,
+                                  extra=local_extra)
+            except RuntimeError as e:
+                # Лог с дати (жив qwen3:4b, 2027-01-02): 5881 токена при 4096 и ходът свършваше с грешка.
+                shorter = local_context.refit(messages, str(e), tools)
+                if shorter is None:
+                    raise
+                return self._http(base_url, None, model, shorter, LOCAL_TIMEOUT, tools=tools,
+                                  extra=local_extra)
 
         # Opt-in multi-key rotation (see module docstring + _numbered_keys):
         # only takes this branch if the OPERATOR set `<KEY>_2`.. themselves in
