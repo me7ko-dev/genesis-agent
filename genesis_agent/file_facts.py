@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import csv
+import difflib
 import io
 import re
 from decimal import Decimal, InvalidOperation
@@ -257,3 +258,43 @@ def digits_hint(request: str) -> list[str]:
         return []
     return [(f"{many} цифри, започващи с {start}, са {start} и още {rest}: в regex {start}\\d{{{rest}}}; "
             f"в текст — (?<!\\d){start}\\d{{{rest}}}(?!\\d), за да не хване част от по-дълго число.")]
+
+
+_BROKEN_ASK = re.compile(r"\b(?:не\s+(?:тръгва|работи|се\s+пуска|върви|стартира)|гърми|пада|счупен\w*|оправи|поправи|грешка|fix|broken|crash\w*|fails?|error|"
+                         r"(?:doesn'?t|does\s+not|won'?t)\s+(?:work|run|start))\b", re.IGNORECASE)
+
+
+def imports_hint(request: str, workspace: Path) -> list[str]:
+    """„python run.py не тръгва“. Жив qwen3:4b, 2027-01-02: реши, че helper.py го няма, после добави
+    втора функция до сгрешената и 200 s не стигнаха. Липсващото име се вижда от двата файла."""
+    names = [n for n in dict.fromkeys(_CODE_FILE.findall(request)) if n.endswith(".py")]
+    if len(names) != 1 or not _BROKEN_ASK.search(request):
+        return []
+    path = workspace / names[0]
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
+            continue
+        other = path.parent / (node.module.replace(".", "/") + ".py")
+        try:
+            made = ast.parse(other.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            continue
+        has = {x.id for x in ast.walk(made) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+        defs = [x.name for x in made.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        has |= {x.name for x in ast.walk(made) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        has |= {(a.asname or a.name).split(".")[0] for x in ast.walk(made) if isinstance(x, (ast.Import, ast.ImportFrom)) for a in x.names}
+        if "*" in has or "__getattr__" in has or (other.parent / other.stem).is_dir():
+            continue
+        where = other.relative_to(workspace).as_posix()
+        for a in node.names:
+            if a.name == "*" or a.name in has:
+                continue
+            near = difflib.get_close_matches(a.name, defs, 1, 0.6)
+            fix = (f"само {near[0]} — едното име е сгрешено. Прочети {where} и преименувай {near[0]} на {a.name}, не добавяй втора функция."
+                   if near else f"има само: {', '.join(defs[:10]) or 'нито една функция'}.")
+            return [f"{names[0]} внася {a.name} от {where}, а там такова име няма, {fix}"]
+    return []

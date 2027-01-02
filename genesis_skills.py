@@ -2356,6 +2356,12 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
             return f"Точно това вече е във файла — нищо не е сменено{before}."
         return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
                 f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
+    if body.strip().count("\n") and (at := f"\n{source}\n".find(f"\n{body.strip(chr(10)).rstrip()}\n")) >= 0:
+        # Добавена функция, пратена пак, за да „махне“ старата до нея: „липсва разделителят“, пак
+        # същото (жив qwen3:4b, 2027-01-02). Редовете са там; другото се маха изрично.
+        line = f"\n{source}"[:at + 1].count("\n")
+        return (f"Точно това вече е във файла (от ред {line}) — нищо не е сменено. За да махнеш друго оттам, прати "
+                f"[WRITE_FILE: {path.strip()}] с целия файл, както трябва да остане, и [END_WRITE].")
     # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
     seen = not _unseen_reason(file)
     body = without_old_copy(body, source) if python else body
