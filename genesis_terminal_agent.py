@@ -2365,6 +2365,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Сверявам теста…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                if not _planning and (_shown := _run_check.shown()):
+                    ui.warn("Сравнявам новата функция със старата.")
+                    response = _shown
+                    continue
                 if _run_check.due() and not _planning:
                     ui.warn("Написа код — казвам му да го пробва и извън примерите.")
                     messages.append({"role": "system", "content": _run_check.note()})
