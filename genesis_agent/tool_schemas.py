@@ -856,6 +856,27 @@ def only_renamed(new: str, source: str) -> bool:
     return old.isidentifier() and fresh.isidentifier() and old not in now and fresh not in was
 
 
+def only_imports_changed(new: str, source: str) -> bool:
+    """Същият файл, само с други вносове — и нито един още нужен не е махнат.
+
+    Жив qwen3:4b, 2027-01-02, „махни old_price, никъде не се ползва“: верният main.py без него във
+    вноса беше отказан четири пъти (първият ред е друг) и програмата остана счупена."""
+    try:
+        now, was = ast.parse(new), ast.parse(source)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    kinds = ast.Import | ast.ImportFrom
+
+    def parts(tree: ast.Module) -> tuple[list[str], set[str]]:
+        names = {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, kinds) for a in n.names}
+        return [ast.dump(n) for n in tree.body if not isinstance(n, kinds)], names
+
+    (rest, have), (rest_was, had) = parts(now), parts(was)
+    # Без нито един внос може и да е само откъс от края на файла.
+    return bool(rest) and rest == rest_was and bool(have) and have != had and not (had - have) & {
+        n.id for n in ast.walk(now) if isinstance(n, ast.Name)}
+
+
 def _top_names(source: str) -> set[str]:
     try:
         return {n.name for n in ast.parse(source).body if isinstance(n, _DEFS)}
@@ -1138,7 +1159,7 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         new = _with_its_imports(new, source)
     # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
     # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
-    if only_renamed(new, source):
+    if only_renamed(new, source) or python and only_imports_changed(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
     if not python and not json_file and _same_rows(new, source, table):
         return source, new + ("\n" if source.endswith("\n") else "")
