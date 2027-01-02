@@ -1098,6 +1098,22 @@ def whole_in_new(old: str, new: str, source: str) -> bool:
     return all(ln in lines for ln in rest)
 
 
+def _same_script(now: list[str], old: list[str]) -> bool:
+    """Поправен `<script>`/`<style>`: същият маркер, поне един истински ред е останал и никъде не
+    липсва парче без замяна (моделът може да е пратил само сменената функция).
+
+    Жив qwen3:4b, 2027-01-02, „броячът показва 01, 011“: вярната поправка беше отказана три пъти."""
+    tag = re.match(r"\s*<(script|style)\b", now[0])
+    if not tag or now[-1].strip() != f"</{tag[1]}>":
+        return False
+    kept = False
+    for op, a, b, c, d in difflib.SequenceMatcher(None, old[1:-1], now[1:-1], autojunk=False).get_opcodes():
+        if op == "delete" and any(ln.strip() for ln in old[1:-1][a:b]) or op == "replace" and b - a > d - c:
+            return False
+        kept = kept or op == "equal" and any(len(ln.strip()) > 8 for ln in old[1:-1][a:b])
+    return kept
+
+
 def block_between(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато редакцията е новият вид на един блок: първият и последният
     ѝ ред стоят във файла точно по веднъж, а между тях нищо не изчезва.
@@ -1117,7 +1133,7 @@ def block_between(body: str, source: str) -> tuple[str, str] | None:
     if last <= first or old == now:
         return None
     rest = iter(now)
-    if not all(ln in rest for ln in old):
+    if not all(ln in rest for ln in old) and not _same_script(now, old):
         return None                 # сменена или махната връзка: не е ясно нарочно ли е
     out = [*lines[:first], *now, *lines[last + 1:]]
     return source, "\n".join(out)

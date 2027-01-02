@@ -59,5 +59,46 @@ def test_the_way_to_run_javascript(ws, monkeypatch, name, code, want):
 
 def test_the_described_program_is_read_first(ws):
     (ws / "app.py").write_text("import sys\n", encoding="utf-8")
-    assert "Първо прочети app.py" in claim_check.local_hint(ASK, ws)
+    assert "Първо прочети README.md и app.py" in claim_check.local_hint(ASK, ws)
     assert "Първо прочети" not in claim_check.local_hint("Допиши в README.md лиценз MIT.", ws)
+
+
+PAGE = """<!DOCTYPE html>
+<html lang="bg">
+<body>
+<p id="n">0</p>
+<script>
+const n = document.getElementById('n');
+document.body.onclick = () => {
+  n.textContent += 1;
+};
+</script>
+</body>
+</html>
+"""
+FIXED = """<script>
+const n = document.getElementById('n');
+document.body.onclick = () => {
+  n.textContent = Number(n.textContent) + 1;
+};
+</script>
+"""
+
+
+@pytest.mark.parametrize("body, taken", [
+    (FIXED, True), ("<script>\nconst n = document.getElementById('n');\n</script>\n", False),      # останалото липсва
+    ("<script>\nalert(1);\nalert(2);\nalert(3);\nalert(4);\n</script>\n", False),                # съвсем друг
+    (FIXED.replace("<script>", "<script defer>"), False)])
+def test_the_fixed_script_of_a_page(ws, body, taken):
+    (ws / "index.html").write_text(PAGE, encoding="utf-8")
+    gs.parse_and_execute_tools("[READ_FILE: index.html]")
+    gs.parse_and_execute_tools(f"[EDIT_FILE: index.html]\n{body}[END_EDIT]")
+    want = PAGE.replace("n.textContent += 1", "n.textContent = Number(n.textContent) + 1") if taken else PAGE
+    assert (ws / "index.html").read_text(encoding="utf-8") == want
+
+
+@pytest.mark.parametrize("ask, told", [
+    ("Какви файлове има тук и какво правят?", True), ("What files are here and what do they do?", True), ("Какво прави този проект?", True),
+    ("Какви файлове има тук?", False), ("Направи два файла", False)])
+def test_files_are_opened_before_they_are_described(ws, ask, told):
+    assert ("не гадай по името" in claim_check.local_hint(ask, ws)) == told
