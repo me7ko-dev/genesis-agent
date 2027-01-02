@@ -182,3 +182,50 @@ def uses_hint(request: str, workspace: Path) -> list[str]:
     where = next(f"{f} ред {i}" for f, i, n in made if n == name)
     return [f"{name} е дефинирана в {where} и се {'вика' if asked['calls'] else 'ползва'} на {len(found)} места: {'; '.join(found)}."
             if found else f"{name} е дефинирана в {where} и не се {'вика' if asked['calls'] else 'ползва'} никъде в .py файловете."]
+
+
+_BIGGEST = frozenset({"max", "min", "sorted", "sort", "nlargest", "nsmallest"})
+
+
+def text_numbers_hint(request: str, workspace: Path) -> list[str]:
+    """Числа от CSV, сравнени като текст ('90' > '1200').
+
+    Жив qwen3:4b, 2027-01-02, „rep.py казва Ана, а не който има най-голяма сума“: прочете и двата
+    файла и 150 s обясняваше, че „кодът не е грешен“; поправката дойде, когато времето свърши."""
+    names = [f for f in dict.fromkeys(_CODE_FILE.findall(request)) if f.endswith(".py")]
+    if len(names) != 1:
+        return []
+    try:
+        path = workspace / names[0]
+        text = path.read_text(encoding="utf-8") if path.is_file() and path.stat().st_size < 500_000 else ""
+        tree = ast.parse(text)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    # Едно int()/float() някъде във файла: може вече да са превърнати при четенето.
+    if "csv" not in text or any(isinstance(n, ast.Name) and n.id in ("int", "float", "Decimal") for n in ast.walk(tree)):
+        return []
+    found = []
+    for n in ast.walk(tree):
+        name = (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) if isinstance(n, ast.Call) else ""
+        key = next((k.value for k in n.keywords if k.arg == "key"), None) if isinstance(n, ast.Call) and name in _BIGGEST else None
+        if isinstance(key, ast.Lambda) and isinstance(key.body, ast.Subscript) and isinstance(key.body.value, ast.Name) \
+                and key.body.value.id in {a.arg for a in key.args.args}:
+            found.append((key.lineno, ast.unparse(key.body), name))
+    column = re.search(r"\['([^']+)'\]", found[0][1]) if len(found) == 1 else None
+    if not column or not _all_numbers(workspace, text, column[1]):
+        return []
+    line, what, name = found[0]
+    return [f"В {names[0]}, ред {line}, {name} сравнява {what} като ТЕКСТ (от csv всичко е текст: '90' > '1200'). Трябва float({what})."]
+
+
+def _all_numbers(workspace: Path, code: str, column: str) -> bool:
+    """Колоната е от числа в единствения CSV, който кодът назовава; имена се сравняват като текст с право."""
+    files = set(re.findall(r"""['"]([\w./-]+\.csv)['"]""", code))
+    if len(files) != 1:
+        return False
+    rows = _table(files.pop(), workspace)[1]
+    if not rows or column not in [c.strip() for c in rows[0]]:
+        return False
+    at = [c.strip() for c in rows[0]].index(column)
+    cells = [r[at].strip() for r in rows[1:] if len(r) > at]
+    return bool(cells) and all(re.fullmatch(r"-?\d+(?:\.\d+)?", c) for c in cells)

@@ -2383,6 +2383,33 @@ def _not_twice(path: str, old: str, new: str) -> tuple[str, str] | None:
     return source, new.strip("\n") + ("\n" if source.endswith("\n") else "")
 
 
+def _broken_python(path: str, body: str) -> str:
+    """Целият файл или функция с изпусната скоба: пречи тя, а не липсващият разделител.
+
+    Жив qwen3:4b, 2027-01-02: `float(r['sum'])['name'])` без една скоба, „липсва разделителят“ —
+    и прати същото втори път (2 от 2). Каже ли се редът, няма какво да се гадае."""
+    if Path(path.strip()).suffix.lower() not in (".py", ".pyi"):
+        return ""
+    new = re.sub(r"\A\s*```[\w-]*\n|\n```\s*\Z", "", body.replace("\r\n", "\n")).strip("\n") + "\n"
+    try:
+        source = read_text_any(_resolve_noted(path.strip(), redirect=False)[0]).replace("\r\n", "\n")
+        ast.parse(source)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return ""
+    first = new.split("\n", 1)[0].rstrip()
+    if not first or first[0].isspace() or first not in [ln.rstrip() for ln in source.split("\n")]:
+        return ""                           # откъс: сам по себе си и не трябва да е цяла програма
+    try:
+        ast.parse(new)
+    except SyntaxError as e:
+        row = new.split("\n")[(e.lineno or 1) - 1].strip() if (e.lineno or 1) <= new.count("\n") else ""
+        return (f"Новият код не е верен Python: {e.msg} — ред {e.lineno}: `{row[:160]}`. ФАЙЛЪТ НЕ Е ПРОМЕНЕН. "
+                f"Поправи точно този ред и прати пак [EDIT_FILE: {path.strip()}] с целия код и {_END_EDIT}.")
+    except (ValueError, RecursionError):
+        pass
+    return ""
+
+
 def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
     """(стар, нов) от тялото на EDIT_FILE — или защо не може.
 
@@ -2416,6 +2443,8 @@ def _split_edit_body(body: str, path: str = "") -> tuple[str, str] | str:
             return (f"Липсва разделителят {_EDIT_SEPARATOR}, а файлът не е прочетен (или е сменен след това). ФАЙЛЪТ НЕ Е "
                     f"ПРОМЕНЕН. Първо виж какво има в него: [READ_FILE: {path.strip()}] — после прати пак:\n"
                     f"[EDIT_FILE: {path.strip()}]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}")
+        if broken := _broken_python(path, body):
+            return broken
         return (f"Липсва разделителят {_EDIT_SEPARATOR} между стария и новия текст. ФАЙЛЪТ НЕ Е ПРОМЕНЕН — "
                 f"прати пак:\n[EDIT_FILE: път]\nточният стар текст\n{_EDIT_SEPARATOR}\nновият текст\n{_END_EDIT}\n"
                 "Или целия нов файл: [WRITE_FILE: път], съдържанието, [END_WRITE].")

@@ -1586,7 +1586,11 @@ def _option_hint(request: str, workspace: Path) -> list[str]:
         except OSError:
             continue
         if "sys.argv" in source and "argparse" not in source and options[0] not in source:
-            return [f"Опцията чети с {option_recipe(options[0])}."]
+            rows = [(i, ln.strip()) for i, ln in enumerate(source.splitlines(), 1) if "sys.argv" in ln]
+            # Пъхна четенето в count(t), а `read(sys.argv[1])` отвори файл „--lines“ (жив qwen3:4b, 2027-01-02).
+            where = f" Мястото ѝ е там, където сега се чете sys.argv — ред {rows[0][0]}: `{rows[0][1][:100]}`; другите функции остават, както са." \
+                if len(rows) == 1 else ""
+            return [f"Опцията чети с {option_recipe(options[0])}.{where}"]
     return []
 
 
@@ -1726,7 +1730,13 @@ def local_hint(request: str, workspace: Path) -> str:
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
     from genesis_agent.commit_check import asks_commit
-    from genesis_agent.file_facts import column_hint, header_hint, marks_hint, uses_hint
+    from genesis_agent.file_facts import (
+        column_hint,
+        header_hint,
+        marks_hint,
+        text_numbers_hint,
+        uses_hint,
+    )
     hints = []
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
@@ -1754,7 +1764,7 @@ def local_hint(request: str, workspace: Path) -> str:
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
-    hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace)
+    hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
