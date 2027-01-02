@@ -6,6 +6,7 @@ f3“ и „добави функция avg“ не стигнаха за 200 s 
 from __future__ import annotations
 
 import ast
+import os
 import re
 from pathlib import Path
 
@@ -214,7 +215,8 @@ class SetValueCheck(_TextCheck):
         super().__init__(request, root)
         m = _SET_ASK.fullmatch(request or "") or _SET_ASK.fullmatch(_file_last(request))
         rx = _SPOT.get(Path(m["f"]).suffix.lower()) if m else None
-        if not m or not rx or not (text := self._source(m["f"])) or len(text.splitlines()) <= self.small:
+        # Малък файл моделът го прави и сам; с локален Genesis го записва направо.
+        if not m or not rx or not (text := self._source(m["f"])) or len(text.splitlines()) <= self.small and os.environ.get("GENESIS_LOCAL_ONLY") != "1":
             return
         self._spot = re.compile(rx.replace("{k}", re.escape(m["k"])), re.MULTILINE)
         found = list(self._spot.finditer(text))
