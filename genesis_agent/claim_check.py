@@ -1348,6 +1348,8 @@ _WRITE_TESTS_RE = re.compile(r"\b(?:напиши|добави|създай|на�
 _COUNT_LINES_RE = re.compile(r"\b(?:бро[йяи]\w*|преброй\w*)\s+(?:\w+\s+){0,2}?ред(?:а|ове|овете)?\b"
                              r"|\bcount\w*\s+(?:\w+\s+){0,2}?lines?\b|\blines?\s+count", re.IGNORECASE)
 GIT_COMMANDS = "[RUN_CMD: git status --short] и [RUN_CMD: git diff HEAD] (история: [RUN_CMD: git log --oneline -5])"
+_WHAT_FILES_RE = re.compile(r"\b(?:какв[иоа]|кои|what|which)\b[^\n?]{0,25}\b(?:файлове\w*|files)\b[^\n?]{0,40}\b(?:прав\w*|за\s+какво|служ\w*|do(?:es)?|for)\b"
+                            r"|\bкакво\s+прав(?:и|ят)\s+(?:този\s+|тези\s+|the\s+)?(?:проект\w*|файловете)\b|\bwhat\s+does\s+this\s+project\s+do\b", re.IGNORECASE)
 _ADD_RE = re.compile(r"\b(?:добави|сложи|вмъкни|add|insert|append)\b", re.IGNORECASE)
 
 
@@ -1724,7 +1726,7 @@ def local_hint(request: str, workspace: Path) -> str:
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
     from genesis_agent.commit_check import asks_commit
-    from genesis_agent.file_facts import column_hint, header_hint, marks_hint
+    from genesis_agent.file_facts import column_hint, header_hint, marks_hint, uses_hint
     hints = []
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
@@ -1736,10 +1738,23 @@ def local_hint(request: str, workspace: Path) -> str:
             # Във файла отиваха само имената; с това — 4 от 5 верни (2027-01-01). Образец
             # „<име>: <число>“ вместо него: сметката се прескача и сумата е 219.5, не 220.
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
+    # „Допиши в README.md как се пуска app.py“: без да го отвори, даде пример без аргументи
+    # (жив qwen3:4b, 2027-01-02, 1 от 3) — а app.py събира точно тях.
+    elif (into := re.match(r"\s*(?:допиши|добави|опиши|обясни|add|append|document|describe)\s+(?:в|във|към|to|in)\s+[`'\"„“]?([\w./-]+\.md)\b", request or "", re.IGNORECASE)) \
+            and (about := [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != into[1] and (workspace / f).is_file()]):
+        # Само с app.py тук WRITE_FILE върху непрочетеното README беше отказан и ходът свърши с
+        # „успешно дописан“ при непипнат файл (същият ден).
+        here = [into[1]] if (workspace / into[1]).is_file() else []
+        hints.append(f"Първо прочети {' и '.join(here + about[:3])}: старото в {into[1]} остава, а примерът трябва да е с това, което наистина приема.")
+    if _WHAT_FILES_RE.search(request or ""):
+        from genesis_skills import _few_files
+        if (few := _few_files(workspace, 12)):
+            # „Вероятно главният файл на приложението“ — без да отвори нито един (жив qwen3:4b, 2027-01-02).
+            hints.append(f"Файловете са: {few}. Прочети всеки с READ_FILE, преди да кажеш какво прави; не гадай по името.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
-    hints += header_hint(request or "", workspace)
+    hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
@@ -1813,7 +1828,7 @@ class LostLines:
         return "; ".join(out)
 
 
-def nudge_text(claims: list[Claim]) -> str:
+def nudge_text(claims: list[Claim], command: str = "") -> str:
     """Бележката обратно към модела. Назовава КОНКРЕТНОТО твърдение — обща
     забележка ("не си го доказал") кара слаб модел да префразира вместо да
     изпълни."""
@@ -1821,6 +1836,8 @@ def nudge_text(claims: list[Claim]) -> str:
               "по-горе не доказва:")]
     for c in claims:
         lines.append(f"  • {c.kind}: «{c.quote}» — очаквах {c.needed}, такова изпълнение няма.")
+    if command and any("RUN_CMD" in c.needed for c in claims):
+        lines.append(f"Пусни кода сега, например: {command}")
     lines.append("Ако действието е нужно — извикай инструмента СЕГА, не го описвай. "
                  "Ако вече е било изпълнено в по-ранен рунд, кажи го изрично и посочи кой "
                  "резултат го доказва.")

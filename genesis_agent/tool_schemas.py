@@ -856,6 +856,27 @@ def only_renamed(new: str, source: str) -> bool:
     return old.isidentifier() and fresh.isidentifier() and old not in now and fresh not in was
 
 
+def only_imports_changed(new: str, source: str) -> bool:
+    """Същият файл, само с други вносове — и нито един още нужен не е махнат.
+
+    Жив qwen3:4b, 2027-01-02, „махни old_price, никъде не се ползва“: верният main.py без него във
+    вноса беше отказан четири пъти (първият ред е друг) и програмата остана счупена."""
+    try:
+        now, was = ast.parse(new), ast.parse(source)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    kinds = ast.Import | ast.ImportFrom
+
+    def parts(tree: ast.Module) -> tuple[list[str], set[str]]:
+        names = {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, kinds) for a in n.names}
+        return [ast.dump(n) for n in tree.body if not isinstance(n, kinds)], names
+
+    (rest, have), (rest_was, had) = parts(now), parts(was)
+    # Без нито един внос може и да е само откъс от края на файла.
+    return bool(rest) and rest == rest_was and bool(have) and have != had and not (had - have) & {
+        n.id for n in ast.walk(now) if isinstance(n, ast.Name)}
+
+
 def _top_names(source: str) -> set[str]:
     try:
         return {n.name for n in ast.parse(source).body if isinstance(n, _DEFS)}
@@ -997,6 +1018,37 @@ def _with_its_imports(new: str, source: str) -> str:
     return "\n".join(lines[:at]) + "\n" + new
 
 
+_PLAIN_MODULES = frozenset({"sys", "os", "re", "json", "math", "random", "time", "csv"})
+
+
+def _grown_script(new: str, source: str) -> str:
+    """Новият вид на скрипт от една команда, или "".
+
+    Жив qwen3:4b, 2027-01-02, „hi.py да взима името от командния ред“: вместо `print('Здравей, Иван')`
+    прати верния `if len(sys.argv) == 1: …`, отказан три пъти до края на хода. В такъв файл няма
+    друго място за смяна; иска се само да вика същото и текстът да започва със същата дума."""
+    try:
+        was, tree = ast.parse(source).body, ast.parse(new)
+    except (ValueError, SyntaxError, RecursionError):
+        return ""
+    if len(was) != 1 or not (isinstance(was[0], ast.Expr) and isinstance(was[0].value, ast.Call) and isinstance(was[0].value.func, ast.Name)):
+        return ""
+
+    def first_words(tree: ast.AST) -> set[str]:
+        said = [n.value.split() for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        return {w[0].strip(",.:!") for w in said if w and len(w[0]) > 2}
+
+    name = was[0].value.func.id
+    if not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name for n in ast.walk(tree)) \
+            or not first_words(was[0]) & first_words(tree):
+        return ""
+    made = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    made |= {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
+    used = {n.value.id for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+    need = sorted((used & _PLAIN_MODULES) - made)
+    return "".join(f"import {m}\n" for m in need) + ("\n" if need and not new.startswith(("import ", "from ")) else "") + new
+
+
 def _same_rows(new: str, source: str, table: bool) -> bool:
     """Същите редове в друг ред, или същата таблица с махната/добавена колона.
 
@@ -1046,6 +1098,22 @@ def whole_in_new(old: str, new: str, source: str) -> bool:
     return all(ln in lines for ln in rest)
 
 
+def _same_script(now: list[str], old: list[str]) -> bool:
+    """Поправен `<script>`/`<style>`: същият маркер, поне един истински ред е останал и никъде не
+    липсва парче без замяна (моделът може да е пратил само сменената функция).
+
+    Жив qwen3:4b, 2027-01-02, „броячът показва 01, 011“: вярната поправка беше отказана три пъти."""
+    tag = re.match(r"\s*<(script|style)\b", now[0])
+    if not tag or now[-1].strip() != f"</{tag[1]}>":
+        return False
+    kept = False
+    for op, a, b, c, d in difflib.SequenceMatcher(None, old[1:-1], now[1:-1], autojunk=False).get_opcodes():
+        if op == "delete" and any(ln.strip() for ln in old[1:-1][a:b]) or op == "replace" and b - a > d - c:
+            return False
+        kept = kept or op == "equal" and any(len(ln.strip()) > 8 for ln in old[1:-1][a:b])
+    return kept
+
+
 def block_between(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато редакцията е новият вид на един блок: първият и последният
     ѝ ред стоят във файла точно по веднъж, а между тях нищо не изчезва.
@@ -1065,7 +1133,7 @@ def block_between(body: str, source: str) -> tuple[str, str] | None:
     if last <= first or old == now:
         return None
     rest = iter(now)
-    if not all(ln in rest for ln in old):
+    if not all(ln in rest for ln in old) and not _same_script(now, old):
         return None                 # сменена или махната връзка: не е ясно нарочно ли е
     out = [*lines[:first], *now, *lines[last + 1:]]
     return source, "\n".join(out)
@@ -1107,7 +1175,7 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         new = _with_its_imports(new, source)
     # Преименуване: `from a import old` и `print(old())` — сменен е всеки ред, и
     # първият, а файлът е очевидно целият (жив qwen3:4b, 2027-01-01: b.py отказан).
-    if only_renamed(new, source):
+    if only_renamed(new, source) or python and only_imports_changed(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
     if not python and not json_file and _same_rows(new, source, table):
         return source, new + ("\n" if source.endswith("\n") else "")
@@ -1135,6 +1203,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     if len(was) == 1 and now.count(was[0]) == 1 and len(now) > 1 and "..." not in new and "…" not in new \
             and _parses(new, json_file, python):
         return source, new + ("\n" if source.endswith("\n") else "")
+    if python and len(was) == 1 and was != now and "..." not in new and "…" not in new and (grown := _grown_script(new, source)):
+        return source, grown + ("\n" if source.endswith("\n") else "")
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
             or len(was) > 2000 or len(now) > 4000 \
             or new.count("...") > source.count("...") or new.count("…") > source.count("…"):

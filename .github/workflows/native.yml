@@ -237,11 +237,23 @@ jobs:
             (cd dist && sha256sum -b "${f#dist/}" > "${f#dist/}.sha256")
             setup+=("$f" "$f.sha256")
           done
-          gh release create "$tag" \
-            dist/genesis-windows-x64.zip dist/genesis-windows-x64.zip.sha256 \
-            dist/genesis-remote-android.apk dist/genesis-remote-android.apk.sha256 \
-            "${setup[@]}" \
-            --target "$GITHUB_SHA" --title "Genesis ${short}" --notes "$notes" --latest
+          # 2027-01-02, build 494: GitHub answered HTTP 500 here once, with everything
+          # built and tested, and no version came out until a manual re-run.
+          for try in 1 2 3; do
+            gh release create "$tag" \
+              dist/genesis-windows-x64.zip dist/genesis-windows-x64.zip.sha256 \
+              dist/genesis-remote-android.apk dist/genesis-remote-android.apk.sha256 \
+              "${setup[@]}" \
+              --target "$GITHUB_SHA" --title "Genesis ${short}" --notes "$notes" --latest && exit 0
+            [ "$try" = 3 ] && break
+            sleep "${RETRY_SECONDS:-30}"
+            # Only a half-made draft is in the way; a published build (an old run
+            # started again) is never deleted.
+            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+              gh release delete "$tag" --yes || true
+            fi
+          done
+          exit 1
 
       # Older builds are noise in the releases list; the last five stay so
       # a bad build can be rolled back with -Tag.

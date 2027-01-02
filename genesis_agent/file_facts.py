@@ -4,6 +4,7 @@
 верните събираеми и „= 1524.0“, а са 1965."""
 from __future__ import annotations
 
+import ast
 import csv
 import io
 import re
@@ -144,3 +145,40 @@ def marks_hint(request: str, workspace: Path) -> list[str]:
     from genesis_agent.notifier import redact
     said = "; ".join(f"ред {i}: {redact(text)[:100]}" for i, text in found) or "няма нито един"
     return [f"{mark} в {names[0]} ({len(found)}): {said}."]
+
+
+_USES_ASK = re.compile(r"\b(?:къде|where)\b[^\n]{0,30}?\b(?:(?P<calls>вика\w*|извиква\w*|call(?:ed|s)?)|(?:из)?ползва\w*|use[ds]?)\b", re.IGNORECASE)
+_NAME = re.compile(r"(?<![\w./\\-])[A-Za-z_]\w*(?![\w./\\-]*\.\w)")
+
+
+def uses_hint(request: str, workspace: Path) -> list[str]:
+    """„Къде се вика load? Кажи файл и ред.“ Жив qwen3:4b, 2027-01-02: прочете и трите файла и каза
+    a.py 3 и 4 вместо 5, c.py 2 вместо 3, а самото def в b.py брои за викане."""
+    from genesis_agent.notifier import redact
+    from genesis_skills import _few_files
+    asked = _USES_ASK.search(request)
+    if not asked:
+        return []
+    files = [f for f in _few_files(workspace, 200).split(", ") if f.endswith(".py")]
+    trees = {}
+    for f in files:
+        try:
+            if (workspace / f).stat().st_size < 500_000:
+                text = (workspace / f).read_text(encoding="utf-8")
+                trees[f] = (ast.parse(text), text.splitlines())
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return []                       # непълен отговор е по-лош от никакъв
+    made = [(f, n.lineno, n.name) for f, (tree, _) in trees.items() for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)]
+    names = [x for x in dict.fromkeys(_NAME.findall(request)) if any(x == d[2] for d in made)]
+    if len(names) != 1 or sum(d[2] == names[0] for d in made) != 1:
+        return []                           # две функции с едно име: коя се вика, не се вижда от името
+    name, found = names[0], []
+    for f, (tree, rows) in trees.items():
+        nodes = [n.func for n in ast.walk(tree) if isinstance(n, ast.Call)] if asked["calls"] else list(ast.walk(tree))
+        at = {n.end_lineno or n.lineno for n in nodes if isinstance(n, ast.Name) and n.id == name or isinstance(n, ast.Attribute) and n.attr == name}
+        found += [f"{f} ред {i}: {redact(rows[i - 1].strip())[:100]}" for i in sorted(at)]
+    if len(found) > 30:
+        return []
+    where = next(f"{f} ред {i}" for f, i, n in made if n == name)
+    return [f"{name} е дефинирана в {where} и се {'вика' if asked['calls'] else 'ползва'} на {len(found)} места: {'; '.join(found)}."
+            if found else f"{name} е дефинирана в {where} и не се {'вика' if asked['calls'] else 'ползва'} никъде в .py файловете."]

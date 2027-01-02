@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import difflib
 import io
 import json
 import os
@@ -974,11 +975,16 @@ class AddCheck(_ListCheck):
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         names = list(dict.fromkeys(_FILE.findall(request or "")))
+        # „Допиши в README.md как се пуска app.py“: другият файл е само темата.
+        into = re.match(rf"{_ADDS.pattern}\s+(?:в|във|към|to|in|into)\s+[`'\"„“]?({_FILE.pattern})", request or "", re.IGNORECASE)
+        if into and into[1].lower().endswith(".md"):
+            names = [into[1]]
         if len(names) != 1 or not _ADDS.match(request) or _ADD_CHANGES.search(request):
             return
         self._path = root / names[0]
         self._was = self._text().splitlines()
-        if self._path.suffix.lower() in _TYPES - {".md"} and any(ln.strip() for ln in self._was):
+        self._prose = self._path.suffix.lower() == ".md"
+        if self._path.suffix.lower() in _TYPES and any(ln.strip() for ln in self._was):
             self.name = names[0]
 
     def hint(self) -> str:
@@ -998,7 +1004,25 @@ class AddCheck(_ListCheck):
             return ""
         if len(gone) == sum(bool(ln.strip()) for ln in self._was):
             self._expected = [*self._was, *now]         # само новите са записани: мястото на старите е ясно
+        elif self._prose:
+            self._expected = self._both(now)
+        if self._prose and not self._expected:
+            return ""                                   # преработен ред: текстът може да е подобрен нарочно
         return f"{self.name} — при добавянето изчезнаха: " + " | ".join(ln.strip()[:60] for ln in gone[:8]) + (" | …" if len(gone) > 8 else "")
+
+
+    def _both(self, now: list[str]) -> list[str]:
+        """Старите редове по местата им и новите след тях; [] — някой стар е само преработен.
+
+        Жив qwen3:4b, 2027-01-02, „Допиши в README.md как се пуска app.py“: целият файл наново, с
+        новия текст на мястото на описанието („Смята.“), и „съдържанието е актуализирано“."""
+        out: list[str] = []
+        for op, a, b, c, d in difflib.SequenceMatcher(None, [ln.rstrip() for ln in self._was], [ln.rstrip() for ln in now], autojunk=False).get_opcodes():
+            old, new = self._was[a:b], now[c:d]
+            if op == "replace" and any(difflib.SequenceMatcher(None, x, y).ratio() > 0.6 for x in old if x.strip() for y in new):
+                return []
+            out += old if op == "equal" else [*old, *([""] if op == "replace" and old and old[-1].strip() and new[0].strip() else []), *new]
+        return out
 
 
 _MUTATES_ASK = re.compile(r"\b(?:разбърква|променя|пипа|сменя|разваля|пренарежда|mutates|modifies|changes|alters)\s+(?:и\s+)?(?:(?:the|its)\s+)?"
