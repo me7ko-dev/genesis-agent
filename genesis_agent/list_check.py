@@ -18,6 +18,7 @@ import re
 import sys
 import tokenize
 from collections.abc import Iterator
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 DUP_WARNING = "⚠ Повторенията не са махнати както трябва"
@@ -43,10 +44,13 @@ BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
 UNUSED_WARNING = "⚠ Изнесената функция не се ползва"
 CONST_WARNING = "⚠ Константата не се ползва навсякъде"
 SLOW_WARNING = "⚠ Функцията още е бавна"
+MENU_WARNING = "⚠ Връзката не е в менюто на всички страници"
+IGNORE_WARNING = "⚠ .gitignore не е какъвто се иска"
+PERCENT_WARNING = "⚠ Сметката с процентите не е вярна"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1694,7 +1698,239 @@ class CacheCheck(_ListCheck):
         return f"{self.name} — {self._def} още вика себе си по същия начин и не помни вече сметнатото"
 
 
+_MENU_ASK = re.compile(r"(?=.*\b(?:връзк\w+|линк\w*|links?)\b)(?=.*\b(?:меню\w*|навигаци\w*|nav\w*|menus?)\b)"
+                       r".*\b(?:двете|трите|всички(?:те)?|всяка|both|all|every|each)\s+(?:\S+\s+)?(?:страниц\w*|файл\w*|pages?|files?)\b", re.IGNORECASE | re.DOTALL)
+_EVERY_PAGE = re.compile(r"\b(?:всички(?:те)?|всяка|all|every|each)\s+(?:\S+\s+)?(?:страниц\w*|pages?)\b", re.IGNORECASE)
+_NAV = re.compile(r"<nav\b[^>]*>.*?</nav>", re.IGNORECASE | re.DOTALL)
+_NAV_LINK = re.compile(r"<a\b[^>]*\bhref\s*=[^>]*>(?P<t>.*?)</a>", re.IGNORECASE | re.DOTALL)
+
+
+class MenuCheck(_ListCheck):
+    """„Направи about.html … и добави връзка към нея в менюто на двете страници“. Жив qwen3:4b,
+    2027-01-02: връзката беше само в новата страница, index.html не беше пипан, а отговорът —
+    „връзка към него в менюто на двете страници“, ok:true."""
+
+    warn = MENU_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        self._root, self._pages = root, list[str]()
+        pages = [f for f in dict.fromkeys(_FILE.findall(request or "")) if f.lower().endswith((".html", ".htm"))]
+        fresh = [f for f in pages if not (root / f).exists()]
+        if len(fresh) != 1 or "/" in fresh[0] or not _MENU_ASK.search(request):
+            return
+        others = [f for f in pages if f != fresh[0]]
+        if _EVERY_PAGE.search(request):
+            others = sorted({*others, *(p.name for p in root.glob("*.html"))})[:20]
+        self._new = self._from = fresh[0]
+        self._pages = [*others, fresh[0]]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 200)) if self._expected else ""
+
+    def _menu(self, page: str) -> tuple[str, re.Match[str] | None]:
+        self._path = self._root / page
+        text = self._text()
+        menus = list(_NAV.finditer(text))
+        return text, menus[0] if len(menus) == 1 else None
+
+    def wrong(self) -> str:
+        was, self._expected, self.name = self.name, [], ""
+        if not self._pages or not (self._root / self._new).is_file():
+            return ""
+        link = re.compile(rf"""href\s*=\s*["'](?:\./)?{re.escape(self._new)}["'#?]""", re.IGNORECASE)
+        label, missing = "", []
+        for page in self._pages:
+            text, menu = self._menu(page)
+            if menu and (own := next((a for a in _NAV_LINK.finditer(menu[0]) if link.search(a[0])), None)):
+                label = label or own["t"]
+            elif menu and _NAV_LINK.search(menu[0]):
+                missing.append((page, text, menu))
+            elif text and page != self._new:
+                return ""                   # страница без меню: къде да иде връзката, не е ясно
+        if not missing:
+            return ""
+        if not label and (title := re.search(r"<h1\b[^>]*>(.*?)</h1>|<title>(.*?)</title>", self._menu(self._new)[0], re.IGNORECASE | re.DOTALL)):
+            label = re.sub(r"<[^>]+>", "", title[1] or title[2]).strip()
+        if not label:
+            return ""
+        self.name, text, menu = missing[0]
+        self._path = self._root / self.name
+        if self.name != was:
+            self._taken = False
+        last = list(_NAV_LINK.finditer(menu[0]))[-1]
+        at, end = menu.start() + last.start(), menu.start() + last.end()
+        fresh = re.sub(r"""(\bhref\s*=\s*)(?:"[^"]*"|'[^']*')""", lambda m: f'{m[1]}"{self._new}"', last[0].split(">", 1)[0] + ">", count=1)
+        fresh = re.sub(r"""\s+(?:aria-current|class)\s*=\s*["'](?:page|active|current)["']""", "", fresh) + label + "</a>"
+        item = re.search(r"<li\b[^>]*>\s*$", text[:at])
+        if item and (closed := re.match(r"\s*</li>", text[end:])):
+            at, end, fresh = item.start(), end + closed.end(), f"<li>{fresh}</li>"
+        before = text[text.rfind("\n", 0, at) + 1:at]
+        gap = "\n" + before if not before.strip() else ""
+        self._expected = (text[:end] + gap + fresh + text[end:]).splitlines()
+        return f"{self.name} — в менюто още няма връзка към {self._new}"
+
+
+_IGNORE_ASK = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|сложи|впиши|add|put)\s+(?P<what>[^\n]+?)\s+(?:в|във|към|to|in|into)\s+[`'\"„“]?\.gitignore\b[`'\"“”]?\s*[.!]?\s*", re.IGNORECASE)
+
+
+class IgnoreCheck(_ListCheck):
+    """„Добави .env и node_modules в .gitignore“. Жив qwen3:4b, 2027-01-02: целият файл наново с
+    `.__pycache__/` и `.node_modules/` — и старият ред престана да важи, и новият не хваща нищо."""
+
+    warn = IGNORE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        asked = _IGNORE_ASK.fullmatch(request or "")
+        what = [w.strip("`'\"„“”") for w in re.split(r"\s*,\s*|\s+(?:и|and)\s+", asked["what"])] if asked else []
+        if not what or len(what) > 30 or not all(re.fullmatch(r"!?[\w.*?/\[\]-]*[\w*][\w.*?/\[\]-]*", w) for w in what) \
+                or not all(re.search(r"[./*_]", w) or w.isascii() for w in what):
+            return
+        self._path = root / ".gitignore"
+        self._was = self._text().splitlines()
+        if self._path.exists() and not any(ln.strip() for ln in self._was):
+            return
+        self.name, self._new = ".gitignore", what
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        if not self.name:
+            return ""
+        now = {ln.strip().strip("/") for ln in self._text().splitlines()}
+        gone = [ln for ln in self._was if ln.strip() and ln.strip().strip("/") not in now]
+        missing = [w for w in self._new if w.strip("/") not in now]
+        if not gone and not missing:
+            return ""
+        have = {ln.strip().strip("/") for ln in self._was}
+        self._expected = [*self._was, *(w for w in self._new if w.strip("/") not in have)]
+        return f"{self.name} — " + "; ".join([*([f"липсва {', '.join(missing)}"] if missing else []), *([f"изчезна {', '.join(gone)}"] if gone else [])])
+
+
+_PERCENT_ASK = re.compile(r"\b(?:(?P<up>увеличи|вдигни|повиши|качи|increase|raise)|намали|свали|понижи|reduce|decrease|lower)\b[^\n]*?"
+                          r"(?<![\d.,])(?P<n>\d{1,3}(?:[.,]\d+)?)\s*(?:%|процент\w*|percent)", re.IGNORECASE)
+_PERCENT_SOME = re.compile(r"\b(?:само|над|под|освен|без|ако|които|който|която|only|except|above|below|over|under|where|if|първ\w*|последн\w*)\b|[„“\"'`]", re.IGNORECASE)
+_PRICE_KEY = re.compile(r"price|cost|цен[аи]|cena", re.IGNORECASE)
+
+
+class PercentCheck(_ListCheck):
+    """„Увеличи всички цени в p.json с 10%“. Жив qwen3:4b, 2027-01-02: 2.0 стана 2.3 и отговорът
+    беше „увеличени с 10%, променен и проверен“. Сметка, която Genesis може да направи точно."""
+
+    warn = PERCENT_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        said = (request or "").replace(names[0], " ") if len(names) == 1 else ""
+        asked = _PERCENT_ASK.search(said)
+        if not asked or _PERCENT_SOME.search(said) or len(re.findall(r"\d+(?:[.,]\d+)?", said)) != 1 \
+                or Path(names[0]).suffix.lower() not in (".json", ".csv", ".tsv"):
+            return
+        self._path, self._prices = root / names[0], bool(re.search(r"\b(?:цен\w*|prices?)\b", said, re.IGNORECASE))
+        share = Decimal(asked["n"].replace(",", ".")) / 100
+        self._times = 1 + share if asked["up"] else 1 - share
+        text = self._text()
+        self._field = self._one_field(text)
+        self._spots_was = self._numbers(text) if self._field else []
+        if not self._spots_was or self._times <= 0:
+            return
+        out, at = [], 0
+        for start, end, value in self._spots_was:
+            out += [text[at:start], self._shown_number(value, text[start:end])]
+            at = end
+        self._full = ("".join(out) + text[at:]).splitlines()
+        self._want = [v for _, _, v in self._numbers("\n".join(self._full))]
+        self.name = names[0]
+
+    def _json(self) -> bool:
+        return self._path.suffix.lower() == ".json"
+
+    def _one_field(self, text: str) -> str:
+        """Единственото поле с числа, за което може да става дума; "" — не е ясно кое е."""
+        fields: dict[str, bool] = {}
+        if self._json():
+            try:
+                json.loads(text)
+            except (ValueError, RecursionError):
+                return ""
+            found = [m[1] for m in re.finditer(r'"([^"\\]+)"\s*:\s*-?\d', text)]
+        else:
+            rows = self._cells(text)
+            found = [c.strip() for i, c in enumerate(rows[0]) if len(rows) > 1 and all(len(r) == len(rows[0]) and self._value(r[i]) is not None for r in rows[1:])] if rows else []
+        fields = dict.fromkeys(found, True)
+        fit = [f for f in fields if _PRICE_KEY.search(f)] if self._prices else list(fields)
+        return fit[0] if len(fit) == 1 else ""
+
+    def _mark(self, text: str) -> str:
+        head = text.split("\n", 1)[0]
+        return max((",", ";", "\t"), key=head.count)
+
+    def _cells(self, text: str) -> list[list[str]]:
+        return [] if '"' in text else [ln.split(self._mark(text)) for ln in text.splitlines() if ln.strip()]
+
+    @staticmethod
+    def _value(cell: str) -> Decimal | None:
+        cell = cell.strip()
+        return Decimal(cell.replace(",", ".")) if re.fullmatch(r"-?\d+(?:[.,]\d+)?", cell) else None
+
+    def _numbers(self, text: str) -> list[tuple[int, int, Decimal]]:
+        """(от, до, стойност) за всяко число в полето."""
+        if self._json():
+            return [(m.start(1), m.end(1), Decimal(m[1])) for m in
+                    re.finditer(rf'"{re.escape(self._field)}"\s*:\s*(-?\d+(?:\.\d+)?)(?![\w.])', text)]
+        rows, mark = self._cells(text), self._mark(text)
+        names = [c.strip() for c in rows[0]] if rows else []
+        if self._field not in names:
+            return []
+        col, out, at = names.index(self._field), [], 0
+        for i, line in enumerate(text.splitlines(keepends=True)):
+            cells = line.rstrip("\r\n").split(mark)
+            if i and len(cells) > col and (value := self._value(cells[col])) is not None:
+                start = at + sum(len(c) + 1 for c in cells[:col])
+                out.append((start, start + len(cells[col]), value))
+            at += len(line)
+        return out
+
+    def _shown_number(self, value: Decimal, was: str) -> str:
+        fresh = value * self._times
+        if self._prices:
+            fresh = fresh.quantize(Decimal("0.01"), ROUND_HALF_UP)       # цена — до стотинка
+        places = len(re.split(r"[.,]", was.strip())[1]) if re.search(r"[.,]", was) else 0
+        said = f"{fresh:f}"
+        whole, _, rest = said.partition(".")
+        rest = rest.rstrip("0").ljust(places, "0")
+        return (whole + "." + rest if rest else whole).replace(".", "," if "," in was else ".")
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 200)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        if not text:
+            return ""
+        now = [v for _, _, v in self._numbers(text)]
+        if len(now) == len(self._want) and all(abs(a - b) <= Decimal("0.01") for a, b in zip(now, self._want, strict=True)):
+            return ""
+        self._expected = self._full
+        pairs = [f"{was[2]:f} → {want:f}" for was, want in zip(self._spots_was, self._want, strict=True)]
+        return f"{self.name} — {self._field} трябва да стане: {', '.join(pairs[:12])}" + (", …" if len(pairs) > 12 else "")
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck)

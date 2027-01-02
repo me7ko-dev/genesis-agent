@@ -242,11 +242,17 @@ class RunCheck:
                 source = ast.unparse(tree)
                 args = " <аргументи>" if re.search(r"\bsys\.argv\b|\bargparse\b", source) else ""
                 run = f"{PYTHON} {path.name if in_root else path}"
+                reads = args and in_root and _OPENS_GIVEN.search(source) and not _CHANGES_FILES.search(source)
+                if reads and self._options:
+                    # `<вход>` стана измислен example.txt, после свой test.txt: 76 s до първата
+                    # истинска проба (жив qwen3:4b, 2027-01-02). Файл за четене вече има.
+                    return (f"[RUN_CMD: {run} {path.name}] и [RUN_CMD: {run} {self._options[0]} {path.name}] — "
+                            "изходите трябва да са различни")
                 if args and self._options:
                     # С различен вход (10 и --reverse 5) повреденият изход не личи.
                     return (f"[RUN_CMD: {run} <вход>] и [RUN_CMD: {run} {self._options[0]} <същия вход>] — "
                             "с един и същ вход; изходите трябва да са различни")
-                if args and in_root and _OPENS_GIVEN.search(source) and not _CHANGES_FILES.search(source):
+                if reads:
                     # wc.py (жив qwen3:4b, 2027-01-01): „няма подаден файл“ → пуснат без
                     # аргумент, rc=1, неуспешен ход при верен код. Файл за четене вече има.
                     args = f" {path.name}"
