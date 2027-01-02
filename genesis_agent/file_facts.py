@@ -343,6 +343,60 @@ _REMOVE_ASK = re.compile(r"\s*(?:(?:кой|какво|кои|къде)\s+(?:фу
                          r"(?:\s+(?:функцията\s+|класа\s+)?[`'\"]?(?P<b>[A-Za-z_]\w*)(?:\(\))?[`'\"]?)?(?:\s+(?:в|във|от)\s+[\w./-]+\.py)?\s*\??\s*", re.IGNORECASE)
 
 
+def moved_data_hint(request: str, workspace: Path) -> list[str]:
+    """„чете от items.json вместо от списъка в кода“, а файла още го няма: форматът е списъкът от кода.
+
+    Жив qwen3:4b, 2027-01-02, 2 от 2: измисли `{"items": [...]}` и четеше data["items"] — истинският
+    items.json, който е просто списък, гърмеше с TypeError."""
+    names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.(?:py|json)\b", request)))
+    code, data = [n for n in names if n.endswith(".py")], [n for n in names if n.endswith(".json")]
+    if len(code) != 1 or len(data) != 1 or (workspace / data[0]).exists() \
+            or not re.search(r"\b(?:вместо|instead)\b", request, re.IGNORECASE) or not re.search(r"\b(?:чет\w+|зарежда\w*|взима\w*|взема\w*|reads?|loads?)\b", request, re.IGNORECASE):
+        return []
+    try:
+        tree = ast.parse((workspace / code[0]).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Dict)):
+            try:
+                value = ast.literal_eval(node)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if value and isinstance(value, list) and all(isinstance(x, dict) for x in value):
+                found.append(value)
+    if len(found) != 1:
+        return []
+    try:
+        text = json.dumps(found[0], ensure_ascii=False)
+    except (TypeError, ValueError):
+        return []
+    if len(text) > 1500:
+        return []
+    return [f"{data[0]} още го няма. Запиши го с [WRITE_FILE: {data[0]}] точно така: {text} — самият списък, без ключ около него; в {code[0]} го прочети с json.load(f) направо като списък."]
+
+
+def text_recipe_hint(request: str, workspace: Path) -> list[str]:
+    """Двойни интервали и препинателни знаци в .py: готовият израз.
+
+    Жив qwen3:4b, 2027-01-02: `re.split(r'(\\s{2,})', text)` → words('a  b c') = 2; при „да маха и
+    препинателните знаци“ редица от .replace махна и тиретата: „Hello, World!“ → helloworld."""
+    names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.py\b", request)))
+    if len(names) != 1:
+        return []
+    try:
+        source = (workspace / names[0]).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    said = []
+    if re.search(r"\.split\(([\"']) \1\)", source) and re.search(r"(?:двойн|няколко|много|излишн|поредн|повече)\w*\s+(?:\w+\s+)?(?:интервал|шпаци)|(?:double|multiple|extra|consecutive)\s+spaces", request, re.IGNORECASE):
+        said.append('Поправката е само `.split()` без аргумент вместо `.split(" ")`: така поредните интервали се броят за един, а празен текст дава 0.')
+    if re.search(r"\b(?:маха\w*|махн\w*|премахва\w*|чисти|без|изтрива\w*|remove\w*|strips?|without)\b[^.\n]{0,30}(?:препинателн|пунктуац|punctuation)", request, re.IGNORECASE):
+        said.append("Препинателните знаци се махат наведнъж с `re.sub(r\"[^\\w\\s]\", \"\", text)` (с `import re` най-горе) — първо това, после старите замени, за да останат тиретата от тях.")
+    return said
+
+
 def removal_hint(request: str, workspace: Path) -> list[str]:
     """„Безопасно ли е да махна b?“ → „Да, безопасно е“, а a() го вика и гърми (жив qwen3:4b, 2027-01-02)."""
     from genesis_agent.notifier import redact

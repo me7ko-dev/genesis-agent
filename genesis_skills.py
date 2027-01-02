@@ -74,6 +74,7 @@ from genesis_agent.tool_schemas import (
     html_element,
     load_tool_arguments,
     lost_lines,
+    new_branch,
     new_rows,
     normalize_block_closers,
     open_block_tag,
@@ -2394,7 +2395,7 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     seen = not _unseen_reason(file)
     body = without_old_copy(body, source) if python else body
     whole = same_outline(body, source) if python and seen else None
-    whole = whole or (whole_definition(body, source) if python else None)
+    whole = whole or (whole_definition(body, source) or new_branch(body, source) if python else None)
     if not whole and suffix in (".css", ".scss", ".less"):
         whole = css_rules(body, source)
     if not whole and suffix in (".html", ".htm"):

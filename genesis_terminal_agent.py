@@ -152,6 +152,8 @@ from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.code_check import TrialDataCheck as _TrialDataCheck
+from genesis_agent.code_check import command_hint as _command_hint
+from genesis_agent.code_check import first_read as _first_read
 from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
@@ -2176,6 +2178,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         elif os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input, Path(genesis_skills._WORKSPACE))):
             ui.info("Отговорът е сметнат от файла, без модела.")
             response, tool_calls, _direct = _answer, None, None
+        elif os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images \
+                and (_opened := _first_read(user_input, _facts, Path(genesis_skills._WORKSPACE))):
+            response, tool_calls, _direct = _opened, None, None
         else:
             _direct = None
             with ui.thinking("Genesis мисли...", "dots2"):
@@ -2638,8 +2643,22 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 ui.warn(f"Достигнат таван от {_TOOL_ROUND_CAP} инструмент-рунда "
                         "за това съобщение — спирам тук, продължи с ново съобщение.")
                 break
-            _ready_list = ""
+            _ready_list = _report = ""
             if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
+                _clean = not any("❌" in (r or "").split("\n", 1)[0] for r in tool_results)
+                if _clean and os.environ.get("GENESIS_DIRECT") != "0" and not any(c.due() for c in _lists) and (_command := _run_check.ready_run()):
+                    ui.info("Пробвам записания код.")
+                    _ran = parse_and_execute_tools(_command)
+                    _executed.extend(claim_check.executed_from_text_results(_ran))
+                    for _r in _ran:
+                        ui.tool("RUN_CMD", _r)
+                        for _watch in (_run_check, _mismatch, _crash, _silent, _trial, _option_check, _refused, _accept):
+                            _watch.observe(_r)
+                    tool_results = [*tool_results, *_ran]
+                    if _run_check._steps:       # моите пробни записи — веднага, не в края: ходът може да бъде спрян
+                        _trial.restore()
+                if _clean and os.environ.get("GENESIS_DIRECT") != "0" and not any(c.due() for c in _lists):
+                    _report = _run_check.report(user_input, tool_results)
                 for _known in _known_files:
                     tool_results = [_known.brief(r) for r in tool_results]
                 if not _read_once:
@@ -2647,6 +2666,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _full, tool_results = tool_results, [brief_overview(user_input, brief_js(user_input, brief_page(user_input, brief_code(user_input, r, _root), _root), _root), _root) for r in tool_results]
                     _read_once = _full != tool_results
                 _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
+                # След файла, не преди него: казано в заявката, не личеше и той преписваше всичко (4 от 4, 2027-01-02).
+                if not _ready_list and len(tool_results) == 1 and tool_results[0].startswith("[READ_FILE: ") and not _run_check._written:
+                    _ready_list = "".join(f"\n\n{h}" for h in _command_hint(user_input, Path(genesis_skills._WORKSPACE)))
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).
             messages.append({"role": "system",
@@ -2658,6 +2680,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 response, tool_calls, _direct = _direct.done_text(), None, None
                 continue
             _direct = None      # отказан или непълен запис: оттук нататък е работа на модела
+            if _report:
+                response, tool_calls = _report, None
+                continue
             with ui.thinking("Анализирам...", "aesthetic"):
                 response, tool_calls = ask_genesis(messages, tools=_turn_tools())
     except KeyboardInterrupt:
@@ -2676,6 +2701,11 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         ui.warn("⏹ Прекъснато (Ctrl-C) — ходът спря; свършеното дотук е в историята.")
     except Exception as e:  # noqa: BLE001 — пази историята, после се хвърля наново (raise _failure)
         _failure = e
+    _back, _tidied = _trial.restore()       # и при Ctrl-C: данните са на човека
+    if _back:
+        ui.warn(_back)
+    if _tidied:
+        ui.info(_tidied)
     _close_open_tool_calls(messages)
 
     # Превантивна компресия на историята — преди cutoff-а на deque(maxlen=30),

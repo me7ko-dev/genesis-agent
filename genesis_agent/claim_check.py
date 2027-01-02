@@ -1782,6 +1782,7 @@ def local_hint(request: str, workspace: Path) -> str:
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
     from genesis_agent.answers import log_last_hint, table_answer
+    from genesis_agent.call_trace import call_hint
     from genesis_agent.commit_check import asks_commit
     from genesis_agent.file_check import common_hint
     from genesis_agent.file_facts import (
@@ -1792,12 +1793,14 @@ def local_hint(request: str, workspace: Path) -> str:
         imports_hint,
         log_hint,
         marks_hint,
+        moved_data_hint,
         product_hint,
         removal_hint,
         sizes_hint,
         slowest_hint,
         status_hint,
         text_numbers_hint,
+        text_recipe_hint,
         uses_hint,
     )
     from genesis_agent.item_check import only_new_hint
@@ -1842,7 +1845,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
-    hints += _trace_hint(request or "", workspace)
+    hints += _trace_hint(request or "", workspace) + call_hint(request or "", workspace) + moved_data_hint(request or "", workspace) + text_recipe_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
         # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.

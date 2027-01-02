@@ -961,6 +961,81 @@ def same_outline(body: str, source: str) -> tuple[str, str] | None:
     return source, new + ("\n" if source.endswith("\n") else "")
 
 
+def _branches(node: ast.stmt) -> list[ast.If]:
+    out: list[ast.If] = []
+    while isinstance(node, ast.If):
+        out.append(node)
+        if len(node.orelse) != 1 or not isinstance(node.orelse[0], ast.If):
+            break
+        node = node.orelse[0]
+    return out
+
+
+def _choice(node: ast.If) -> tuple[str, str]:
+    """(какво се сравнява, с кой низ) — за `elif cmd == "del":`; иначе празно."""
+    t = node.test
+    if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and isinstance(t.comparators[0], ast.Constant) and isinstance(t.comparators[0].value, str):
+        return ast.unparse(t.left), t.comparators[0].value
+    return "", ""
+
+
+def new_branch(body: str, source: str) -> tuple[str, str] | None:
+    """(стар, нов), когато редакцията е само нов или поправен клон `elif cmd == "del":` — сам или до непроменени съседи.
+
+    Жив qwen3:4b, 2027-01-02, „Добави команда del“: верният клон без разделител беше отказан два пъти
+    поред (37 + 53 s) и ходът изтече. Отива преди последния клон на същата верига, и в упътването."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    sent = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n").split("\n")
+    if sent[0][:1] == " ":
+        # Веригата и непроменения край на файла след нея (`if __name__ …`) — 1 от 3 пъти, същия ден.
+        end = next((i for i, ln in enumerate(sent) if ln[:1].strip() and source.rstrip().endswith("\n" + "\n".join(sent[i:]).rstrip())), len(sent))
+        sent = sent[:end]
+    new = textwrap.dedent("\n".join(sent).strip("\n"))
+    if "…" in new or "..." in new or not re.match(r"(?:el)?if\b", new):
+        return None
+    text = re.sub(r"\Aelif\b", "if", new)
+    try:
+        mine, tree = ast.parse(text).body, ast.parse(source)
+    except (ValueError, SyntaxError, RecursionError):
+        return None
+    branches = _branches(mine[0]) if len(mine) == 1 else []
+    chains = [c for n in ast.walk(tree) if (c := _branches(n) if isinstance(n, ast.stmt) else []) and len(c) > 1]
+    left = _choice(branches[0])[0] if branches else ""
+    chains = [c for c in chains if left and all(_choice(b)[0] == left for b in c)]
+    if not chains or any(_choice(b)[0] != left for b in branches) or branches[-1].orelse:
+        return None
+    chain = max(chains, key=len)
+    if any(not {id(b) for b in c} <= {id(b) for b in chain} for c in chains):
+        return None                                             # две отделни вериги: мястото не е ясно
+    old = {_choice(b)[1]: [ast.dump(x) for x in b.body] for b in chain}
+    fresh = [b for b in branches if old.get(_choice(b)[1]) != [ast.dump(x) for x in b.body]]
+    if len(fresh) != 1:
+        return None
+    lines = source.split("\n")
+    there = next((b for b in chain if _choice(b)[1] == _choice(fresh[0])[1]), None)
+    at = (there or chain[-1]).lineno - 1
+    if not lines[at].lstrip().startswith("elif "):
+        return None
+    pad = lines[at][:len(lines[at]) - len(lines[at].lstrip())]
+    last = max(x.end_lineno or x.lineno for x in fresh[0].body)
+    added = text.split("\n")[fresh[0].lineno - 1:last]
+    added[0] = re.sub(r"^\s*(?:el)?if\b", "elif", added[0])
+    added = [pad + ln if ln.strip() else ln for ln in added]
+    if there is not None:                                       # поправеният клон замества стария
+        was = "\n".join(lines[at:max(x.end_lineno or x.lineno for x in there.body)])
+        return (was, "\n".join(added)) if source.count(was) == 1 else None
+    name, known = _choice(fresh[0])[1], _choice(chain[-1])[1]
+    code = "\n".join(added)
+    arg = "" if "sys.argv[2" not in code else " <number>" if re.search(r"int\(\s*sys\.argv\[2\]", code) else " <text>"
+    usage = [i for i, ln in enumerate(lines[:at]) if re.search(rf"\bprint\(.*\|\s*{re.escape(known)}[^|\"']*[\"']\)\s*$", ln)]
+    start, before = at, list[str]()
+    if len(usage) == 1:
+        start = usage[0]
+        before = [re.sub(r"([\"'])\)(\s*)$", lambda m: f" | {name}{arg}{m[1]}){m[2]}", lines[start]), *lines[start + 1:at]]
+    was = "\n".join(lines[start:at + 1])
+    return (was, "\n".join([*before, *added, lines[at]])) if source.count(was) == 1 else None
+
+
 _CSS_RULE_RE = re.compile(r"(?P<sel>[^{};/@][^{};/]*?)\s*\{(?P<body>[^{}]*)\}")
 
 

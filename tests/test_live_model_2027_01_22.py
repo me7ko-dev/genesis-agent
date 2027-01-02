@@ -77,7 +77,7 @@ def test_reading_the_new_code_again_offers_the_run(tmp_path):
         c = RunCheck("fmt в d.py", tmp_path, brief=brief)
         assert not c.after([read])                      # още нищо не е записано
         c.observe(edit)
-        assert not c.after([edit])
+        assert bool(c.after([edit])) is brief           # от 2027-01-02 още със записа: „готово“ преди пробата струваше 21 s
         assert ("import d; print(d.fmt(" in c.after([read])) is brief
         assert c.due()                                  # и в края пак се пита, ако не го пусне
         c.observe('[RUN_CMD: python3 -c "import d; print(d.fmt(65))"]  (rc=0)\n1:05')
