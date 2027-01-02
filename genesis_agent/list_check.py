@@ -32,9 +32,10 @@ SECTION_WARNING = "⚠ Разделът не е където се иска"
 SHARED_WARNING = "⚠ Функцията още стои и на двете места"
 ROWS_WARNING = "⚠ Редовете не са махнати както трябва"
 PACKAGES_WARNING = "⚠ В requirements.txt още липсват пакети"
+ADD_WARNING = "⚠ При добавянето изчезнаха стари редове"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
-            ROWS_WARNING, PACKAGES_WARNING)
+            ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -945,6 +946,49 @@ class PackagesCheck(_ListCheck):
         return f"{self.name} — липсват {', '.join(left)}" if left else ""
 
 
+_ADDS = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|допиши|впиши|add|append)\b", re.IGNORECASE)
+# Тук старите редове се сменят по поръчка: колона, знак пред всеки ред, сбор, втора молба.
+_ADD_CHANGES = re.compile(r"\b(?:колон\w*|column\w*|всек\w+|each|every|пред|отпред|числото|стойност\w*|броя?ч\w*|counter|number\s+in|value\w*|"
+                          r"махни|изтрий|премахни|смени|замени|промени|подреди|сортирай|премести|презапиши|обедини|без|"
+                          r"remove|delete|replace|change|sort|reorder|move|overwrite|merge|without)\b", re.IGNORECASE)
+
+
+class AddCheck(_ListCheck):
+    """„Добави към n.txt числата от 4 до 20“. Жив qwen3:4b, 2027-01-02: WRITE_FILE само с новите,
+    1, 2 и 3 изчезнаха, а отговорът — „всички останали редове са запазени“, ok:true."""
+
+    warn = ADD_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        if len(names) != 1 or not _ADDS.match(request) or _ADD_CHANGES.search(request):
+            return
+        self._path = root / names[0]
+        self._was = self._text().splitlines()
+        if self._path.suffix.lower() in _TYPES - {".md"} and any(ln.strip() for ln in self._was):
+            self.name = names[0]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        now = self._text().splitlines() if self.name else []
+        if not any(ln.strip() for ln in now):
+            return ""
+        kept = [ln.rstrip() for ln in now]
+        gone = [ln for ln in self._was if ln.strip() and ln.rstrip() not in kept]
+        if not gone:
+            return ""
+        if len(gone) == sum(bool(ln.strip()) for ln in self._was):
+            self._expected = [*self._was, *now]         # само новите са записани: мястото на старите е ясно
+        return f"{self.name} — при добавянето изчезнаха: " + " | ".join(ln.strip()[:60] for ln in gone[:8]) + (" | …" if len(gone) > 8 else "")
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
-                                          RowsCheck, PackagesCheck)
+                                          RowsCheck, PackagesCheck, AddCheck)
