@@ -210,8 +210,6 @@ def _file_last(request: str) -> str:
 class SetValueCheck(_TextCheck):
     """„Направи timeout 60 в config.json“ — 90 реда, преписвани заради един, над 200 s (2027-01-02)."""
 
-    what, said = "Ключът е само на едно място.", "е сменено в"
-
     def __init__(self, request: str, root: Path) -> None:
         super().__init__(request, root)
         m = _SET_ASK.fullmatch(request or "") or _SET_ASK.fullmatch(_file_last(request))
@@ -241,6 +239,7 @@ class SetValueCheck(_TextCheck):
         else:
             new = new.capitalize() if old[0].isupper() else new.lower()
         self._key, self._new, self._sources = m["k"], new, [m["f"]]
+        self.what = f"{m['k']} се сменя от {old} на {new}, само на едно място.".replace("{", "{{").replace("}", "}}")
         self._knows(m["f"], (text[:found[0].start("v")] + new + text[found[0].end("v"):]).splitlines())
 
     def _done(self, text: str) -> bool:

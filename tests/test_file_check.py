@@ -63,10 +63,10 @@ def test_a_copy_with_one_change(ws, monkeypatch, capsys):
     from genesis_agent.file_check import CopyCheck
     check = CopyCheck("Копирай config.json като prod.json и смени port на 9000 само в новия.", ws)
     _turn(monkeypatch, capsys, "Копирай config.json като prod.json и смени port на 9000 само в новия.", "prod.json е копие с port 9000.")
-    (ws / "prod.json").unlink()
-    assert check.wrong() and check.shown("готово") and "от 8080 на 9000" in check.short(f"[WRITE_FILE: prod.json]\n{CONFIG}")
     assert (ws / "config.json").read_text(encoding="utf-8") == CONFIG
     assert json.loads((ws / "prod.json").read_text(encoding="utf-8")) == {**json.loads(CONFIG), "port": 9000}
+    (ws / "prod.json").unlink()
+    assert check.wrong() and check.shown("готово") and "от 8080 на 9000" in check.short(f"[WRITE_FILE: prod.json]\n{CONFIG}")
 
 
 def test_a_file_for_every_town(ws, monkeypatch, capsys):
