@@ -223,6 +223,18 @@ class RunCheck:
             return False
         return bool(self._written) and not self._nudged
 
+    def after(self, results: list[str]) -> str:
+        """Само препрочете сменения файл → пробата веднага, не чак при „готово“.
+
+        Жив qwen3:4b, 2027-01-02: верният fmt беше записан на 42-ата секунда, после го
+        прочете пак и го смята наум 167 s, до края на времето, без да го пусне."""
+        read = [re.match(r"\[READ_FILE: ([^\n]*?)\]\n", r or "") for r in results]
+        if not self._brief or not read or not all(m and Path(m[1].strip()).name in self._unrun for m in read) or not self.due():
+            return ""
+        said = self.note()
+        self._nudged = False                # това не е подканата в края на хода
+        return f"\n\n{said}\nАко заявката иска още нещо в кода — първо прати следващата промяна."
+
     def note(self) -> str:
         if not self.due():
             return ""

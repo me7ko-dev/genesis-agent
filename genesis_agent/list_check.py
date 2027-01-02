@@ -35,9 +35,13 @@ PACKAGES_WARNING = "⚠ В requirements.txt още липсват пакети"
 ADD_WARNING = "⚠ При добавянето изчезнаха стари редове"
 MUTATES_WARNING = "⚠ Функцията още променя подадения списък"
 CLASS_WARNING = "⚠ Класът не е сложен на елемента"
+MOVE_DEF_WARNING = "⚠ Функцията или класът не е преместен докрай"
+PHONE_WARNING = "⚠ Промяната не е само за телефон"
+BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
-            ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING)
+            ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1102,6 +1106,301 @@ class ClassCheck(_ListCheck):
         return f"{self._css} — още няма правило .{self._class} {{ … }}, класът на елемента сам не сменя нищо" if self._no_rule() else ""
 
 
+_MOVE_DEF = re.compile(
+    r"\b(?:премести|изнеси|извади|move|extract)\s+(?:the\s+)?(?:(?:функция|клас|function|class)(?:та|а|ът)?\s+)?[`'\"„“]?(?P<n>[A-Za-z_]\w*)(?:\(\))?[`'\"“”]?\s+"
+    r"(?:от|из|from|out\s+of)\s+(?P<f>[\w./-]*\w\.py)\s+(?:във|в|into|to|in)\s+(?:(?:a|the)\s+)?(?:нов(?:ия)?\s+|new\s+)?(?:файла?\s+|file\s+)?(?P<d>[\w./-]*\w\.py)\b", re.IGNORECASE)
+
+
+class MoveDefCheck(_ListCheck):
+    """„Премести класа Order от models.py в нов файл orders.py и оправи вноса в app.py“.
+
+    Жив qwen3:4b, 2027-01-02: Order остана и на старото място, а User го преписа в новия файл,
+    за да тръгне сменения внос. Всяка поправка е върху текущия вид на файла."""
+
+    warn = MOVE_DEF_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        m = _MOVE_DEF.search(request or "")
+        if not m or not (root / m["f"]).is_file() or m["f"] == m["d"] or Path(m["f"]).parent != Path(m["d"]).parent \
+                or not Path(m["f"]).stem.isidentifier() or not Path(m["d"]).stem.isidentifier():
+            return
+        self._def, self._old, self._new, self._root = m["n"], m["f"], m["d"], root
+        self._a, self._b = Path(m["f"]).stem, Path(m["d"]).stem
+        source = self._file(self._old)
+        made = SharedCheck._made(source)
+        if self._def not in made or self._def in SharedCheck._made(self._file(self._new)):
+            return
+        rows = source.splitlines()
+        first, last = self._span(made[self._def], rows)
+        self._code = "\n".join(rows[first:last]).rstrip()
+        self._rest = {n: ast.dump(d) for n, d in made.items() if n != self._def}
+        # Каквото ползва: вносовете отиват с него, останалото се внася от стария файл.
+        used = {n.id for n in ast.walk(made[self._def]) if isinstance(n, ast.Name)}
+        self._brings: list[str] = []
+        mine: list[str] = []
+        for n in ast.parse(source).body:
+            if isinstance(n, ast.Import | ast.ImportFrom):
+                if any((a.asname or a.name).split(".")[0] in used for a in n.names):
+                    self._brings.append("\n".join(rows[n.lineno - 1:n.end_lineno]))
+                continue
+            named = [n.name] if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) else \
+                [t.id for t in ast.walk(n) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)]
+            mine += [x for x in named if x in used and x != self._def]
+        left = self._without(source)
+        self._still = bool(re.search(rf"\b{re.escape(self._def)}\b", left))
+        self._users = self._importers()
+        if self._users is None or mine and self._still:
+            return                          # кръгов внос, `import models`, `*`, внос на няколко реда
+        if mine:
+            self._brings.append(f"from {self._a} import {', '.join(dict.fromkeys(mine))}")
+        self.name, self._from = self._old, self._new
+
+    def _file(self, name: str) -> str:
+        self._path = self._root / name
+        return self._text()
+
+    @staticmethod
+    def _span(node: ast.stmt, rows: list[str]) -> tuple[int, int]:
+        """Редовете му с декораторите, коментара отгоре и празните след него."""
+        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))]) - 1
+        while first and rows[first - 1].startswith("#"):
+            first -= 1
+        last = node.end_lineno or node.lineno
+        while last < len(rows) and not rows[last].strip():
+            last += 1
+        return first, last
+
+    def _importers(self) -> list[str] | None:
+        """Кои файлове го внасят от стария; None — по начин, който не се пренаписва на сляпо."""
+        found = []
+        for file in sorted((self._root / self._old).parent.glob("*.py"))[:200]:
+            name = file.relative_to(self._root).as_posix()
+            text = self._file(name) if name not in (self._old, self._new) else ""
+            if not re.search(rf"\b{re.escape(self._a)}\b", text) or not re.search(rf"\b{re.escape(self._def)}\b|\*", text):
+                continue
+            try:
+                body = list(ast.walk(ast.parse(text)))
+            except (SyntaxError, ValueError, RecursionError):
+                return None
+            for n in body:
+                if isinstance(n, ast.Import) and any(a.name == self._a for a in n.names):
+                    return None
+                if isinstance(n, ast.ImportFrom) and n.module == self._a and any(a.name in (self._def, "*") for a in n.names):
+                    if n.end_lineno != n.lineno or n.col_offset or n.level or any(a.name == "*" or a.asname for a in n.names):
+                        return None
+                    found.append(name)
+        return list(dict.fromkeys(found))
+
+    def _without(self, text: str) -> str:
+        node = SharedCheck._made(text).get(self._def)
+        if node is None:
+            return text
+        rows = text.splitlines()
+        first, last = self._span(node, rows)
+        left = "\n".join([*rows[:first], *rows[last:]]).strip("\n") + "\n"
+        gone = set(_unused_imports(left)[0]) - set(_unused_imports(text)[0])
+        return _unused_imports(left)[1].strip("\n") + "\n" if gone and not _unused_imports(text)[0] else left
+
+    def _old_now(self, text: str) -> str:
+        left = self._without(text)
+        line = f"from {self._b} import {self._def}"
+        if left == text or not self._still or line in left:
+            return left
+        body = ast.parse(left).body
+        brought = [n.end_lineno or n.lineno for n in body if isinstance(n, ast.Import | ast.ImportFrom)]
+        doc = body[0].end_lineno or 0 if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) else 0
+        rows = left.splitlines()
+        at = max(brought, default=doc)
+        return "\n".join([*rows[:at], *([""] if doc and not brought else []), line, *([] if brought else ["", ""]),
+                          *("\n".join(rows[at:]).lstrip("\n") if not brought else "\n".join(rows[at:])).split("\n")]).strip("\n") + "\n"
+
+    def _new_now(self, text: str) -> str:
+        made = SharedCheck._made(text)
+        rows = text.splitlines()
+        # Преписаното от стария файл се маха: два класа User са два различни класа.
+        extra = [n for name, n in made.items() if self._rest.get(name) == ast.dump(n)]
+        for n in sorted(extra, key=lambda n: -n.lineno):
+            first, last = self._span(n, rows)
+            del rows[first:last]
+        left = "\n".join(rows).strip("\n")
+        if self._def not in made:
+            left = f"{left}\n\n\n{self._code}".strip("\n")
+        missing = [b for b in self._brings if b not in left]
+        if missing:
+            old = re.match(r"(?:(?:import|from)\s[^\n]*\n)*", left + "\n")
+            top = old[0] if old else ""
+            rest = left[len(top):].lstrip("\n")
+            left = top + "\n".join(missing) + "\n\n\n" + rest
+        return left + "\n" if extra or missing or self._def not in made else text
+
+    def _user_now(self, text: str) -> str:
+        try:
+            body = ast.parse(text).body
+        except (SyntaxError, ValueError, RecursionError):
+            return text
+        rows = text.splitlines()
+        lines = [n for n in body if isinstance(n, ast.ImportFrom) and n.module in (self._a, self._b) and n.end_lineno == n.lineno
+                 and not n.level and not any(a.asname or a.name == "*" for a in n.names)]
+        bad = [n for n in lines if any((a.name == self._def) != (n.module == self._b) and (a.name == self._def or a.name in self._rest) for a in n.names)]
+        if not bad:
+            return text
+        said = [a.name for n in lines for a in n.names]
+        here = [x for x in dict.fromkeys(said) if x != self._def and x in self._rest]
+        other = {n: [a.name for a in n.names if a.name != self._def and a.name not in self._rest] for n in lines}
+        new = [*([f"from {self._a} import {', '.join(here)}"] if here else [])]
+        new += [f"from {n.module} import {', '.join(names)}" for n, names in other.items() if names]
+        new += [f"from {self._b} import {self._def}"] if self._def in said else []
+        for n in reversed(lines):
+            rows[n.lineno - 1:n.lineno] = new if n is lines[0] else []
+        return "\n".join(rows) + ("\n" if text.endswith("\n") else "")
+
+    def _plan_now(self) -> dict[str, tuple[str, str]]:
+        """Файл → (сега, както трябва), само където е различно."""
+        if not self.name or not (self._root / self._old).is_file():
+            return {}
+        plan = {self._new: self._new_now, self._old: self._old_now, **dict.fromkeys(self._users or [], self._user_now)}
+        try:
+            both = {n: (text, fix(text)) for n, fix in plan.items() for text in [self._file(n)]}
+        except (SyntaxError, ValueError, RecursionError):
+            return {}                       # файлът е счупен: това го казва друга проверка
+        return {n: b for n, b in both.items() if b[0] != b[1]}
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        from genesis_agent.notifier import redact
+        parts = []
+        for name, (was, now) in self._plan_now().items():
+            if name in (self._users or []):
+                rows = [r for r in was.splitlines() if re.match(rf"from\s+(?:{self._a}|{self._b})\s+import\b", r)]
+                want = [r for r in now.splitlines() if re.match(rf"from\s+(?:{self._a}|{self._b})\s+import\b", r)]
+                if "\n".join(rows) in was:
+                    parts.append(f"[EDIT_FILE: {name}]\n" + "\n".join(rows) + "\n---GENESIS-REPLACE-WITH---\n" + "\n".join(want) + "\n[END_EDIT]")
+                    continue
+            parts.append(f"[WRITE_FILE: {name}]\n{now}[END_WRITE]")
+        body = "\n".join(parts)
+        return "" if not body or body.count("\n") > limit * 3 or redact(body) != body else f"Прати точно това:\n{body}"
+
+    def hint(self) -> str:
+        if not self.name:
+            return ""
+        where = f", а {', '.join(self._users)} го внася от {self._b}" if self._users else ""
+        return f"\n\n({self._def} се мести: кодът му отива в {self._new}, маха се от {self._old}{where}. Другото остава, където е.)"
+
+    def wrong(self) -> str:
+        said = {self._old: f"{self._old} — {self._def} още е и там", self._new: f"{self._new} — в него трябва да е само {self._def}, с нужните му вносове"} \
+            if self.name else {}
+        return "; ".join(said.get(n, f"{n} — {self._def} се внася от {self._b}, другото от {self._a}") for n in self._plan_now())
+
+
+_PHONE_ASK = re.compile(r"\b(?:(?:само\s+)?(?:на|за)\s+(?:телефон(?:а|и)?|мобилен|мобилни(?:\s+устройства)?|малък\s+екран)|on\s+(?:a\s+|the\s+)?(?:phones?|mobile)|on\s+small\s+screens)\b", re.IGNORECASE)
+_PHONE_WISH = re.compile(r"\b(?:да|нека|направи|подреди|скрий|намали|увеличи|смени|should|must|make|hide|stack|change)\b", re.IGNORECASE)
+_PHONE_TOO = re.compile(r"\b(?:компютър|десктоп|таблет\w*|навсякъде|desktop|everywhere|бутона\s+за|link\s+for)\b", re.IGNORECASE)
+_STACKED = re.compile(r"\b(?:един|една|едно)\s+под\s+друг[аои]?\b|\bв\s+една\s+колона\b|\bstack\w*|\bone\s+column\b|\bsingle\s+column\b", re.IGNORECASE)
+
+
+class PhoneCheck(_ListCheck):
+    """„На телефон картите в s.css да са една под друга“. Жив qwen3:4b, 2027-01-02: смени самото
+    правило — трите колони изчезнаха и на компютър, — а на телефон пак не бяха в колона."""
+
+    warn = PHONE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".css", ".scss", ".less"))))
+        if len(names) != 1 or not _PHONE_ASK.search(request) or not _PHONE_WISH.search(request) or _PHONE_TOO.search(request) or request.rstrip().endswith("?"):
+            return
+        self._path = root / names[0]
+        text = self._text()
+        self._media, self._base = self._parts(text)
+        if self._base.strip():
+            self.name, self._stacked = names[0], bool(_STACKED.search(request))
+            self._grid = bool(re.search(r"grid-template-columns\s*:", self._base))
+
+    @staticmethod
+    def _parts(text: str) -> tuple[str, str]:
+        """(съдържанието на @media блоковете, всичко останало) — без разлики в интервалите."""
+        media, base, at = [], [], 0
+        for m in re.finditer(r"@media\b[^{]*\{", text):
+            if m.start() < at:
+                continue
+            depth, end = 1, m.end()
+            while depth and end < len(text):
+                depth += (text[end] == "{") - (text[end] == "}")
+                end += 1
+            base.append(text[at:m.start()])
+            media.append(text[m.start():end])
+            at = end
+        base.append(text[at:])
+        return " ".join(" ".join(media).split()), "\n".join(ln.strip() for part in base for ln in part.splitlines() if ln.strip())
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        if not self.name:
+            return ""
+        how = " При grid „една под друга“ е grid-template-columns: 1fr." if self._stacked and self._grid else ""
+        return f"\n\n(Само за телефон: новото правило се добавя накрая на {self.name} в @media (max-width: 600px) {{ … }}, старите редове не се пипат.{how})"
+
+    def wrong(self) -> str:
+        if not self.name:
+            return ""
+        media, base = self._parts(self._text())
+        if media == self._media:
+            return f"{self.name} — правилото за телефон го няма в @media (max-width: 600px) {{ … }}, така че важи навсякъде или никъде"
+        lost = [ln for ln in self._base.splitlines() if ln not in base.splitlines()]
+        # С min-width основните редове стават телефонните — тогава смяната им е редна.
+        if lost and "min-width" not in media:
+            return f"{self.name} — извън @media изчезнаха редове, които важат за компютър: " + " ".join(lost[:6])
+        return ""
+
+    def note(self) -> str:
+        old = f" Извън @media трябва да си останат: {' '.join(self._base.splitlines()[:40])}" if self._parts(self._text())[1] != self._base else ""
+        return f"{super().note()}{old} {self.hint().strip()}"
+
+
+# Само когато е казано какво да прави бутонът; „сложи бутон „Купи““ може да е само за вида.
+_BUTTON_ASK = re.compile(r"\b(?:добави|сложи|направи|add|put|create|make)\b[^\n]{0,60}?\b(?:бутон\w*|button)\b[^\n]*?"
+                         r"(?:\bкой?то\b|\bда\b|\bза\s+\w|\bпри\s+(?:натискане|клик)|\b(?:that|which|to|when|for)\s+\w)", re.IGNORECASE)
+
+
+class ButtonCheck(_ListCheck):
+    """„Добави бутон „Нулирай“ в index.html, който връща брояча на 0“. Жив qwen3:4b, 2027-01-02:
+    само `<button id="reset">`, app.js остана същият, а отговорът — „ще позволи да нулира“."""
+
+    warn = BUTTON_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        pages = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".html", ".htm"))))
+        if len(pages) != 1 or not _BUTTON_ASK.search(request):
+            return
+        self._path = root / pages[0]
+        if text := self._text():
+            self._was, self._script = self._dead(text)
+            self.name = pages[0]
+
+    def _dead(self, text: str) -> tuple[list[tuple[str, str]], str]:
+        from genesis_agent.web_check import dead_buttons
+        return dead_buttons(self._path, text)
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        return f"\n\n(Кодът на страницата е в {self._script}: новият бутон иска и ред там.)" if self.name and self._script else ""
+
+    def wrong(self) -> str:
+        new = [b for b in self._dead(self._text())[0] if b not in self._was] if self.name else []
+        if not new:
+            return ""
+        said, own = new[0]
+        where = f"в {self._script}" if self._script else "в <script> на страницата"
+        how = f"document.getElementById('{own}').onclick = () => {{ … }};" if own else "дай му id и document.getElementById(…).onclick = () => { … };"
+        return f"{self.name} — бутонът „{said}“ не прави нищо: {where} няма код за него. Трябва: {how}"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
-                                          RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck)
+                                          RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
+                                         MoveDefCheck, PhoneCheck, ButtonCheck)

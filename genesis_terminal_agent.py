@@ -2574,7 +2574,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 break
             _ready_list = ""
             if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
-                _ready_list = "".join(c.after(tool_results) for c in _lists)
+                _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).
             messages.append({"role": "system",

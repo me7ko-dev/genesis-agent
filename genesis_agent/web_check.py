@@ -211,6 +211,39 @@ def check_html(path: Path, content: str) -> list[str]:
     return found
 
 
+_BUTTON = re.compile(r"<button\b(?P<a>[^>]*)>(?P<t>.*?)</button>", re.IGNORECASE | re.DOTALL)
+_ACTS = re.compile(r"\b(?:on\w+|data-[\w-]+|popovertarget|commandfor|formaction|disabled|form)\b\s*=?|@click|v-on:|\btype\s*=\s*[\"']?(?:submit|reset)", re.IGNORECASE)
+# Общ слушател (по таг, клас или делегиране) може да хваща и бутон, който не назовава.
+_ANY_BUTTON = re.compile(r"querySelectorAll|getElementsBy|\.closest\(|\.target\b|\.matches\(|querySelector\([\"'`](?!#)|createElement|\bimport\b")
+
+
+def dead_buttons(path: Path, content: str) -> tuple[list[tuple[str, str]], str]:
+    """([(надпис, id)], файлът със скрипта) — бутони, които никой код не споменава.
+
+    Жив qwen3:4b, 2027-01-02: сложи `<button id="reset">Нулирай</button>`, app.js не пипна и
+    обяви, че нулира. При всяко съмнение (общ слушател, външен скрипт, форма) — нищо."""
+    page = re.sub(r"<!--.*?-->|<form\b.*?</form>", "", content, flags=re.DOTALL | re.IGNORECASE)
+    code, file = [m[1] for m in re.finditer(r"<script\b(?![^>]*\bsrc\b)[^>]*>(.*?)</script>", page, re.DOTALL | re.IGNORECASE)], ""
+    for src in re.findall(r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)", page, re.IGNORECASE):
+        try:
+            local = path.parent / unquote(urlsplit(src).path).lstrip("/")
+            if not _is_local(src) or local.stat().st_size > 300_000:
+                return [], ""
+            code.append(local.read_text(encoding="utf-8", errors="replace"))
+            file = src
+        except (OSError, ValueError):
+            return [], ""
+    text = "\n".join(code)
+    if _ANY_BUTTON.search(text):
+        return [], ""
+    found = []
+    for m in _BUTTON.finditer(re.sub(r"<script\b.*?</script>", "", page, flags=re.DOTALL | re.IGNORECASE)):
+        own = re.search(r"\bid\s*=\s*[\"']?([\w-]+)", m["a"])
+        if not _ACTS.search(m["a"]) and not (own and re.search(rf"(?<![\w-]){re.escape(own[1])}(?![\w-])", text)):
+            found.append((re.sub(r"<[^>]+>|\s+", " ", m["t"]).strip(), own[1] if own else ""))
+    return found, file
+
+
 def check_css(content: str) -> list[str]:
     body = re.sub(r"/\*.*?\*/", "", content, flags=re.DOTALL)
     body = re.sub(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", "", body)
