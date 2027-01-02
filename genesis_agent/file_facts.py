@@ -8,6 +8,7 @@ import ast
 import csv
 import difflib
 import io
+import os
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -340,6 +341,54 @@ def imports_hint(request: str, workspace: Path) -> list[str]:
                    if near else f"има само: {', '.join(defs[:10]) or 'нито една функция'}.")
             return [f"{names[0]} внася {a.name} от {where}, а там такова име няма, {fix}"]
     return []
+
+
+_SIZE_ASK = re.compile(r"\bна[йи]-?\s?(?:(?P<low>мал\w+)|голе?м\w+|теж\w+)\s+(?:(?P<ext>\.?[A-Za-z0-9]{1,5})\s+)?файл\w*"
+                       r"|\bфайл\w*\b[^\n?]{0,40}\b(?:на[йи]-?\s?(?:много\s+(?:място|памет)|голе?м\w+))"
+                       r"|\b(?:largest|biggest|heaviest|(?P<low2>smallest))\s+(?:(?P<ext2>\.?[A-Za-z0-9]{1,5})\s+)?files?\b", re.IGNORECASE)
+_SIZE_LIMITS = re.compile(r"\b(?:напиши|направи|създай|добави|изтрий|махни|премести|раздели|функци\w*|скрипт\w*|програм\w*|клас\w*|ред(?:а|ове)|"
+                          r"write|create|make|add|delete|remove|move|split|function|script|lines?)\b", re.IGNORECASE)
+_IN_DIR = re.compile(r"\b(?:в|във|in|under)\s+(?:папка(?:та)?\s+|the\s+)?[`'\"„“]?(?P<d>[\w.-]+(?:/[\w.-]+)*)/?[`'\"“”]?", re.IGNORECASE)
+
+
+def sizes_hint(request: str, workspace: Path) -> list[str]:
+    """„Кой е най-големият файл тук и колко е голям?“ Жив qwen3:4b, 2027-01-02: прочете трите файла
+    (100 s) и си измисли размерите — 12000 байта вместо 40000. Размерът се пита от диска, не се чете."""
+    from genesis_agent import sandbox
+    from genesis_skills import _SKIP_DIRS
+    asked = _SIZE_ASK.search(request)
+    if not asked or _SIZE_LIMITS.search(request):
+        return []
+    root, where = workspace, ""
+    for m in _IN_DIR.finditer(request):
+        if ".." not in m["d"] and (workspace / m["d"]).is_dir() and not (workspace / m["d"]).is_symlink():
+            root, where = workspace / m["d"], f" в {m['d']}"
+            break
+    if where and sandbox.sensitive_path_reason(root.as_posix() + "/"):
+        return []
+    ext = (asked["ext"] or asked["ext2"] or "").lower().lstrip(".")
+    sizes: list[tuple[int, str]] = []
+    skipped: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        at = Path(dirpath)
+        skipped.update(d for d in dirnames if d in _SKIP_DIRS)
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and d != "genesis_data" and not sandbox.sensitive_path_reason((at / d).as_posix() + "/")]
+        for f in filenames:
+            try:
+                if (not ext or f.lower().endswith("." + ext)) and not (at / f).is_symlink() and not sandbox.file_secret_reason(at / f):
+                    sizes.append(((at / f).stat().st_size, (at / f).relative_to(workspace).as_posix()))
+            except OSError:
+                continue
+        if len(sizes) > 20_000:
+            return []
+    if not sizes:
+        return []
+    low = asked["low"] or asked["low2"]
+    sizes.sort(key=lambda x: (x[0] if low else -x[0], x[1]))
+    said = "; ".join(f"{name} — {size} байта" + (f" ({size / 1024:.1f} KB)" if size >= 1024 else "") for size, name in sizes[:5])
+    kind = f" .{ext}" if ext else ""
+    return [f"Измерено от Genesis{where}: {'най-малките' if low else 'най-големите'}{kind} файлове са {said}"
+            + (f"; без {', '.join(sorted(skipped))}" if skipped else "") + f". {WHOLE_ANSWER}"]
 
 
 def missing_numbers(hint: str, reply: str) -> str:

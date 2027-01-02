@@ -1781,6 +1781,7 @@ def local_hint(request: str, workspace: Path) -> str:
         header_hint,
         imports_hint,
         marks_hint,
+        sizes_hint,
         text_numbers_hint,
         uses_hint,
     )
@@ -1812,7 +1813,7 @@ def local_hint(request: str, workspace: Path) -> str:
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
-    hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "")
+    hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)

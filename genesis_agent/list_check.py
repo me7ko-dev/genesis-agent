@@ -58,10 +58,11 @@ CSV_JSON_WARNING = "⚠ JSON файлът не е като таблицата"
 FACT_WARNING = "⚠ Отговорът не е това, което Genesis сметна"
 DATES_WARNING = "⚠ Датите не са в искания формат"
 PAGE_TABLE_WARNING = "⚠ Таблицата не е в страницата"
+MERGE_CSV_WARNING = "⚠ Обединеният файл не е пълен"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING, DATES_WARNING, PAGE_TABLE_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING, DATES_WARNING, PAGE_TABLE_WARNING, MERGE_CSV_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -2287,8 +2288,80 @@ class PageTableCheck(_ListCheck):
         return f"{self.name} — " + (f"в таблицата липсват: {', '.join(lost[:6])}" if re.search(r"<table\b", text, re.IGNORECASE) else f"още няма таблица с данните от {self._from}")
 
 
+_MERGE_ASK = re.compile(r"\b(?:обедини|обединете|слей|слепи|събери|merge|combine|concat\w*|join)\b", re.IGNORECASE)
+_MERGE_OTHER = re.compile(r"\b(?:по|без|само|подреде\w*|сортир\w*|уникалн\w*|сум\w*|функци\w*|скрипт\w*|програм\w*|колон\w*|напиши|by|on|without|only|sort\w*|unique|sum\w*|function|script|columns?|write)\b", re.IGNORECASE)
+
+
+class MergeCsvCheck(_ListCheck):
+    """„Обедини a.csv и b.csv в all.csv“ с еднакви колони: редовете са известни, преписването им — бавно.
+    Жив qwen3:4b, 2027-01-02: два файла по 60 реда не стигнаха за 200 s; по 2 реда — 42 s."""
+
+    warn = MERGE_CSV_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        said = request or ""
+        for n in names:
+            said = said.replace(n, " ")
+        if len(names) < 3 or any(Path(n).suffix.lower() != ".csv" for n in names) or not _MERGE_ASK.search(said) or _MERGE_OTHER.search(said):
+            return
+        *sources, target = names
+        if not re.search(rf"\b(?:в|във|into|to|in|as)\s+(?:(?:един|нов|един\s+нов|a|one|new)\s+)?(?:файл\s+|file\s+)?[`'\"„“]?{re.escape(target)}", request) or (root / target).exists():
+            return
+        texts = []
+        for n in sources:
+            self._path = root / n
+            texts.append(self._text().lstrip("\ufeff"))
+        tables = [CsvJsonCheck._table(t) for t in texts]
+        # Кавичките може да крият нов ред в клетка: тогава редовете на файла не са редове на таблицата.
+        rows = [[ln for ln in t.splitlines() if ln.strip()] for t in texts]
+        if any(not t or len(t) != len(r) or r[0] != rows[0][0] for t, r in zip(tables, rows, strict=True)):
+            return
+        self._want = rows[0] + [ln for r in rows[1:] for ln in r[1:]]
+        if len(self._want) <= 5000:
+            self._path, self.name, self._sources = root / target, target, sources
+
+    def hint(self) -> str:
+        if not self.name or len(self._want) <= 12 or not self._whole():
+            return ""
+        return (f"\n\n({' и '.join(self._sources)} са с еднакви колони, общо {len(self._want) - 1} реда. Не ги чети и не ги преписвай: "
+                f"Genesis записва {self.name} вместо теб. Отговори само с едно изречение какво ще има в {self.name}.)")
+
+    def _whole(self) -> str:
+        self._expected = self._want
+        return self._ready()
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(5000) if self._expected else ""
+
+    def after(self, results: list[str]) -> str:
+        if not self.name or len(self._want) <= _READY_LINES:
+            return super().after(results) if self.name else ""
+        # Само в заявката не стигаше: прочиташе ги и тръгваше да преписва 120 реда (1 от 3, същият ден).
+        if self._reminded >= 2 or not any(n in r.split("]", 1)[0] for r in results for n in self._sources) or not self.wrong() or not self._ready():
+            return ""
+        self._reminded += 1
+        return f"\n\n(Не пиши {self.name}: Genesis го записва с всичките {len(self._want) - 1} реда. Отговори СЕГА само с едно изречение, без инструменти.)"
+
+    def wrong(self) -> str:
+        self._expected = []
+        if not self.name:
+            return ""
+        now = [ln.strip() for ln in self._text().splitlines() if ln.strip()]
+        want = [ln.strip() for ln in self._want]
+        # Повече колони (напр. от кой файл е редът) са съзнателни, но само в истинска таблица с всички
+        # редове: в all.csv имаше едно изречение вместо данни и това минаваше (жив qwen3:4b, 2 от 2).
+        table = CsvJsonCheck._table("\n".join(now))
+        if now and (sorted(now) == sorted(want) or len(table) == len(want) and set(table[0]) > set(CsvJsonCheck._table("\n".join(want))[0])):
+            return ""
+        self._expected = self._want
+        return f"{self.name} — " + (f"има {len(now) - 1} реда, а в {' и '.join(self._sources)} са общо {len(want) - 1}" if now and now[0] == want[0] and len(now) != len(want) else "редовете не са като в източниците") \
+            if now else f"{self.name} — още го няма"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
                                          MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
-                                          PageTableCheck)
+                                          PageTableCheck, MergeCsvCheck)
