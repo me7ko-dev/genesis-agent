@@ -1736,6 +1736,11 @@ def local_hint(request: str, workspace: Path) -> str:
             # Във файла отиваха само имената; с това — 4 от 5 верни (2027-01-01). Образец
             # „<име>: <число>“ вместо него: сметката се прескача и сумата е 219.5, не 220.
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
+    # „Допиши в README.md как се пуска app.py“: без да го отвори, даде пример без аргументи
+    # (жив qwen3:4b, 2027-01-02, 1 от 3) — а app.py събира точно тях.
+    elif (into := re.match(r"\s*(?:допиши|добави|опиши|обясни|add|append|document|describe)\s+(?:в|във|към|to|in)\s+[`'\"„“]?([\w./-]+\.md)\b", request or "", re.IGNORECASE)) \
+            and (about := [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != into[1] and (workspace / f).is_file()]):
+        hints.append(f"Първо прочети {', '.join(about[:3])}: примерът трябва да е с това, което наистина приема.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
@@ -1813,7 +1818,7 @@ class LostLines:
         return "; ".join(out)
 
 
-def nudge_text(claims: list[Claim]) -> str:
+def nudge_text(claims: list[Claim], command: str = "") -> str:
     """Бележката обратно към модела. Назовава КОНКРЕТНОТО твърдение — обща
     забележка ("не си го доказал") кара слаб модел да префразира вместо да
     изпълни."""
@@ -1821,6 +1826,8 @@ def nudge_text(claims: list[Claim]) -> str:
               "по-горе не доказва:")]
     for c in claims:
         lines.append(f"  • {c.kind}: «{c.quote}» — очаквах {c.needed}, такова изпълнение няма.")
+    if command and any("RUN_CMD" in c.needed for c in claims):
+        lines.append(f"Пусни кода сега, например: {command}")
     lines.append("Ако действието е нужно — извикай инструмента СЕГА, не го описвай. "
                  "Ако вече е било изпълнено в по-ранен рунд, кажи го изрично и посочи кой "
                  "резултат го доказва.")

@@ -150,6 +150,7 @@ from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
+from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
 from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
@@ -2463,7 +2464,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn("Твърди свършена работа, която никой "
                             "изпълнен инструмент не доказва — питам пак.")
                     messages.append({"role": "system",
-                                      "content": claim_check.nudge_text(_unsupported)})
+                                      "content": claim_check.nudge_text(_unsupported, node_command(
+                                          edit_history.turn_originals(), Path(genesis_skills._WORKSPACE)))})
                     with ui.thinking("Проверявам…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue

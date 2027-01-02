@@ -12,7 +12,9 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shutil
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 _WRITTEN = re.compile(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", re.MULTILINE)
@@ -104,6 +106,30 @@ def _only_settings(path: Path) -> bool:
     except (OSError, SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
         return False
     return bool(tree.body)
+
+
+_JS_EXPORTS = re.compile(r"^(?:module\.)?exports\s*=\s*\{\s*([A-Za-z_$][\w$]*)|^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=", re.MULTILINE)
+
+
+def node_command(paths: Iterable[Path], root: Path) -> str:
+    """Готова команда за единствения сменен .js файл; "" — не е ясно какво да се пусне.
+
+    Жив qwen3:4b, 2027-01-02: „няма изпълнение на кода“ → WEB_SEARCH „test cart.js total
+    function“ (2 от 2), чак после node. Измисляше сам коя команда е „пускане“."""
+    files = [p for p in paths if p.suffix.lower() in (".js", ".cjs")]
+    if len(files) != 1 or not shutil.which("node"):
+        return ""
+    try:
+        name = files[0].resolve().relative_to(root.resolve()).as_posix()
+        text = files[0].read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+    if re.search(r"\b(?:document|window)\b", text) or re.search(r"[^\w./-]", name):
+        return ""
+    made = _JS_EXPORTS.search(text)
+    if not made:
+        return "" if re.search(r"^\s*export\b", text, re.MULTILINE) else f"[RUN_CMD: node {name}]"
+    return f"[RUN_CMD: node -e \"const m = require('./{name}'); console.log(m.{made[1] or made[2]}(<вход>))\"]"
 
 
 # „Направи я бърза“, „опрости“: новата функция трябва да връща същото като старата.
