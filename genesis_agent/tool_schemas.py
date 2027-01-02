@@ -997,6 +997,37 @@ def _with_its_imports(new: str, source: str) -> str:
     return "\n".join(lines[:at]) + "\n" + new
 
 
+_PLAIN_MODULES = frozenset({"sys", "os", "re", "json", "math", "random", "time", "csv"})
+
+
+def _grown_script(new: str, source: str) -> str:
+    """Новият вид на скрипт от една команда, или "".
+
+    Жив qwen3:4b, 2027-01-02, „hi.py да взима името от командния ред“: вместо `print('Здравей, Иван')`
+    прати верния `if len(sys.argv) == 1: …`, отказан три пъти до края на хода. В такъв файл няма
+    друго място за смяна; иска се само да вика същото и текстът да започва със същата дума."""
+    try:
+        was, tree = ast.parse(source).body, ast.parse(new)
+    except (ValueError, SyntaxError, RecursionError):
+        return ""
+    if len(was) != 1 or not (isinstance(was[0], ast.Expr) and isinstance(was[0].value, ast.Call) and isinstance(was[0].value.func, ast.Name)):
+        return ""
+
+    def first_words(tree: ast.AST) -> set[str]:
+        said = [n.value.split() for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        return {w[0].strip(",.:!") for w in said if w and len(w[0]) > 2}
+
+    name = was[0].value.func.id
+    if not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name for n in ast.walk(tree)) \
+            or not first_words(was[0]) & first_words(tree):
+        return ""
+    made = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    made |= {(a.asname or a.name).split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names}
+    used = {n.value.id for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+    need = sorted((used & _PLAIN_MODULES) - made)
+    return "".join(f"import {m}\n" for m in need) + ("\n" if need and not new.startswith(("import ", "from ")) else "") + new
+
+
 def _same_rows(new: str, source: str, table: bool) -> bool:
     """Същите редове в друг ред, или същата таблица с махната/добавена колона.
 
@@ -1135,6 +1166,8 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     if len(was) == 1 and now.count(was[0]) == 1 and len(now) > 1 and "..." not in new and "…" not in new \
             and _parses(new, json_file, python):
         return source, new + ("\n" if source.endswith("\n") else "")
+    if python and len(was) == 1 and was != now and "..." not in new and "…" not in new and (grown := _grown_script(new, source)):
+        return source, grown + ("\n" if source.endswith("\n") else "")
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
             or len(was) > 2000 or len(now) > 4000 \
             or new.count("...") > source.count("...") or new.count("…") > source.count("…"):
