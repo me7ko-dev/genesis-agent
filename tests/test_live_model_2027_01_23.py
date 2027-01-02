@@ -5,7 +5,7 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
-from genesis_agent.list_check import CHECKS, PulledCheck
+from genesis_agent.list_check import CHECKS, ConstCheck, PulledCheck
 
 
 @pytest.fixture
@@ -104,3 +104,36 @@ def test_every_check_survives_a_request_that_is_not_for_it(ws, check, ask):
     c = check(ask, ws)
     assert not c.hint() and not c.wrong() and not c.due() and not c.warning()
     assert not c.shown("Готово.") and not c.after(["[READ_FILE: r.py]\nx = 1"])
+
+
+PRICES = "def vat(x):\n    return x * 0.2\n\n\ndef total(x):\n    return x + x * 0.2, 'ДДС', 1.0, '0.2'\n"
+
+
+@pytest.mark.parametrize("top, ask", [
+    ("", "Изнеси 0.2 в p.py в константа VAT."), ("import json\n\n\n", "Изнеси 0.2 от p.py в константа VAT"),
+    ('"""Цени."""\n\n\n', "Extract 0.2 in p.py into a constant VAT.")])
+def test_a_constant_replaces_every_number(ws, top, ask):
+    (ws / "p.py").write_text(top + PRICES, encoding="utf-8")
+    c = ConstCheck(ask, ws)
+    want = (top.strip() + "\n\n" if top else "") + "VAT = 0.2\n\n\n" + PRICES.replace("* 0.2", "* VAT")
+    assert "VAT = 0.2" in c.hint() and f"[WRITE_FILE: p.py]\n{want}[END_WRITE]" in c.after(gs.parse_and_execute_tools("[READ_FILE: p.py]"))
+    gs.parse_and_execute_tools(f"[WRITE_FILE: p.py]\n{top}{PRICES}\n\nVAT = 0.2\n[END_WRITE]")
+    assert "0.2 още стои" in c.wrong()
+    gs.parse_and_execute_tools(c.shown("Изнесена е."))
+    assert (ws / "p.py").read_text(encoding="utf-8") == want and not c.wrong()
+
+
+@pytest.mark.parametrize("ask, code", [
+    ("Изнеси 0.3 в p.py в константа VAT.", PRICES), ("Изнеси 0.2 в p.py в константа VAT.", "VAT = 1\n" + PRICES),
+    ("Изнеси 0.2 и 0.3 в p.py в константа VAT.", PRICES), ("Изнеси 0.2 в p.py в константа VAT.", "def f(x):\n    return f'{x * 0.2}'\n"),
+    ("Каква е константата VAT в p.py?", PRICES)])
+def test_unclear_constants_are_left_alone(ws, ask, code):
+    (ws / "p.py").write_text(code, encoding="utf-8")
+    c = ConstCheck(ask, ws)
+    assert not c.hint() and not c.wrong()
+
+
+def test_the_column_after_cyrillic(ws):
+    (ws / "p.py").write_text("def f(x):\n    return ('ДДС', x * 0.2)\n", encoding="utf-8")
+    c = ConstCheck("Изнеси 0.2 в p.py в константа VAT.", ws)
+    assert "return ('ДДС', x * VAT)" in c.after(gs.parse_and_execute_tools("[READ_FILE: p.py]"))

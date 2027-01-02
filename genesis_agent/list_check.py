@@ -40,10 +40,11 @@ MOVE_DEF_WARNING = "⚠ Функцията или класът не е прем�
 PHONE_WARNING = "⚠ Промяната не е само за телефон"
 BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
 UNUSED_WARNING = "⚠ Изнесената функция не се ползва"
+CONST_WARNING = "⚠ Константата не се ползва навсякъде"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1511,7 +1512,83 @@ class PulledCheck(_ListCheck):
         return rows
 
 
+_CONST_ASK = re.compile(r"\b(?:изнеси|извади|премести|замени|extract|pull|move|replace)\b[^\n]{0,80}?\b(?:константа(?:та)?|constant)\s+(?:named\s+|called\s+|с\s+име\s+)?[`'\"„“]?(?P<n>[A-Za-z_]\w*)", re.IGNORECASE)
+_LITERAL = re.compile(r"(?<![\w.])(?:\d+\.\d+|\d+)(?![\w.]*\w)|'[^'\n]{1,80}'|\"[^\"\n]{1,80}\"")
+
+
+class ConstCheck(_ListCheck):
+    """„Изнеси 0.2 в p.py в константа VAT“. Жив qwen3:4b, 2027-01-02: `VAT = 0.2` най-отдолу, а и
+    двете 0.2 останаха — „константата е успешно изнесена“."""
+
+    warn = CONST_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.endswith(".py")))
+        m = _CONST_ASK.search(request or "")
+        if len(names) != 1 or not m:
+            return
+        said = _LITERAL.findall(request.replace(names[0], " ").replace(m["n"], " "))
+        if len(said) != 1:
+            return
+        self._path, self._def, self._code = root / names[0], m["n"], said[0]
+        self._value = ast.dump(ast.parse(said[0]).body[0].value)  # type: ignore[attr-defined]
+        text = self._text()
+        spots = self._spots(text) if text else None
+        if spots and len(spots) <= 30 and not re.search(rf"\b{re.escape(self._def)}\b", text):
+            self.name = names[0]
+
+    def _own(self, tree: ast.Module) -> ast.Assign | None:
+        return next((n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                     and isinstance(n.targets[0], ast.Name) and n.targets[0].id == self._def), None)
+
+    def _spots(self, text: str) -> list[ast.Constant] | None:
+        """Къде стойността още е написана с цифри; None — счупен файл или f-низ (там мястото не е точно)."""
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return None
+        own = self._own(tree)
+        skip = {id(n) for n in ast.walk(own)} if own else set()
+        skip |= {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}        # docstring
+        found = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and id(n) not in skip and ast.dump(n) == self._value]
+        inside = {id(n) for f in ast.walk(tree) if isinstance(f, ast.JoinedStr) for n in ast.walk(f)}
+        return None if any(id(n) in inside or n.end_lineno != n.lineno for n in found) else found
+
+    def hint(self) -> str:
+        return f"\n\n({self._def} = {self._code} се слага най-горе в {self.name}, под вносовете, и навсякъде вместо {self._code} стои {self._def}.)" if self.name else ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        if not self.name or not (text := self._text()) or (spots := self._spots(text)) is None:
+            return ""
+        own = self._own(ast.parse(text))
+        if own and not spots:
+            return ""
+        rows = text.splitlines()
+        for n in sorted(spots, key=lambda n: (n.lineno, n.col_offset), reverse=True):
+            raw = rows[n.lineno - 1].encode()           # колоните в ast са в байтове
+            rows[n.lineno - 1] = (raw[:n.col_offset] + self._def.encode() + raw[n.end_col_offset:]).decode()
+        line = f"{self._def} = {self._code}"
+        if own:
+            line = rows[own.lineno - 1]
+            del rows[own.lineno - 1:own.end_lineno]
+        body = ast.parse("\n".join(rows)).body
+        brought = [n.end_lineno or n.lineno for n in body if isinstance(n, ast.Import | ast.ImportFrom)]
+        doc = body[0].end_lineno or 0 if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) else 0
+        at = max(brought, default=doc)
+        if not at:
+            at = next((i for i, ln in enumerate(rows) if not ln.startswith("#")), 0)
+        rest = "\n".join(rows[at:]).strip("\n").split("\n")
+        gap = ["", ""] if re.match(r"(?:def|class|async|@|#)", rest[0]) else []
+        self._expected = [*rows[:at], *([""] if at else []), line, *gap, *rest]
+        return f"{self.name} — {self._code} още стои на ред {', '.join(str(n.lineno) for n in spots)} вместо {self._def}"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck)
