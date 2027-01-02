@@ -1348,6 +1348,7 @@ _WRITE_TESTS_RE = re.compile(r"\b(?:напиши|добави|създай|на�
 _COUNT_LINES_RE = re.compile(r"\b(?:бро[йяи]\w*|преброй\w*)\s+(?:\w+\s+){0,2}?ред(?:а|ове|овете)?\b"
                              r"|\bcount\w*\s+(?:\w+\s+){0,2}?lines?\b|\blines?\s+count", re.IGNORECASE)
 GIT_COMMANDS = "[RUN_CMD: git status --short] и [RUN_CMD: git diff HEAD] (история: [RUN_CMD: git log --oneline -5])"
+_LAST_COMMIT_RE = re.compile(r"\b(?:последн\w+|last|latest|предишн\w+|previous)\s+(?:git\s+)?(?:ком+ит\w*|commit\w*)", re.IGNORECASE)
 _WHAT_FILES_RE = re.compile(r"\b(?:какв[иоа]|кои|what|which)\b[^\n?]{0,25}\b(?:файлове\w*|files)\b[^\n?]{0,40}\b(?:прав\w*|за\s+какво|служ\w*|do(?:es)?|for)\b"
                             r"|\bкакво\s+прав(?:и|ят)\s+(?:този\s+|тези\s+|the\s+)?(?:проект\w*|файловете)\b|\bwhat\s+does\s+this\s+project\s+do\b", re.IGNORECASE)
 _ADD_RE = re.compile(r"\b(?:добави|сложи|вмъкни|add|insert|append)\b", re.IGNORECASE)
@@ -1542,12 +1543,13 @@ def _count_hint(request: str, workspace: Path) -> list[str]:
         word = marked["q"] or marked["w"]
         found = [(i, ln.strip()) for i, ln in enumerate(text.splitlines(), 1) if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", ln)]
         # „… и кой е последният?“ — при 300 реда и 4096 токена краят на файла може и да не се види (2027-01-02).
+        from genesis_agent.file_facts import WHOLE_ANSWER
         from genesis_agent.notifier import redact
         ends = [f" {said} такъв ред е „{redact(ln)[:200]}“ (ред {i} на файла)." for rx, said, (i, ln) in
                 ((r"\b(?:първ\w+|first)\b", "Първият", found[0]), (r"\b(?:последн\w+|last)\b", "Последният", found[-1]))
                 if re.search(rx, request, re.IGNORECASE)] if found else []
         # Четенето на 300 реда само за да повтори сметнатото струваше 70 s и обърка края.
-        enough = " Това е целият отговор — предай го точно, файлът няма нужда да се чете." if ends else ""
+        enough = f" {WHOLE_ANSWER}" if ends else ""
         return [f"Преброено от Genesis: {len(found)} реда в {names[0]} съдържат „{word}“.{''.join(ends)}{enough}"]
     if not asked:
         return [f"{names[0]} има {len(text.splitlines())} реда — преброено от Genesis."]
@@ -1732,6 +1734,16 @@ def _dark_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_THEME_BUTTON_RE = re.compile(r"(?=.*\b(?:бутон\w*|превключ\w*|toggle\w*|switch\w*|button)\b)(?=.*\b(?:тъмн\w*|dark)\b).*\b(?:тема\w*|режим\w*|theme|mode)\b", re.IGNORECASE | re.DOTALL)
+
+
+def _theme_button_hint(request: str) -> list[str]:
+    """Жив qwen3:4b, 2027-01-02: `if (body.style.backgroundColor === "black" || !body.style.backgroundColor)` —
+    първото натискане не сменяше нищо, защото style е празен, докато цветът идва от CSS."""
+    return [("Бутонът сменя клас: document.body.classList.toggle('dark'), а тъмните цветове са правило body.dark { … } в CSS. "
+             "Не сравнявай style.backgroundColor: празен е, докато цветът идва от CSS.")] if _THEME_BUTTON_RE.search(request) else []
+
+
 _HOVER_RE = re.compile(r"\bпри\s+(?:посочване|преминаване|задържане)\b|\bпосоч\w+\s+с\s+мишка\w*|\bhover\w*", re.IGNORECASE)
 _LOOK_RE = re.compile(r"\b(?:цвят\w*|червен\w*|зелен\w*|син(?:ьо|я|и)?|жълт\w*|черен|черн\w+|бял\w*|заоблен\w*|сянка|шрифт\w*|фон\w*|"
                       r"colou?r\w*|red|green|blue|yellow|black|white|rounded|shadow|font|background)\b", re.IGNORECASE)
@@ -1767,6 +1779,7 @@ def local_hint(request: str, workspace: Path) -> str:
         column_hint,
         digits_hint,
         header_hint,
+        imports_hint,
         marks_hint,
         text_numbers_hint,
         uses_hint,
@@ -1799,6 +1812,7 @@ def local_hint(request: str, workspace: Path) -> str:
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
+    hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "")
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
@@ -1810,7 +1824,9 @@ def local_hint(request: str, workspace: Path) -> str:
     commit = asks_commit(request)       # за него си има commit_check.hint
     if not commit and _GIT_ASK_RE.search(request or "") and (workspace / ".git").exists():
         # „Какво съм променил“ → четеше измислени .git/commits/main и „нямам достъп“.
-        hints.append(f"Промените се виждат с {GIT_COMMANDS}.")
+        # „Какво се промени в последния комит?“ → git status: „няма промени“ (жив qwen3:4b, 2027-01-02).
+        hints.append("Последният комит се вижда с [RUN_CMD: git show --stat --patch HEAD], не с git status и git diff."
+                     if _LAST_COMMIT_RE.search(request) else f"Промените се виждат с {GIT_COMMANDS}.")
     if _WRITE_TESTS_RE.search(request or "") and not _CODE_ASK_RE.search(request or ""):
         # Сгреши очакваното в своя тест и три рунда „поправяше“ верния код.
         # slug("Hello, World!") → "hello-world", а кодът не маха препинателни (2027-01-01).

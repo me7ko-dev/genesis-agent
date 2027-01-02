@@ -2356,6 +2356,13 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
             return f"Точно това вече е във файла — нищо не е сменено{before}."
         return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
                 f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
+    # Черта може да е бил разделителят на самия модел: тогава не е „вече там“, а неясно.
+    if body.strip().count("\n") and not re.search(r"^[=\-]{3,}\s*$", body, re.MULTILINE) and (at := f"\n{source}\n".find(f"\n{body.strip(chr(10)).rstrip()}\n")) >= 0:
+        # Добавена функция, пратена пак, за да „махне“ старата до нея: „липсва разделителят“, пак
+        # същото (жив qwen3:4b, 2027-01-02). Редовете са там; другото се маха изрично.
+        line = f"\n{source}"[:at + 1].count("\n")
+        return (f"Точно това вече е във файла (от ред {line}) — нищо не е сменено. За да махнеш друго оттам, прати "
+                f"[WRITE_FILE: {path.strip()}] с целия файл, както трябва да остане, и [END_WRITE].")
     # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
     seen = not _unseen_reason(file)
     body = without_old_copy(body, source) if python else body
@@ -3153,11 +3160,22 @@ def spoken_text(response_text: str) -> str:
 _Action = tuple[int, str, Callable[[], str]]
 
 
+def _slash_closed(text: str) -> str:
+    """`[WRITE_FILE: a]…[/WRITE_FILE]` → затворен с [END_WRITE], ако истински край няма никъде.
+
+    Жив qwen3:4b, 2027-01-02: верният запис с два обекта беше отказан два пъти като „отрязан — раздели
+    го“, и моделът го „раздели“: записа само първия."""
+    for kind, end in (("WRITE_FILE", _WRITE_CLOSE_RE), ("EDIT_FILE", _EDIT_CLOSE_RE)):
+        if f"[/{kind}]" in text and f"[{kind}:" in text and not end.search(text):
+            text = text.replace(f"[/{kind}]", f"[END_{kind[:-5]}]")
+    return text
+
+
 def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, int]], str]:
     """(действията по реда на писане, участъците им, текстът, към който сочат).
     Нищо не се изпълнява."""
     slots: list[str] = []
-    response_text, native = _take_native_calls(blank_thinking(response_text))
+    response_text, native = _take_native_calls(_slash_closed(blank_thinking(response_text)))
     response_text = _normalize_xml_tool_calls(response_text, slots)
 
     # (позиция_в_текста, име, действие) — НИЩО не се изпълнява, докато не са
@@ -3440,7 +3458,7 @@ def _without_quotes(text: str) -> str:
 
 def unfinished_block(response_text: str) -> str:
     """WRITE_FILE/EDIT_FILE, отворен и незатворен в отговора; иначе празно."""
-    return open_block_tag(_without_quotes(blank_thinking(response_text or "")))
+    return open_block_tag(_without_quotes(_slash_closed(blank_thinking(response_text or ""))))
 
 
 def malformed_tag_note(response_text: str) -> str:

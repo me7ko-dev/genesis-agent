@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import ast
 import csv
+import difflib
 import io
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+# Без „няма нужда да се чете“ отваряше файла и смяташе наново: 194 s и 330 вместо 630 (жив qwen3:4b, 2027-01-02).
+WHOLE_ANSWER = "Това е целият отговор — предай го точно, файлът няма нужда да се чете."
 _STAT = re.compile(r"\b(?:сума\w*|сбор\w*|общо|средн\w*|най-(?:голям|малк|висок|ниск)\w*|максимал\w*|минимал\w*|"
                    r"sum|total|average|mean|max(?:imum)?|min(?:imum)?|highest|lowest|largest|smallest)\b", re.IGNORECASE)
 # Условие („за София“, „над 10“) или групиране: сборът на всички редове би подвел.
@@ -73,10 +76,38 @@ def header_hint(request: str, workspace: Path) -> list[str]:
     return [f"Във всеки нов .csv файл първият ред е „{head}“."] if (words or numbers) and len(head) <= 200 else []
 
 
+_BY_MONTH = re.compile(r"\b(?:по\s+месеци|(?:за|на|през)\s+(?:всеки|отделните)\s+месец\w*|(?:by|per|each|every|for\s+(?:each|every))\s+month|monthly)\b", re.IGNORECASE)
+_BY_WHAT = re.compile(r"\b(?:по|(?:за|на)\s+(?:всеки|всяка|всяко)|by|per|(?:for\s+)?(?:each|every))\s+(?:отделн\w+\s+)?[`'\"„“]?(?P<w>\w{3,})[`'\"“”]?", re.IGNORECASE)
+_ISO_DATE = re.compile(r"(\d{4}-\d{2})-\d{2}(?:[T ].*)?|(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s.*)?")
+
+
+def _groups(asked: str, mark: str, rows: list[list[str]]) -> tuple[str, list[str], str]:
+    """(как се казва групата, групата на всеки ред, заявката без „по …“); ("", [], asked) — не се групира.
+
+    „Сумата по месеци“ при пет реда модел от 4B я смята вярно, при шейсет — не."""
+    if month := _BY_MONTH.search(asked):
+        for i in range(len(rows[0])):
+            dates = [_ISO_DATE.fullmatch(r[i].strip()) for r in rows[1:]]
+            if all(dates):
+                keys = [m[1] or f"{m[4]}-{int(m[3]):02d}" for m in dates if m]
+                return "месеци", keys, asked[:month.start()] + " " + asked[month.end():]
+    for m in _BY_WHAT.finditer(asked):
+        word = m["w"].lower()
+        fit = [i for i, h in enumerate(rows[0]) if (name := h.strip().lower()) and (name == word or len(name) > 3 and (word.startswith(name) or name.startswith(word)))]
+        if len(fit) == 1 and any(_number(r[fit[0]], mark == ";") is None for r in rows[1:]):
+            return rows[0][fit[0]].strip(), [r[fit[0]].strip() for r in rows[1:]], asked[:m.start()] + " " + asked[m.end():]
+    return "", [], asked
+
+
 def column_hint(request: str, workspace: Path) -> list[str]:
     """Само при точно една спомената числова колона и без условие кои редове."""
     names = list(dict.fromkeys(_FILE.findall(request)))
     asked = _FILE.sub(" ", request)
+    by, keys = "", list[str]()
+    if len(names) == 1 and (_BY_MONTH.search(asked) or _BY_WHAT.search(asked)):
+        mark, rows = _table(names[0], workspace)
+        if len(rows) > 2 and all(len(r) == len(rows[0]) for r in rows):
+            by, keys, asked = _groups(asked, mark, rows)
     side = _SIDE.search(asked)
     if len(names) != 1 or not _STAT.search(asked) or _PART.search(_SIDE.sub(" ", asked)) or _CHANGE.search(asked):
         return []
@@ -103,6 +134,18 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         return []
     total = sum(values, Decimal(0))
     mean = round(total / len(values), 4)
+    if by:
+        sums: dict[str, list[Decimal]] = {}
+        for key, c in zip(keys, cells, strict=True):
+            sums.setdefault(key, []).extend([v] if (v := _number(c, mark == ";")) is not None else [])
+        if len(sums) > 40:
+            return []
+        mean_too = re.search(r"\b(?:средн\w*|average|mean)\b", asked, re.IGNORECASE)
+        said_by = [f"{k or '(празно)'}: {_shown(sum(v, Decimal(0)))}" + (f" (средно {_shown(round(sum(v, Decimal(0)) / len(v), 4))} от {len(v)} реда)" if mean_too and v else "")
+                   for k, v in (sorted(sums.items()) if by == "месеци" else sums.items())]
+        # С „общо 1830“ накрая отговорът беше само „1830“, без месеците (жив qwen3:4b, 2027-01-02, 3 от 3).
+        return [(f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} по {by} ({len(values)} реда): {'; '.join(said_by)}. Кажи числото за всяка група, не сбора им. "
+                 f"{WHOLE_ANSWER}")]
     near = ""
     if side and said[0] != 0:
         picked = [f"{r[0].strip()} ({r[said[0]].strip()})" for r in rows[1:] if (v := _number(r[said[0]], mark == ";")) is not None
@@ -257,3 +300,59 @@ def digits_hint(request: str) -> list[str]:
         return []
     return [(f"{many} цифри, започващи с {start}, са {start} и още {rest}: в regex {start}\\d{{{rest}}}; "
             f"в текст — (?<!\\d){start}\\d{{{rest}}}(?!\\d), за да не хване част от по-дълго число.")]
+
+
+_BROKEN_ASK = re.compile(r"\b(?:не\s+(?:тръгва|работи|се\s+пуска|върви|стартира)|гърми|пада|счупен\w*|оправи|поправи|грешка|fix|broken|crash\w*|fails?|error|"
+                         r"(?:doesn'?t|does\s+not|won'?t)\s+(?:work|run|start))\b", re.IGNORECASE)
+
+
+def imports_hint(request: str, workspace: Path) -> list[str]:
+    """„python run.py не тръгва“. Жив qwen3:4b, 2027-01-02: реши, че helper.py го няма, после добави
+    втора функция до сгрешената и 200 s не стигнаха. Липсващото име се вижда от двата файла."""
+    names = [n for n in dict.fromkeys(_CODE_FILE.findall(request)) if n.endswith(".py")]
+    if len(names) != 1 or not _BROKEN_ASK.search(request):
+        return []
+    path = workspace / names[0]
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom) or node.level or not node.module:
+            continue
+        other = path.parent / (node.module.replace(".", "/") + ".py")
+        try:
+            made = ast.parse(other.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            continue
+        has = {x.id for x in ast.walk(made) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}
+        defs = [x.name for x in made.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        has |= {x.name for x in ast.walk(made) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        has |= {(a.asname or a.name).split(".")[0] for x in ast.walk(made) if isinstance(x, (ast.Import, ast.ImportFrom)) for a in x.names}
+        if "*" in has or "__getattr__" in has or (other.parent / other.stem).is_dir():
+            continue
+        where = other.relative_to(workspace).as_posix()
+        for a in node.names:
+            if a.name == "*" or a.name in has:
+                continue
+            near = difflib.get_close_matches(a.name, defs, 1, 0.6)
+            fix = (f"само {near[0]} — едното име е сгрешено. Прочети {where} и преименувай {near[0]} на {a.name}, не добавяй втора функция."
+                   if near else f"има само: {', '.join(defs[:10]) or 'нито една функция'}.")
+            return [f"{names[0]} внася {a.name} от {where}, а там такова име няма, {fix}"]
+    return []
+
+
+def missing_numbers(hint: str, reply: str) -> str:
+    """Сметнатото от Genesis, ако в отговора липсва някое от числата му; "" — предадени са.
+
+    Малкият модел понякога смята наново и наум, въпреки че отговорът е пред него."""
+    line = next((ln for ln in hint.splitlines() if WHOLE_ANSWER in ln), "")
+    if not line or not reply.strip() or reply.rstrip().endswith("?"):
+        return ""
+    fact = re.search(r"(?:Сметнато|Преброено) от Genesis[^\n]*?(?=\s*" + re.escape(WHOLE_ANSWER) + ")", line)
+    if not fact:
+        return ""
+    told = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", reply)
+    wanted = re.findall(r": (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
+    lost = [n for n in wanted if not re.search(rf"(?<![\d.,]){re.escape(n).replace(chr(92) + '.', '[.,]')}(?![\d]|[.,]\d)", told)]
+    return fact[0] if lost else ""
