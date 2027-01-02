@@ -3159,11 +3159,22 @@ def spoken_text(response_text: str) -> str:
 _Action = tuple[int, str, Callable[[], str]]
 
 
+def _slash_closed(text: str) -> str:
+    """`[WRITE_FILE: a]…[/WRITE_FILE]` → затворен с [END_WRITE], ако истински край няма никъде.
+
+    Жив qwen3:4b, 2027-01-02: верният запис с два обекта беше отказан два пъти като „отрязан — раздели
+    го“, и моделът го „раздели“: записа само първия."""
+    for kind, end in (("WRITE_FILE", _WRITE_CLOSE_RE), ("EDIT_FILE", _EDIT_CLOSE_RE)):
+        if f"[/{kind}]" in text and f"[{kind}:" in text and not end.search(text):
+            text = text.replace(f"[/{kind}]", f"[END_{kind[:-5]}]")
+    return text
+
+
 def _plan_actions(response_text: str) -> tuple[list[_Action], list[tuple[int, int]], str]:
     """(действията по реда на писане, участъците им, текстът, към който сочат).
     Нищо не се изпълнява."""
     slots: list[str] = []
-    response_text, native = _take_native_calls(blank_thinking(response_text))
+    response_text, native = _take_native_calls(_slash_closed(blank_thinking(response_text)))
     response_text = _normalize_xml_tool_calls(response_text, slots)
 
     # (позиция_в_текста, име, действие) — НИЩО не се изпълнява, докато не са
@@ -3446,7 +3457,7 @@ def _without_quotes(text: str) -> str:
 
 def unfinished_block(response_text: str) -> str:
     """WRITE_FILE/EDIT_FILE, отворен и незатворен в отговора; иначе празно."""
-    return open_block_tag(_without_quotes(blank_thinking(response_text or "")))
+    return open_block_tag(_without_quotes(_slash_closed(blank_thinking(response_text or ""))))
 
 
 def malformed_tag_note(response_text: str) -> str:

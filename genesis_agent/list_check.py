@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import csv
 import difflib
 import io
 import itertools
@@ -51,10 +52,11 @@ PERCENT_WARNING = "⚠ Сметката с процентите не е вярн
 REQUIRED_WARNING = "⚠ Полетата не са задължителни"
 DELETE_WARNING = "⚠ Файловете не са изтрити"
 ARGV_WARNING = "⚠ Команда от заявката не тръгва"
+CSV_JSON_WARNING = "⚠ JSON файлът не е като таблицата"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -2099,7 +2101,88 @@ class ArgvCheck(_ListCheck):
                 f"{' и '.join(f'`{self.name} {n}`' for n in self._alone)} и показва само упътването")
 
 
+_TO_JSON = re.compile(r"\b(?:направи|превърни|конвертирай|преобразувай|обърни|запиши|експортирай|make|convert|turn|export|create)\b", re.IGNORECASE)
+_TO_JSON_SOME = re.compile(r"\b(?:само|без|освен|където|които|който|чиито|групир\w*|по\s+\w+|ключ\w*|подреди\w*|сортир\w*|първ\w*|последн\w*|над|под|сбор\w*|"
+                           r"only|without|except|where|group\w*|by|keyed|sort\w*|first|last|above|below|rename|преименувай|скрипт\w*|script|програма)\b", re.IGNORECASE)
+_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?")
+
+
+class CsvJsonCheck(_ListCheck):
+    """„Направи от u.csv файл u.json — списък от обекти“. Жив qwen3:4b, 2027-01-02: в u.json беше само
+    първият от двата реда и дори не в списък, а отговорът — „съдържа двата записа“, ok:true."""
+
+    warn = CSV_JSON_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        kinds = [Path(n).suffix.lower() for n in names]
+        said = request or ""
+        for n in names:
+            said = said.replace(n, " ")
+        if sorted(kinds) != [".csv", ".json"] or not _TO_JSON.search(said) or _TO_JSON_SOME.search(said):
+            return
+        source, target = names[kinds.index(".csv")], names[kinds.index(".json")]
+        if said and (request or "").index(source) > (request or "").index(target) and not re.search(rf"\b(?:от|from)\s+[`'\"„“]?{re.escape(source)}", request):
+            return
+        self._path = root / source
+        rows = self._table(self._text())
+        if len(rows) < 2 or (root / target).exists():
+            return
+        head = [c.strip() for c in rows[0]]
+        as_number = [all(_PLAIN_NUMBER.fullmatch(r[i].strip()) for r in rows[1:]) for i in range(len(head))]
+        self._typed = {h for h, n in zip(head, as_number, strict=True) if n and re.search(rf"(?<!\w){re.escape(h)}(?!\w)", said, re.IGNORECASE)} \
+            if re.search(r"\bчисл[ао]\b|\bnumbers?\b", said, re.IGNORECASE) else set()
+        self._rows = [{h: json.loads(c.strip()) if n else c.strip() for h, c, n in zip(head, r, as_number, strict=True)} for r in rows[1:]]
+        self._path, self.name, self._from = root / target, target, source
+
+    @staticmethod
+    def _table(text: str) -> list[list[str]]:
+        head = text.lstrip("\ufeff").split("\n", 1)[0]
+        mark = max((",", ";", "\t"), key=head.count)
+        try:
+            rows = [r for r in csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=mark) if any(c.strip() for c in r)]
+        except csv.Error:
+            return []
+        good = rows and len(rows[0]) > 1 and len(set(rows[0])) == len(rows[0]) and all(c.strip() for c in rows[0]) and all(len(r) == len(rows[0]) for r in rows)
+        return rows if good else []
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 400)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        if not text.strip():
+            return ""                       # още не е писан: липсващия файл го следи claim_check
+        try:
+            now = json.loads(text)
+            why = "" if isinstance(now, list) else "не е списък"
+        except (ValueError, RecursionError):
+            now, why = None, "не е валиден JSON"
+        if isinstance(now, dict) and any(isinstance(v, list) for v in now.values()):
+            return ""                       # {"users": [...]} — друга форма, но съзнателна
+        if not why and len(now) != len(self._rows):
+            why = f"има {len(now)} записа, а в {self._from} са {len(self._rows)}"
+        if not why:
+            for i, (have, want) in enumerate(zip(now, self._rows, strict=True), 1):
+                if not isinstance(have, dict) or list(map(str, have.values())) != list(map(str, want.values())) and \
+                        {str(k).lower(): str(v) for k, v in have.items()} != {k.lower(): str(v) for k, v in want.items()}:
+                    why = f"запис {i} не е като реда в {self._from}"
+                    break
+                if texts := [k for k in self._typed if isinstance(have.get(k), str)]:
+                    why = f"{', '.join(texts)} {'е' if len(texts) == 1 else 'са'} текст, а се искат числа"
+                    break
+        if not why:
+            return ""
+        self._expected = json.dumps(self._rows, ensure_ascii=False, indent=2).splitlines()
+        return f"{self.name} — {why}"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck)
