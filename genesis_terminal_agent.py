@@ -158,9 +158,12 @@ from genesis_agent.config import TOOL_ROUND_CAP as _TOOL_ROUND_CAP
 from genesis_agent.file_facts import missing_numbers
 from genesis_agent.item_check import JsonItemCheck as _JsonItemCheck
 from genesis_agent.item_check import brief_page
+from genesis_agent.line_check import LINE_CHECKS as _LINE_CHECKS
+from genesis_agent.line_check import brief_js
 from genesis_agent.list_check import CHECKS as _LIST_CHECKS
 from genesis_agent.list_check import FACT_WARNING as _FACT_WARNING
 from genesis_agent.page_check import FinalCheck as _PageCheck
+from genesis_agent.parts_check import PartsCheck as _PartsCheck
 from genesis_agent.paths import (
     CONFIG_PATH,
     ENV_FILES,
@@ -179,7 +182,7 @@ from genesis_agent.text_check import brief_code
 from genesis_agent.tool_schemas import load_tool_arguments
 from genesis_agent.unchanged_check import UnchangedCheck as _UnchangedCheck
 
-_KNOWN_CHECKS = (*_TEXT_CHECKS, _JsonItemCheck)
+_KNOWN_CHECKS = (*_TEXT_CHECKS, _JsonItemCheck, *_LINE_CHECKS, _PartsCheck)
 
 # load_config проверява и формата (одит 2026-10-22): `workspace: ~/proj` вместо
 # `workspace:` + `path:` убиваше чата по-долу с AttributeError и стектрейс.
@@ -2067,7 +2070,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _facts, _fact_asked = "", False
     if genesis_skills and os.environ.get("GENESIS_LOCAL_ONLY") == "1":
         # „Първо прочети c.csv“ и „не чети редовете“ в едно съобщение си противоречат.
-        _facts = "" if any(c(user_input, Path(genesis_skills._WORKSPACE)).hint() for c in _KNOWN_CHECKS) \
+        _facts = "" if any(k.hint() and not k.partly() for k in (c(user_input, Path(genesis_skills._WORKSPACE)) for c in _KNOWN_CHECKS)) \
             else claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
         content += _facts
     # Без таван до края на хода: deque(maxlen) изхвърляше посред задачата
@@ -2084,7 +2087,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _lists = [*(c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in (*_LIST_CHECKS, _ReportCheck)), *_known_files]
     # Две проверки за един файл си пречеха: общата пращаше записа първа, без „видян“, и той се отказваше
     # (жив qwen3:4b, 2027-01-02, „махни повтарящите се редове“: 153 s вместо 25).
-    _sure = {k.name for k in _known_files if k.hint()}
+    _sure = {k.name for k in _known_files if k.hint() and not k.partly()}
     _lists = [c for c in _lists if c in _known_files or c.name not in _sure]
     _read_once = False
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
@@ -2623,7 +2626,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 for _known in _known_files:
                     tool_results = [_known.brief(r) for r in tool_results]
                 if not _read_once:
-                    _full, tool_results = tool_results, [brief_page(user_input, brief_code(user_input, r, Path(genesis_skills._WORKSPACE)), Path(genesis_skills._WORKSPACE)) for r in tool_results]
+                    _root = Path(genesis_skills._WORKSPACE)
+                    _full, tool_results = tool_results, [brief_js(user_input, brief_page(user_input, brief_code(user_input, r, _root), _root), _root) for r in tool_results]
                     _read_once = _full != tool_results
                 _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
             # Инструкцията живее в budget, за да я маха budget_history от

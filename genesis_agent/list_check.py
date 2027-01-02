@@ -98,6 +98,23 @@ _TAKE_OTHER = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w
 _NUMBER = re.compile(r"\s*(?:[-*]\s+)?(-?\d+(?:[.,]\d+)?)")
 
 
+_PART = [re.compile(p, flags) for p, flags in (
+    (r"\b(?:само|единствено|only)\s+(?:(?:за|на|от|при|for|on|from)\b|тези\b|онези\b|those\b|(?:the\s+)?(?:редове|записите|клиентите|rows)\b|(?:първите|последните|(?:the\s+)?(?:first|last))\s+\d)", re.IGNORECASE),
+    (r"\b(?:освен|except|excluding)\b|\b(?:където|чиито|чийто|whose|where)\b", re.IGNORECASE),
+    (r"\b(?:без|without)\s+[`'\"„“]?[А-ЯA-Z][а-яa-z]", 0),
+    # „за Русе“, „за новите клиенти“ — но не „за всички клиенти“ и „колона за ДДС“.
+    (r"\b(?:за|при|for)\s+(?:the\s+)?[`'\"„“]?[А-ЯA-Z][а-яa-z]", 0),
+    (r"\b(?:за|при|for)\s+(?!всичк|всек|всяк|all\b|each\b|every\b)(?:[^\W\d]+\s+)?(?:клиенти|редовете|стоките|продуктите|служителите|записите|хората|clients|customers|rows|products|items|employees|people)", re.IGNORECASE))]
+
+
+def only_some(request: str) -> bool:
+    """Заявката е само за част от редовете, а проверката прави всичките.
+
+    „Увеличи sum с 10% за клиентите от Русе“: Genesis сам промени и останалите градове и отговорът
+    потвърди Русе (жив qwen3:4b, 2027-01-02). Същото условие пропускаха още осем проверки."""
+    return any(rx.search(request or "") for rx in _PART)
+
+
 class _ListCheck:
     """Файл с редове, за който от самата заявка се знае какъв трябва да стане."""
 
@@ -108,7 +125,7 @@ class _ListCheck:
         self._from, self._taken = "", False
         self._expected: list[str] = []
         names = list(dict.fromkeys(_FILE.findall(request or "")))
-        if len(names) != 1:
+        if len(names) != 1 or only_some(request):
             return
         self._path = root / names[0]
         if self._path.suffix.lower() in _TYPES and (lines := self._lines()) and self._plan(request, lines):
@@ -1836,6 +1853,12 @@ class IgnoreCheck(_ListCheck):
 _PERCENT_ASK = re.compile(r"\b(?:(?P<up>увеличи|вдигни|повиши|качи|increase|raise)|намали|свали|понижи|reduce|decrease|lower)\b[^\n]*?"
                           r"(?<![\d.,])(?P<n>\d{1,3}(?:[.,]\d+)?)\s*(?:%|процент\w*|percent)", re.IGNORECASE)
 _PERCENT_SOME = re.compile(r"\b(?:само|над|под|освен|без|ако|които|който|която|only|except|above|below|over|under|where|if|първ\w*|последн\w*)\b|[„“\"'`]", re.IGNORECASE)
+_STEP_ASK = re.compile(r"\b(?:(?P<up>увеличи|вдигни|повиши|качи|increase|raise)|намали|свали|понижи|reduce|decrease|lower)\b[^\n]*?"
+                       r"\b(?:с|със|by)\s+(?P<n>\d{1,9}(?:[.,]\d+)?)(?![\w.,]*\d)(?!\s*(?:%|процент|percent|пъти|times|\w*(?:px|em|ms)\b))", re.IGNORECASE)
+_PERCENT_VERB = re.compile(r"\b(?:увеличи|вдигни|повиши|качи|намали|свали|понижи|increase|raise|reduce|decrease|lower)\b", re.IGNORECASE)
+# Какво има в таблицата — не стеснява кои редове.
+_THINGS = re.compile(r"(?<!\w)(?:цен\w*|заплат\w*|стойност\w*|числ\w*|сум\w*|сток\w*|продукт\w*|артикул\w*|клиент\w*|служител\w*|хора\w*|запис\w*|ред(?:ове|овете)?|неща\w*|точно|колона\w*|поле\w*|"
+                     r"prices?|salar(?:y|ies)|values?|numbers?|amounts?|items?|products?|customers?|clients?|employees?|people|records?|rows?|column|field|exactly|by|every|each|everyone|everybody|всеки|всяка|всяко|всичко|им|си)(?!\w)", re.IGNORECASE)
 _PRICE_KEY = re.compile(r"price|cost|цен[аи]|cena", re.IGNORECASE)
 
 
@@ -1843,31 +1866,65 @@ class PercentCheck(_ListCheck):
     """„Увеличи всички цени в p.json с 10%“. Жив qwen3:4b, 2027-01-02: 2.0 стана 2.3 и отговорът
     беше „увеличени с 10%, променен и проверен“. Сметка, която Genesis може да направи точно."""
 
-    warn = PERCENT_WARNING
+    warn, percent = PERCENT_WARNING, True
+    _times, _plus = Decimal(1), Decimal(0)
 
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         said = (request or "").replace(names[0], " ") if len(names) == 1 else ""
-        asked = _PERCENT_ASK.search(said)
+        asked = (_PERCENT_ASK if self.percent else _STEP_ASK).search(said)
         if not asked or _PERCENT_SOME.search(said) or len(re.findall(r"\d+(?:[.,]\d+)?", said)) != 1 \
                 or Path(names[0]).suffix.lower() not in (".json", ".csv", ".tsv"):
             return
         self._path, self._prices = root / names[0], bool(re.search(r"\b(?:цен\w*|prices?)\b", said, re.IGNORECASE))
-        share = Decimal(asked["n"].replace(",", ".")) / 100
-        self._times = 1 + share if asked["up"] else 1 - share
+        number = Decimal(asked["n"].replace(",", "."))
+        if self.percent:
+            self._times = 1 + number / 100 if asked["up"] else 1 - number / 100
+        else:
+            self._plus = number if asked["up"] else -number
         text = self._text()
+        self._said = said
         self._field = self._one_field(text)
         self._spots_was = self._numbers(text) if self._field else []
         if not self._spots_was or self._times <= 0:
             return
+        which = self._which(said, names[0], root)
+        if which is None or which and len(which) != len(self._spots_was):
+            return
         out, at = [], 0
-        for start, end, value in self._spots_was:
-            out += [text[at:start], self._shown_number(value, text[start:end])]
+        for n, (start, end, value) in enumerate(self._spots_was):
+            out += [text[at:start], self._shown_number(value, text[start:end]) if not which or which[n] else text[start:end]]
             at = end
         self._full = ("".join(out) + text[at:]).splitlines()
         self._want = [v for _, _, v in self._numbers("\n".join(self._full))]
         self.name = names[0]
+
+    def _which(self, said: str, name: str, root: Path) -> list[bool] | None:
+        """Кои редове се сменят: [] — всички, None — в заявката има условие, което не се разбира.
+
+        „Увеличи sum с 10% за всички клиенти от Русе“: Genesis сам записа +10% и на Варна, и на Пловдив,
+        а отговорът беше „за всички клиенти от Русе“ (жив qwen3:4b, 2027-01-02, 80 реда)."""
+        from genesis_agent.file_facts import _table
+        from genesis_agent.table_check import _FILLER, _named, _Table, _tests
+        plain = re.sub(r"(?:\b(?:с|със|by)\s+)?[+-]?\d+(?:[.,]\d+)?\s*(?:%|процент\w*|percent|лв\.?|лева|евро|euros?|€)?(?!\w)", " ", _PERCENT_VERB.sub(" ", said), flags=re.IGNORECASE)
+        mark, rows = _table(name, root)
+        table = _Table("")
+        if len(rows) > 1 and all(len(r) == len(rows[0]) for r in rows):
+            table.rows = [[c.strip() for c in r] for r in rows]
+            table.head, table.mark = table.rows[0], mark
+        left = plain
+        for head in {*table.head, self._field}:
+            left = re.sub(_named(head), " ", left, flags=re.IGNORECASE)
+        for value in {c for r in table.rows[1:] for c in r if len(c) > 2}:
+            left = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", " ", left, flags=re.IGNORECASE)
+        if any(not _FILLER.fullmatch(w) and not _THINGS.fullmatch(w) for w in re.findall(r"[^\W\d][\w-]*", left)):
+            return None
+        tests = _tests(table, _THINGS.sub(" ", plain)) if table.rows else []
+        if tests:
+            picked = [all(t(r[i]) for i, t in tests) for r in table.rows[1:]]
+            return picked if any(picked) else None
+        return None if any(len(c) > 2 and re.search(rf"(?<!\w){re.escape(c)}(?!\w)", plain, re.IGNORECASE) for r in table.rows[1:] for c in r) else []
 
     def _json(self) -> bool:
         return self._path.suffix.lower() == ".json"
@@ -1885,7 +1942,10 @@ class PercentCheck(_ListCheck):
             rows = self._cells(text)
             found = [c.strip() for i, c in enumerate(rows[0]) if len(rows) > 1 and all(len(r) == len(rows[0]) and self._value(r[i]) is not None for r in rows[1:])] if rows else []
         fields = dict.fromkeys(found, True)
-        fit = [f for f in fields if _PRICE_KEY.search(f)] if self._prices else list(fields)
+        from genesis_agent.table_check import _named
+        # „намали sum с 5“ при колони sum и qty: казаната е една.
+        named = [f for f in fields if re.search(_named(f), self._said, re.IGNORECASE)]
+        fit = [f for f in fields if _PRICE_KEY.search(f)] if self._prices else named if len(named) == 1 else list(fields)
         return fit[0] if len(fit) == 1 else ""
 
     def _mark(self, text: str) -> str:
@@ -1919,7 +1979,7 @@ class PercentCheck(_ListCheck):
         return out
 
     def _shown_number(self, value: Decimal, was: str) -> str:
-        fresh = value * self._times
+        fresh = value * self._times + self._plus
         if self._prices:
             fresh = fresh.quantize(Decimal("0.01"), ROUND_HALF_UP)       # цена — до стотинка
         places = len(re.split(r"[.,]", was.strip())[1]) if re.search(r"[.,]", was) else 0
@@ -1945,6 +2005,12 @@ class PercentCheck(_ListCheck):
         self._expected = self._full
         pairs = [f"{was[2]:f} → {want:f}" for was, want in zip(self._spots_was, self._want, strict=True)]
         return f"{self.name} — {self._field} трябва да стане: {', '.join(pairs[:12])}" + (", …" if len(pairs) > 12 else "")
+
+
+class StepCheck(PercentCheck):
+    """„Намали sum с 5 за клиентите от Варна в c.csv“ — наум не свърши за 170 s (жив qwen3:4b, 2027-01-02, 80 реда)."""
+
+    percent = False
 
 
 _MUST_FILL = re.compile(r"\b(?:задължителн\w*|required|mandatory)\b", re.IGNORECASE)
@@ -2206,7 +2272,7 @@ class DatesCheck(_ListCheck):
         asked = _DATES_ASK.fullmatch(request or "") or _DATES_ASK.match(request or "")
         names = list(dict.fromkeys(_FILE.findall((request or "").replace(asked["dot"] or " ", " ")))) if asked else []
         if not asked or len(names) != 1 or Path(names[0]).suffix.lower() not in (*_TYPES, ".json") \
-                or re.search(r"\b(?:само|освен|без|колона|функци\w*|only|except|function)\b|\d{1,4}[./-]\d", request, re.IGNORECASE):
+                or only_some(request) or re.search(r"\b(?:само|освен|без|колона|функци\w*|only|except|function)\b|\d{1,4}[./-]\d", request, re.IGNORECASE):
             return
         self._path, self._iso = root / names[0], bool(asked["iso"])
         text = self._text()
@@ -2292,5 +2358,5 @@ class PageTableCheck(_ListCheck):
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, StepCheck, RequiredCheck, DeleteCheck, ArgvCheck, CsvJsonCheck, DatesCheck,
                                           PageTableCheck)

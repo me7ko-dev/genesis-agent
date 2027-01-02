@@ -18,6 +18,7 @@ from genesis_agent.list_check import (
     TABLE_WARNING,
     CsvJsonCheck,
     _ListCheck,
+    only_some,
 )
 
 _MAX_ROWS, _SMALL = 5000, 12
@@ -87,6 +88,10 @@ class KnownFileCheck(_ListCheck):
         super().__init__("", root)
         self._root, self._want, self._sources = root, list[str](), list[str]()
         self._stamp: tuple[int, int] | None = None
+
+    def partly(self) -> bool:
+        """Смята само част от заявката: другите подсказки остават."""
+        return False
 
     def _knows(self, target: str, want: list[str]) -> None:
         import genesis_skills
@@ -183,6 +188,9 @@ class _TableCheck(KnownFileCheck):
         said = request or ""
         for n in names:
             said = said.replace(n, " ")
+        from genesis_agent.parts_check import split_request
+        if split_request(request)[0]:
+            return                          # две искания: parts_check ги смята едно по едно
         if not names or any(Path(n).suffix.lower() not in (".csv", ".tsv") for n in names) or _CODE.search(said.strip()):
             return
         planned = self._planned(request, said, names)
@@ -224,7 +232,7 @@ class MergeCsvCheck(_TableCheck):
     what = "{source} са с еднакви колони, общо {rows} реда."
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
-        if len(names) < 3 or not _MERGE_ASK.search(said) or _MERGE_OTHER.search(said):
+        if len(names) < 3 or only_some(request) or not _MERGE_ASK.search(said) or _MERGE_OTHER.search(said):
             return None
         *self._sources, target = names
         if not re.search(rf"\b(?:в|във|into|to|in|as)\s+(?:(?:един|нов|един\s+нов|a|one|new)\s+)?(?:файл\s+|file\s+)?[`'\"„“]?{re.escape(target)}", request) \
@@ -281,7 +289,8 @@ def _tests(table: _Table, said: str) -> list[tuple[int, Callable[[str], bool]]]:
             return []                 # „от Русе и Варна“ — и двете или кое да е?
         if hits:
             tests.append((i, _same_as(hits[0])))
-    digits = _NUMBER.findall(said)
+    # „Клиент3“ е име, не сравнение с 3.
+    digits = re.findall(r"(?<![\w.,-])-?\d+(?:[.,]\d+)?", said)
     if len(digits) > 1 or len(tests) > 1:
         return []
     if digits:
@@ -340,7 +349,7 @@ class SortCsvCheck(_TableCheck):
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         where = self._source_and_target(request, names)
-        if not where or not _SORT_ASK.search(said) or _SORT_OTHER.search(re.sub(r"\bfirst\b", " ", said) if _UP.search(said) or _DOWN.search(said) else said):
+        if not where or only_some(request) or not _SORT_ASK.search(said) or _SORT_OTHER.search(re.sub(r"\bfirst\b", " ", said) if _UP.search(said) or _DOWN.search(said) else said):
             return None
         table = self._read(where[0])
         fit = [i for i, h in enumerate(table.head) if re.search(_named(h), said, re.IGNORECASE)]
@@ -393,7 +402,7 @@ class NewColumnCheck(_TableCheck):
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         asked = _NEW_COLUMN.fullmatch(said.strip())
-        if len(names) != 1 or not asked or _COLUMN_OTHER.search(said):
+        if len(names) != 1 or not asked or only_some(request) or _COLUMN_OTHER.search(said):
             return None
         table = self._read(names[0])
         if not table.rows or asked["n"].lower() in (h.lower() for h in table.head):
@@ -625,11 +634,60 @@ def twice_hint(request: str, workspace: Path) -> list[str]:
 _ADD_ROW = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|впиши|допиши|add|append)\b", re.IGNORECASE)
 
 
+_NOT_A_ROW = re.compile(r"\b(?:колон\w*|column\w*|всек\w+|each|every|скрипт\w*|функци\w*|script|function)\b", re.IGNORECASE)
+_WORDS = r"[A-ZА-Я][\w.-]*(?:\s+[A-ZА-Я][\w.-]*)*"
+_CELL = rf"(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}|[^\s,;]+))"
+
+
+class NewRowCheck(_TableCheck):
+    """„Добави в c.csv клиент Клиент81 от София със sum 55“ — всяка стойност е казана, редът се знае.
+
+    С „прати само новия ред“ пак прочете таблицата и я запреписва, над 200 s (жив qwen3:4b, 2027-01-02,
+    1 от 3, когато в заявката има и второ искане)."""
+
+    what = "Новият ред е добавен накрая, общо {rows}."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        if len(names) != 1 or not _ADD_ROW.match(said) or _NOT_A_ROW.search(said):
+            return None
+        table = self._read(names[0])
+        if not table.rows:
+            return None
+        left = re.sub(r"\s+(?:в|във|to|in|into)$", "", _ADD_ROW.sub("", said, count=1).strip(" .!"))
+        left = " " + re.sub(r"^(?:(?:an?\s+|един\s+)?(?:new\s+|нов\s+)?(?:row|ред|запис|record)\b)?\s*(?:(?:в|във|to|in|into)\b)?\s*:?", "", left, flags=re.IGNORECASE) + " "
+        row: dict[int, str] = {}
+        for i, head in enumerate(table.head):
+            place = r"|(?<!\w)(?:от|from)" if head.lower() in ("city", "town", "град") else ""
+            found = re.search(rf"(?i:{_named(head)}{place})\s*[:=]?\s*" + _CELL, left)
+            if found:
+                row[i] = (found["q"] or found["w"]).strip()
+                left = left[:found.start()] + " " + left[found.end():]
+        missing = [i for i in range(len(table.head)) if i not in row]
+        if len(missing) == 2 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
+            row[missing.pop(0)] = str(ids[-1] + 1)
+        rest = re.sub(r"(?<!\w)(?:със?|и|на|за|нов[аио]?|with|and|new|an?|the)(?!\w)|[,;:]", " ", left, flags=re.IGNORECASE)
+        named = re.fullmatch(rf"\s*(?:[a-zа-я]+\s+)?(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}))\s*", rest)
+        if missing and (len(missing) != 1 or not named) or not missing and rest.strip():
+            return None
+        if missing and named:
+            row[missing[0]] = (named["q"] or named["w"]).strip()
+        cells = [row[i] for i in range(len(table.head))]
+        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells)):
+            return None
+        line = table.mark.join(cells)
+        self._sources = names
+        self.what = f"Новият ред {line} се добавя накрая.".replace("{", "(").replace("}", ")")
+        return names[0], [*table.lines, line]
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return now == want
+
+
 def new_row_hint(request: str, workspace: Path) -> list[str]:
     """„Добави в c.csv клиент Клиент81 от София“ — целият файл наново заради един ред, над 200 s."""
     names = list(dict.fromkeys(_FILE.findall(request or "")))
     if len(names) != 1 or Path(names[0]).suffix.lower() not in (".csv", ".tsv") or not _ADD_ROW.match(request) \
-            or re.search(r"\b(?:колон\w*|column\w*|всек\w+|each|every|скрипт\w*|функци\w*|script|function)\b", request, re.IGNORECASE):
+            or _NOT_A_ROW.search(request):
         return []
     check = MergeCsvCheck("", workspace)
     table = check._read(names[0])
@@ -687,4 +745,4 @@ def rows_hint(request: str, workspace: Path) -> list[str]:
     return [f"Преброено от Genesis: {where} отговарят на условието{who}. {WHOLE_ANSWER}"]
 
 
-TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, TwiceCheck, ColumnCheck, CellCheck)
+TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, TwiceCheck, ColumnCheck, CellCheck, NewRowCheck)

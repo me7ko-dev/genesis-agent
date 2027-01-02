@@ -90,3 +90,24 @@ def test_new_rules_go_to_the_stylesheet(ws):
     gs.parse_and_execute_tools("[READ_FILE: s.css]")
     gs.parse_and_execute_tools(f"[EDIT_FILE: s.css]\n{rules}[END_EDIT]")
     assert read(ws, "s.css") == CSS + "\n" + rules
+
+
+TOWNS = "name,city,sum\nАна,Русе,10\nБоян,Варна,20\nВера,Русе,30\n"
+
+
+@pytest.mark.parametrize("ask, want", [
+    ("Увеличи sum с 10% за всички клиенти от Русе в c.csv.", "name,city,sum\nАна,Русе,11\nБоян,Варна,20\nВера,Русе,33\n"), ("Намали сумата на Боян с 50% в c.csv", "name,city,sum\nАна,Русе,10\nБоян,Варна,10\nВера,Русе,30\n"),
+    ("Увеличи sum с 10% за всички клиенти в c.csv.", "name,city,sum\nАна,Русе,11\nБоян,Варна,22\nВера,Русе,33\n")])
+def test_percent_only_for_the_rows_asked(ws, ask, want):
+    """Genesis сам вдигна и сумите на Варна, а отговорът беше „за всички клиенти от Русе“ (2027-01-02)."""
+    (ws / "c.csv").write_text(TOWNS, encoding="utf-8", newline="\n")
+    c = PercentCheck(ask, ws)
+    assert c.wrong()
+    (ws / "c.csv").write_text(want, encoding="utf-8", newline="\n")
+    assert not c.wrong()
+
+
+@pytest.mark.parametrize("ask", ["Увеличи sum с 10% за клиентите от Бургас в c.csv", "Увеличи sum с 10% за редовните клиенти в c.csv", "Увеличи sum с 10% за Русе и Варна в c.csv", "Увеличи sum с 10% за новите в c.csv"])
+def test_percent_with_an_unknown_condition_is_left(ws, ask):
+    (ws / "c.csv").write_text(TOWNS, encoding="utf-8", newline="\n")
+    assert not PercentCheck(ask, ws).wrong()

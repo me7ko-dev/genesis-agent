@@ -198,6 +198,13 @@ _SCALAR = r"(?P<v>\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|-?\d+(?:\.\d+)?|true|false|Tr
 _SPOT = {".json": r"(?P<b>\"{k}\"\s*:\s*)" + _SCALAR, ".py": r"(?m:^)(?P<b>{k}\s*(?::\s*\w+\s*)?=\s*)" + _SCALAR + r"(?=[ \t]*(?:#|$))",
          ".yml": r"(?m:^)(?P<b>[ \t]*{k}:[ \t]+)" + _SCALAR + r"(?=[ \t]*(?:#|$))", ".toml": r"(?m:^)(?P<b>{k}\s*=\s*)" + _SCALAR + r"(?=[ \t]*(?:#|$))"}
 _SPOT[".yaml"] = _SPOT[".yml"]
+_SPOT[".ini"] = _SPOT[".cfg"] = _SPOT[".conf"] = _SPOT[".properties"] = r"(?m:^)(?P<b>[ \t]*{k}[ \t]*[=:][ \t]*)(?P<v>[^\s;#\"'](?:[^;#\n]*[^\s;#])?)(?=[ \t]*(?:[;#]|$))"
+
+
+def _file_last(request: str) -> str:
+    """„Смени port в app.ini на 5433“ → „Смени port на 5433 в app.ini“."""
+    m = re.fullmatch(r"(?P<a>.*?)(?:^|\s+)(?:в|във|in)\s+(?P<f>[`'\"„“]?[\w./-]*\w\.\w{1,10}[`'\"“”]?),?\s+(?P<b>\S.*?)\s*[.!]?\s*", request or "", re.IGNORECASE)
+    return f"{m['a']} {m['b']} в {m['f']}".strip() if m else ""
 
 
 class SetValueCheck(_TextCheck):
@@ -207,7 +214,7 @@ class SetValueCheck(_TextCheck):
 
     def __init__(self, request: str, root: Path) -> None:
         super().__init__(request, root)
-        m = _SET_ASK.fullmatch(request or "")
+        m = _SET_ASK.fullmatch(request or "") or _SET_ASK.fullmatch(_file_last(request))
         rx = _SPOT.get(Path(m["f"]).suffix.lower()) if m else None
         if not m or not rx or not (text := self._source(m["f"])) or len(text.splitlines()) <= self.small:
             return
@@ -226,6 +233,9 @@ class SetValueCheck(_TextCheck):
         elif re.fullmatch(r"-?\d+(?:\.\d+)?", old):
             if not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?", new):
                 return                      # „на 60 секунди“, „на една минута“
+        elif old.lower() not in ("true", "false"):      # .ini: низ без кавички
+            if re.search(r"[;#\n]", new):
+                return
         elif new.lower() not in ("true", "false"):
             return
         else:
