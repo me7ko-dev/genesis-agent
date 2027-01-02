@@ -116,3 +116,31 @@ def column_hint(request: str, workspace: Path) -> list[str]:
     return [f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} ({len(values)} числа"
             + (f", {empty} празни" if empty else "") + f"): сума {_shown(total)}, средно {_shown(mean)}, "
             f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}{edge}{near}."]
+
+
+_MARKS_ASK = re.compile(r"\b(?:кои|какви|колко|къде|намери|изброй|покажи|списък|which|what|where|list|find|show|how\s+many)\b[^\n]{0,40}?(?P<m>\b(?:TODO|FIXME|XXX|HACK)\b)"
+                        r"|(?P<m2>\b(?:TODO|FIXME|XXX|HACK)\b)[^\n]{0,40}?\b(?:на\s+ко[ий]\s+ред|which\s+lines?)", re.IGNORECASE)
+_CODE_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.\w{1,8}\b")
+
+
+def marks_hint(request: str, workspace: Path) -> list[str]:
+    """„Кои TODO има в w.py и на кои редове?“ Жив qwen3:4b, 2027-01-02: прочете файла и каза
+    ред 6 вместо 7 — редовете не ги брои вярно, а са точен факт."""
+    from genesis_agent import sandbox
+    asked = _MARKS_ASK.search(request)
+    names = list(dict.fromkeys(_CODE_FILE.findall(request)))
+    if not asked or len(names) != 1:
+        return []
+    mark, path = (asked["m"] or asked["m2"]).upper(), workspace / names[0]
+    try:
+        if not path.is_file() or path.stat().st_size > 2_000_000 or sandbox.file_secret_reason(path):
+            return []
+        rows = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+    found = [(i, ln[ln.upper().index(mark):].strip()) for i, ln in enumerate(rows, 1) if re.search(rf"\b{mark}\b", ln, re.IGNORECASE)]
+    if len(found) > 40:
+        return []
+    from genesis_agent.notifier import redact
+    said = "; ".join(f"ред {i}: {redact(text)[:100]}" for i, text in found) or "няма нито един"
+    return [f"{mark} в {names[0]} ({len(found)}): {said}."]

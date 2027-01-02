@@ -2064,6 +2064,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     if genesis_skills:
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
         genesis_skills.ASKED_ABOUT = user_input or ""
+        genesis_skills.CHANGED_NOW.clear()
     _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":

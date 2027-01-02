@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import json
 import os
@@ -38,10 +39,11 @@ CLASS_WARNING = "⚠ Класът не е сложен на елемента"
 MOVE_DEF_WARNING = "⚠ Функцията или класът не е преместен докрай"
 PHONE_WARNING = "⚠ Промяната не е само за телефон"
 BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
+UNUSED_WARNING = "⚠ Изнесената функция не се ползва"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -158,6 +160,8 @@ class _ListCheck:
 
         Жив qwen3:4b, 2027-01-01: „ключът е махнат, съдържанието е: ```json …```“ — и на
         повторната молба пак същото. Само при пълно съвпадение; пише се по обичайния път."""
+        if not self.name:
+            return ""
         want = [ln.rstrip() for ln in self._expected]
         # И без ```: „1. Отвори файла / 2. …“ направо в отговора (3 от 3 при „номерирай редовете“).
         bare = reply if len(want) > 1 else ""
@@ -1400,7 +1404,114 @@ class ButtonCheck(_ListCheck):
         return f"{self.name} — бутонът „{said}“ не прави нищо: {where} няма код за него. Трябва: {how}"
 
 
+_PULL_ASK = re.compile(r"\b(?:изнеси|извади|отдели|обедини|extract|pull|factor|refactor)\b.{0,120}?\b(?:функция(?:та)?|function|helper)\s+[`'\"„“]?(?P<n>[A-Za-z_]\w*)"
+                       r"|\b(?:extract|pull|factor)\b.{0,120}?\binto\s+(?:a\s+|the\s+)?[`'\"]?(?P<n2>[A-Za-z_]\w*)\(\)", re.IGNORECASE)
+
+
+class PulledCheck(_ListCheck):
+    """„Изнеси повтарящия се print('----') във функция line()“. Жив qwen3:4b, 2027-01-02: добави
+    line() накрая на файла, трите print останаха, а отговорът — „може да се използва“."""
+
+    warn = UNUSED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        names = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.endswith(".py")))
+        m = _PULL_ASK.search(request or "")
+        if len(names) != 1 or not m:
+            return
+        self._path, self._def = root / names[0], m["n"] or m["n2"]
+        if (text := self._text()) and self._def not in SharedCheck._made(text):
+            self.name, self._code = names[0], self._said(request.replace(names[0], " "), text)
+
+    def _said(self, request: str, text: str) -> str:
+        """`print('----')` от самата заявка, ако е цял ред поне на две места. Втори опит, същият ден:
+        добави и измислени report('x', 'y') накрая на файла; готовият файл идва още с прочитането."""
+        for m in re.finditer(r"(?<![\w.])[A-Za-z_][\w.]*\(", request):
+            for end in (e.end() for e in re.finditer(r"\)", request[m.start():m.start() + 200])):
+                code = request[m.start():m.start() + end]
+                try:
+                    want = ast.dump(ast.parse(code).body[0])
+                except (SyntaxError, ValueError, RecursionError):
+                    continue
+                if sum(isinstance(n, ast.Expr) and ast.dump(n) == want for n in ast.walk(ast.parse(text))) > 1:
+                    return code
+                break
+        return ""
+
+    def _from_start(self, text: str) -> list[str]:
+        """Файлът с новата функция над първата стара и с извикванията на място."""
+        first = next((n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)), None)
+        if first is None:
+            return []
+        rows = text.splitlines()
+        at = min([first.lineno, *(d.lineno for d in first.decorator_list)]) - 1
+        while at and rows[at - 1].startswith("#"):
+            at -= 1
+        whole = "\n".join([*rows[:at], f"def {self._def}():", f"    {self._code}", "", "", *rows[at:]])
+        node = SharedCheck._made(whole)[self._def]
+        return self._replaced(whole, node) if isinstance(node, ast.FunctionDef) else []
+
+    def hint(self) -> str:
+        return f"\n\n(След това в {self.name} навсякъде вместо повторението се вика {self._def}().)" if self.name else ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(limit) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        if not self.name:
+            return ""
+        text = self._text()
+        node = SharedCheck._made(text).get(self._def)
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            # Без дефиниция файлът може и да е счупен — тогава няма какво да се смята.
+            if node is None and self._code and SharedCheck._made(text) and (ready := self._from_start(text)):
+                self._expected = ready
+                return f"{self.name} — {self._def}() още я няма"
+            return ""
+        inside = {id(n) for n in ast.walk(node)}
+        if any(isinstance(n, ast.Name) and n.id == self._def and id(n) not in inside for n in ast.walk(ast.parse(text))):
+            return ""
+        self._expected = self._replaced(text, node)
+        return f"{self.name} — {self._def}() е добавена, но никъде не се вика; повторенията си стоят"
+
+    def _replaced(self, text: str, node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+        """Файлът с извикване на мястото на всяко повторение — само когато е дословно и без аргументи."""
+        a = node.args
+        body = node.body[1:] if ast.get_docstring(node) else node.body
+        if isinstance(node, ast.AsyncFunctionDef) or node.decorator_list or a.args or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or not body \
+                or any(isinstance(n, ast.Return | ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Yield | ast.Global | ast.Nonlocal) for s in body for n in ast.walk(s)):
+            return []
+        want, rows, spots = [ast.dump(s) for s in body], text.splitlines(), []
+        # Местно име в повторението (print(a)) вътре в line() го няма.
+        known = {n.id for s in ast.parse(text).body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(s, ast.Assign) and isinstance(n.ctx, ast.Store)}
+        known |= {*dir(builtins), *SharedCheck._made(text)} | {(x.asname or x.name).split(".")[0] for s in ast.parse(text).body
+                                                               if isinstance(s, ast.Import | ast.ImportFrom) for x in s.names}
+        if any(isinstance(n, ast.Name) and n.id not in known for s in body for n in ast.walk(s)):
+            return []
+        own = range(node.lineno, (node.end_lineno or node.lineno) + 1)
+        for holder in ast.walk(ast.parse(text)):
+            for field in ("body", "orelse", "finalbody"):
+                block = getattr(holder, field, None)
+                if not isinstance(block, list) or getattr(holder, "name", "") == self._def or isinstance(holder, ast.Module):
+                    continue
+                i = 0
+                while i + len(want) <= len(block):
+                    part = block[i:i + len(want)]
+                    if [ast.dump(s) for s in part] == want and part[0].lineno not in own:
+                        spots.append((part[0].lineno - 1, part[-1].end_lineno or part[-1].lineno, part[0].col_offset))
+                        i += len(want)
+                    else:
+                        i += 1
+        if not spots or any(";" in rows[n] or "#" in rows[n] for x, y, _ in spots for n in range(x, y)):
+            return []
+        for x, y, col in sorted(spots, reverse=True):
+            rows[x:y] = [" " * col + f"{self._def}()"]
+        return rows
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck)

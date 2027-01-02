@@ -1217,6 +1217,31 @@ def _needed_on_load(node: ast.stmt) -> set[str]:
     return {n.id for p in parts if p is not None for n in ast.walk(p) if isinstance(n, ast.Name)}
 
 
+def without_old_copy(body: str, source: str) -> str:
+    """Старият вид на функцията, а под него новият → само новият.
+
+    Жив qwen3:4b, 2027-01-02, „изнеси print във функция line()“: целият стар файл, line() и новият
+    report — записано с ✓, с две report във файла. Маха се само дословно копие на сегашната."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    new = (fenced[1] if fenced else body).replace("\r\n", "\n")
+    try:
+        mine, theirs = ast.parse(new).body, ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError):
+        return body
+    defs = [n for n in mine if isinstance(n, _DEFS)]
+    was = {n.name: ast.dump(n) for n in theirs if isinstance(n, _DEFS)}
+    lines = new.split("\n")
+    gone = [n for n in defs if not n.decorator_list and ast.dump(n) == was.get(n.name) and sum(m.name == n.name for m in defs) == 2
+            and sum(isinstance(t, _DEFS) and t.name == n.name for t in theirs) == 1
+            and any(m.name == n.name and m.lineno > n.lineno and ast.dump(m) != ast.dump(n) for m in defs)]
+    for n in reversed(gone):
+        last = n.end_lineno or n.lineno
+        while last < len(lines) and not lines[last].strip():
+            last += 1
+        del lines[n.lineno - 1:last]
+    return "\n".join(lines) if gone else body
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след

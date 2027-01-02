@@ -1724,7 +1724,7 @@ def local_hint(request: str, workspace: Path) -> str:
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
     from genesis_agent.commit_check import asks_commit
-    from genesis_agent.file_facts import column_hint, header_hint
+    from genesis_agent.file_facts import column_hint, header_hint, marks_hint
     hints = []
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
@@ -1738,7 +1738,7 @@ def local_hint(request: str, workspace: Path) -> str:
             hints.append("Първо пресметни числата в отговора си, ред по ред; после на всеки ред във файла — името и числото.")
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
-    hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
+    hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
