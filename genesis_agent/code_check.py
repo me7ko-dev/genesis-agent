@@ -1062,6 +1062,9 @@ class TestEditCheck:
 _DATA_FILE = re.compile(r"(?<![\w./\\-])[\w-]+\.(?:json|csv|tsv|db|sqlite3?|txt)\b", re.IGNORECASE)
 
 
+_RUNS_IT = re.compile(r"\b(?:пусни|изпълни|стартирай|run|execute|launch)\b", re.IGNORECASE)
+
+
 class TrialDataCheck:
     """Файлът с данни на новата програма, пълен с проби на самия модел.
 
@@ -1071,18 +1074,56 @@ class TrialDataCheck:
 
     def __init__(self, request: str, root: Path) -> None:
         self._root, self._ran, self._programs = root, False, set[str]()
+        self._asked, self._tried = request or "", False
+        self._before: dict[Path, bytes] = {}
         self._new = [n for n in dict.fromkeys(_DATA_FILE.findall(request or "")) if not (root / n).exists()]
 
     def observe(self, result: str) -> None:
         result = result or ""
         if wrote := re.findall(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", result, re.MULTILINE):
             names = {Path(p).name for p in wrote}
+            for p in wrote:
+                self._remember(Path(p))
             self._programs |= {n for n in names if n.endswith((".py", ".js", ".mjs"))}
             self._new = [n for n in self._new if n not in names]        # поискан от човека, записан направо
             return
         head = _RUN_HEADER.match(result)
         if head and any(re.search(rf"(?<![\w-]){re.escape(n)}\b", head.group(1)) for n in self._programs):
             self._ran = True
+            rest = _SCRIPT_RUN.search(head.group(1))
+            # Без аргументи или с пример от заявката: може точно това да е поискано.
+            self._tried = self._tried or bool(rest and rest["rest"].strip() and rest["rest"].strip() not in self._asked)
+
+    def _remember(self, wrote: Path) -> None:
+        """Данните на човека отпреди пробите: `python3 notes.py del 1` трие истинската му бележка.
+
+        Жив qwen3:4b, 2027-01-02, „Добави команда del“: нашата подкана „пусни кода СЕГА“ доведе до точно тази
+        команда. Само файлове, които програмата сама отваря и заявката не назовава."""
+        path = wrote if wrote.is_absolute() else self._root / wrote
+        self._before.pop(path, None)            # записан от самия модел — той си е негов
+        if path.suffix.lower() != ".py" or _RUNS_IT.search(self._asked):
+            return
+        try:
+            source = path.read_text(encoding="utf-8", errors="replace")
+            for name in dict.fromkeys(_DATA_FILE.findall(source)):
+                data = self._root / name
+                if data not in self._before and name not in self._asked and data.is_file() and not data.is_symlink() and data.stat().st_size <= 5_000_000:
+                    self._before[data] = data.read_bytes()
+        except OSError:
+            return
+
+    def restore(self) -> str:
+        """В края на хода, не след всяка проба: „add“ и после „list“ трябва да виждат едно и също."""
+        back = []
+        for path, data in self._before.items() if self._tried else ():
+            try:
+                if not path.is_file() or path.read_bytes() != data:
+                    path.write_bytes(data)
+                    back.append(path.name)
+            except OSError:
+                continue
+        self._tried = False
+        return f"Пробите с програмата промениха {', '.join(back)} — върнах данните, каквито бяха." if back else ""
 
     def _left(self) -> list[str]:
         if not self._ran:

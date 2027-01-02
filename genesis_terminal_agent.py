@@ -2691,6 +2691,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         ui.warn("⏹ Прекъснато (Ctrl-C) — ходът спря; свършеното дотук е в историята.")
     except Exception as e:  # noqa: BLE001 — пази историята, после се хвърля наново (raise _failure)
         _failure = e
+    if _back := _trial.restore():           # и при Ctrl-C: данните са на човека
+        ui.warn(_back)
     _close_open_tool_calls(messages)
 
     # Превантивна компресия на историята — преди cutoff-а на deque(maxlen=30),

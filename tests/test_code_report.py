@@ -148,3 +148,37 @@ def test_local_history_stays_as_sent(monkeypatch):
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
     msgs[3]["content"] = "[Резултат]:\n" + "дълъг ред\n" * 900 + budget.TEXT_RESULT_FOLLOWUP
     assert len(budget.budget_history(msgs)[3]["content"]) < 3000           # не се побира: свива се, както досега
+
+
+NOTES = """import json
+import sys
+
+FILE = "notes.json"
+
+
+def main():
+    with open(FILE, encoding="utf-8") as f:
+        notes = json.load(f)
+    if sys.argv[1] == "add":
+        notes.append(sys.argv[2])
+    with open(FILE, "w", encoding="utf-8") as f:
+        json.dump(notes, f)
+    print(len(notes))
+
+
+if __name__ == "__main__":
+    main()
+"""
+DEL = '[EDIT_FILE: notes.py]\n        notes.append(sys.argv[2])\n---GENESIS-REPLACE-WITH---\n        notes.append(sys.argv[2])\n    elif sys.argv[1] == "del":\n        notes.pop(0)\n[END_EDIT]'
+
+
+@pytest.mark.parametrize("ask, kept", [
+    ("Добави команда del в notes.py, която трие първата бележка", True), ("Добави команда del в notes.py и я пусни", False),
+    ("Добави команда del в notes.py, която трие от notes.json", False)])
+def test_a_probe_does_not_cost_the_real_data(turn, tmp_path, ask, kept):
+    """Подканата „пусни кода СЕГА“ водеше до `notes.py del 1` върху истинските бележки."""
+    (tmp_path / "notes.py").write_text(NOTES, encoding="utf-8")
+    (tmp_path / "notes.json").write_text('["моята", "втора"]', encoding="utf-8")
+    _, out, _ = turn(ask, "[READ_FILE: notes.py]", DEL, "[RUN_CMD: python notes.py del 1]")
+    assert json.loads((tmp_path / "notes.json").read_text(encoding="utf-8")) == (["моята", "втора"] if kept else ["втора"])
+    assert any("върнах данните" in w for w in out["warnings"]) is kept, out
