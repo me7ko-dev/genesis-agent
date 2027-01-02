@@ -37,10 +37,11 @@ MUTATES_WARNING = "⚠ Функцията още променя подадени
 CLASS_WARNING = "⚠ Класът не е сложен на елемента"
 MOVE_DEF_WARNING = "⚠ Функцията или класът не е преместен докрай"
 PHONE_WARNING = "⚠ Промяната не е само за телефон"
+BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1358,7 +1359,48 @@ class PhoneCheck(_ListCheck):
         return f"{super().note()}{old} {self.hint().strip()}"
 
 
+# Само когато е казано какво да прави бутонът; „сложи бутон „Купи““ може да е само за вида.
+_BUTTON_ASK = re.compile(r"\b(?:добави|сложи|направи|add|put|create|make)\b[^\n]{0,60}?\b(?:бутон\w*|button)\b[^\n]*?"
+                         r"(?:\bкой?то\b|\bда\b|\bза\s+\w|\bпри\s+(?:натискане|клик)|\b(?:that|which|to|when|for)\s+\w)", re.IGNORECASE)
+
+
+class ButtonCheck(_ListCheck):
+    """„Добави бутон „Нулирай“ в index.html, който връща брояча на 0“. Жив qwen3:4b, 2027-01-02:
+    само `<button id="reset">`, app.js остана същият, а отговорът — „ще позволи да нулира“."""
+
+    warn = BUTTON_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        pages = list(dict.fromkeys(f for f in _FILE.findall(request or "") if f.lower().endswith((".html", ".htm"))))
+        if len(pages) != 1 or not _BUTTON_ASK.search(request):
+            return
+        self._path = root / pages[0]
+        if text := self._text():
+            self._was, self._script = self._dead(text)
+            self.name = pages[0]
+
+    def _dead(self, text: str) -> tuple[list[tuple[str, str]], str]:
+        from genesis_agent.web_check import dead_buttons
+        return dead_buttons(self._path, text)
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return ""
+
+    def hint(self) -> str:
+        return f"\n\n(Кодът на страницата е в {self._script}: новият бутон иска и ред там.)" if self.name and self._script else ""
+
+    def wrong(self) -> str:
+        new = [b for b in self._dead(self._text())[0] if b not in self._was] if self.name else []
+        if not new:
+            return ""
+        said, own = new[0]
+        where = f"в {self._script}" if self._script else "в <script> на страницата"
+        how = f"document.getElementById('{own}').onclick = () => {{ … }};" if own else "дай му id и document.getElementById(…).onclick = () => { … };"
+        return f"{self.name} — бутонът „{said}“ не прави нищо: {where} няма код за него. Трябва: {how}"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck)

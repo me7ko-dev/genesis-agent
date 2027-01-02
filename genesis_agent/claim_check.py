@@ -1678,6 +1678,29 @@ def _accepts_hint(request: str) -> list[str]:
     return [f"Това, че {m['f']} приема {m['what'].strip()}, е грешката: след поправката трябва да отхвърля точно тези и подобните им."]
 
 
+_CLOCK_RE = re.compile(r"(?<![\d:.])(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>[0-5]\d)(?![\d:])")
+_LENGTH_RE = re.compile(r"\b(?:секунд\w*|(?:над|под|повече\s+от|до)\s+(?:един\s+)?(?:1\s+)?час|seconds?|(?:over|above|under|below)\s+(?:an|one|1)\s+hour)\b", re.IGNORECASE)
+
+
+def _clock_hint(request: str) -> list[str]:
+    """„fmt(65) дава 1:5, а трябва 1:05. Над час да е 1:01:05“. Жив qwen3:4b, 2027-01-02, 3 от 3:
+    забрави часовете, а после реши, че 1:01:05 е 365 секунди — до края на времето."""
+    found = list(dict.fromkeys(m[0] for m in _CLOCK_RE.finditer(request)))
+    if not re.search(r"\.py\b", request) or not _LENGTH_RE.search(request) or not any(x.count(":") == 2 for x in found) or len(found) > 6:
+        return []
+    said = []
+    for x in found:
+        m = _CLOCK_RE.fullmatch(x)
+        if m and int(m["m"]) < 60:
+            said.append(f"{int(m['h'] or 0) * 3600 + int(m['m']) * 60 + int(m['s'])} секунди → {x}")
+    if not said:
+        return []
+    # Само с числата пак върна 0:01:05 за 65 (втори опит, същият ден): часът се пише само когато го има.
+    short = next((x for x in found if re.fullmatch(r"\d:\d\d", x)), "")
+    form = f" Часът се пише само ако го има: if h: f'{{h}}:{{m:02d}}:{{s:02d}}', иначе f'{{m}}:{{s:02d}}' — {short}, не 0:0{short}." if short else ""
+    return [f"Сметнато от Genesis: {'; '.join(said)}. h = seconds // 3600, m = seconds % 3600 // 60, s = seconds % 60.{form}"]
+
+
 _DARK_RE = re.compile(r"\b(?:тъмн\w+|тъмен)\s+(?:тема|режим|вариант)\b|\bdark\s+(?:mode|theme)\b", re.IGNORECASE)
 
 
@@ -1718,7 +1741,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace)
     hints += header_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
-    hints += _accepts_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
+    hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
@@ -1816,12 +1839,22 @@ _PROMISE = re.compile(
     re.IGNORECASE)
 _OFFER = re.compile(r"\b(ако|if|желаете|искате|искаш)\b|\?", re.IGNORECASE)
 
+_WILL_FIX = re.compile(r"\bще\s+(?:се\s+|го\s+|я\s+|ги\s+)?(?:промен[иям]\w*|поправ[ия]\w*|коригира\w*|добав[ия]\w*|смен[ия]\w*|обнов[ия]\w*)"
+                       r"|\b(?:i'll|i will|will be)\s+(?:fix|change|update|correct|add)\w*", re.IGNORECASE)
+_ADMITS = re.compile(r"\b(?:е\s+грешно|(?:има|имаме|имаше)\s+(?:още\s+)?грешка|не\s+работи|е\s+невярно|is\s+wrong|incorrect|(?:still|does\s+not|doesn't)\s+(?:fail|work)\w*)\b", re.IGNORECASE)
+
 
 def unfinished_promise(text: str) -> str:
     """Изречението, с което моделът обещава работа и спира; "" ако няма такова."""
     for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text or "")[-4:]:
         if _PROMISE.search(sentence) and not _OFFER.search(sentence):
             return sentence.strip()
+    # „fmt(3665) дава 61:05, което е грешно… Ще се промени `d.py`.“ — край, ok:true (жив
+    # qwen3:4b, 2027-01-02). Само последното изречение и само след признатата грешка:
+    # „след рестарт темата ще се смени“ е описание.
+    last = next((x for x in reversed(re.split(r"(?<=[.!?…])\s+|\n+", text or "")) if re.search(r"\w", x)), "")
+    if _WILL_FIX.search(last) and not _OFFER.search(last) and _ADMITS.search(text):
+        return last.strip()
     return ""
 
 
