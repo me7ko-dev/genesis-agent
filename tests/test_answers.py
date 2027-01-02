@@ -91,6 +91,34 @@ def test_removal_looks_in_the_whole_project(ws, extra, safe):
     assert ("не е безопасно" in hint, "по кода е безопасно" in hint) == (safe is False, safe is True), hint
 
 
+LOG = "".join(f"2027-01-02 10:{i // 60:02d}:{i % 60:02d} {['INFO', 'INFO', 'WARN', 'ERROR'][i % 4]} db: {['ok', 'start', 'retry', 'lost'][i % 4]} {i}\n" for i in range(120))
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Коя е последната грешка в app.log?", "Последният ред с ERROR в app.log е ред 120 (общо 30 такива):\n```\n2027-01-02 10:01:59 ERROR db: lost 119\n```"),
+    ("Коя е първата грешка в app.log?", "Първият ред с ERROR в app.log е ред 4 (общо 30 такива)"), ("Покажи последните 2 грешки в app.log", "ERROR db: lost 115\n2027-01-02 10:01:59 ERROR db: lost 119\n```"),
+    ("Колко грешки има в app.log?", "30 реда в app.log са с ERROR (от общо 120)."), ("Колко предупреждения има в app.log?", "30 реда в app.log са с WARN (от общо 120)."),
+    ("Колко грешки има в app.log след 10:01?", ""), ("Коя е последната грешка в app.log и защо?", ""), ("Кои са последните грешки в app.log?", ""), ("What is the last error in app.log?", "")])
+def test_errors_in_a_log(ws, ask, said):
+    (ws / "app.log").write_text(LOG, encoding="utf-8")
+    got = whole_answer(local_hint(ask, ws), ask, ws)
+    assert said in got and bool(got) == bool(said), got
+
+
+def test_the_model_gets_the_last_error_too(ws):
+    (ws / "app.log").write_text(LOG, encoding="utf-8")
+    assert "ERROR db: lost 119" in local_hint("What is the last error in app.log?", ws)
+
+
+@pytest.mark.parametrize("extra, said", [
+    ("Traceback (most recent call last):\n  File 'a.py', line 1\nValueError: x\n2027-01-02 INFO ok\n", "ValueError: x\n```"),      # продължението на грешката
+    ("2027-01-02 FATAL dead\n", ""), ("2027-01-02 INFO ok\nTraceback (most recent call last):\nValueError: y\n", "")])
+def test_what_counts_as_an_error(ws, extra, said):
+    (ws / "app.log").write_text(LOG + extra, encoding="utf-8")
+    got = whole_answer("", "Коя е последната грешка в app.log?", ws)
+    assert said in got and bool(got) == bool(said), got
+
+
 def test_rows_with_secrets_are_not_shown(ws):
     (ws / ".env").write_text("A=1\nB=2\n", encoding="utf-8")
     (ws / "a.log").write_text("token sk-ant-api03-" + "a1B2" * 12 + "\n", encoding="utf-8")

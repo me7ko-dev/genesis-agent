@@ -466,14 +466,73 @@ def shown_rows(request: str, workspace: Path) -> str:
     return f"{said} от {asked['f']} ({what}):\n```\n{shown}\n```"
 
 
+_LOG_LAST = re.compile(r"\s*(?:(?:коя|какв[аои]|кое|кои)\s+(?:е|са|беше|бяха)|покажи(?:\s+ми)?|what(?:\s+(?:is|was|are|were)|'s)|show(?:\s+me)?)\s+(?:the\s+)?(?:(?P<last>последн\w+|last|latest)|първ\w+|first)\s+"
+                       r"(?:(?P<n>\d{1,2}|" + "|".join(_HOW_MANY) + r")\s+)?(?:(?P<err>грешк\w+|ERRORS?)|предупреждени\w+|WARN(?:ING)?S?)\s+(?:в|във|от|in|from)\s+(?:the\s+)?[`'\"„“]?(?P<f>[\w./-]*\w\.(?:log|txt))[`'\"“”]?\s*[?.!]?\s*", re.IGNORECASE)
+_LOG_COUNT = re.compile(r"\s*(?:колко|how\s+many)\s+(?:(?P<err>грешк\w+|ERROR(?:S|-\w+)?)|предупреждени\w+|WARN(?:ING)?(?:S|-\w+)?)\s+(?:има|are(?:\s+there)?)?\s*(?:в|във|in)\s+(?:the\s+)?[`'\"„“]?(?P<f>[\w./-]*\w\.(?:log|txt))[`'\"“”]?\s*[?.!]?\s*", re.IGNORECASE)
+
+
+def log_answer(request: str, workspace: Path) -> str:
+    """„Коя е последната грешка в app.log?“ → ред 99 вместо 119 и измислено „успешно възстановяване на сървъра“;
+    „колко грешки има“ — 73 s, за да повтори преброеното (жив qwen3:4b, 2027-01-02, 120 реда)."""
+    from genesis_agent import sandbox
+    last, asked = (m := _LOG_LAST.fullmatch(request or "")), m or _LOG_COUNT.fullmatch(request or "")
+    if not asked:
+        return ""
+    path = workspace / asked["f"]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return ""
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return ""
+    level = re.compile(r"\bERROR\b" if asked["err"] else r"\bWARN(?:ING)?\b")
+    found = [i for i, ln in enumerate(lines) if level.search(ln)]
+    # FATAL и гол Traceback също са грешки: кое се брои, не е казано.
+    if not found or asked["err"] and any(re.search(r"\b(?:FATAL|CRITICAL|PANIC|SEVERE)\b", ln) for ln in lines):
+        return ""
+    starts = re.compile(r"[\[\d]" if re.match(r"[\[\d]", lines[found[0]]) else r"\S")
+
+    def whole(i: int) -> list[int]:
+        """Редът и продължението му (traceback под него)."""
+        end = i + 1
+        while end < len(lines) and end - i < 30 and not starts.match(lines[end]):
+            end += 1
+        return list(range(i, end))
+
+    covered = {k for i in found for k in whole(i)}
+    if asked["err"] and any(ln.startswith("Traceback") and i not in covered for i, ln in enumerate(lines)):
+        return ""
+    name = (level.search(lines[found[0]]) or [""])[0]
+    if last is None:
+        return f"{len(found)} {'ред' if len(found) == 1 else 'реда'} в {asked['f']} {'е' if len(found) == 1 else 'са'} с {name} (от общо {len(lines)})."
+    count = int(last["n"]) if (last["n"] or "").isdigit() else _HOW_MANY.get((last["n"] or "").lower(), 1)
+    # „кои са последните грешки“ без число: колко от тях?
+    if not 0 < count <= 20 or not last["n"] and re.match(r"(?:последните|първите)$|грешките$|errors$", (last["last"] or "") or last["err"] or "", re.IGNORECASE):
+        return ""
+    some = found[-count:] if last["last"] else found[:count]
+    shown = "\n".join(lines[k].rstrip()[:300] for i in some for k in whole(i))
+    if redact(shown) != shown or "```" in shown:
+        return ""
+    edge = "Последният" if last["last"] else "Първият"
+    said = f"{edge} ред с {name} в {asked['f']} е ред {some[0] + 1}" if len(some) == 1 else f"{'Последните' if last['last'] else 'Първите'} {len(some)} реда с {name} в {asked['f']}"
+    return f"{said} (общо {len(found)} такива):\n```\n{shown}\n```"
+
+
+def log_last_hint(request: str, workspace: Path) -> list[str]:
+    """Същото за модела, когато той отговаря (на английски или с GENESIS_DIRECT=0)."""
+    said = log_answer(request, workspace) if _LOG_LAST.fullmatch(request or "") else ""
+    return [f"Намерено от Genesis: {' ┊ '.join(ln for ln in said.splitlines() if ln != '```')} {WHOLE_ANSWER}"] if said else []
+
+
 def whole_answer(hint: str, request: str, workspace: Path) -> str:
     """Сметнатото като отговор, когато въпросът е един и то го изчерпва; "" — отговаря моделът."""
-    if shown := shown_rows(request, workspace):
+    english = re.match(r"\s*[a-z]+(?:'s)?\s+[a-z]+\b", request or "", re.IGNORECASE)               # „How many … from Варна“
+    if not english and (shown := shown_rows(request, workspace) or log_answer(request, workspace)):
         return shown
     plain = hint.strip()
     if not plain.startswith("(") or not plain.endswith(f"{WHOLE_ANSWER})") or plain.count(WHOLE_ANSWER) != 1 or "\n" in plain or plain.count(" от Genesis") > 1:
         return ""
-    if not re.search(r"[а-я]", _FILE.sub(" ", request or ""), re.IGNORECASE) or re.match(r"\s*[a-z]+\s+[a-z]+\b", request, re.IGNORECASE):     # „How many … from Варна“
+    if not re.search(r"[а-я]", _FILE.sub(" ", request or ""), re.IGNORECASE) or english:
         return ""
     sure = plain[1:-1] in table_answer(request, workspace)
     fact = plain[1:-1].removesuffix(WHOLE_ANSWER).strip()

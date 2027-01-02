@@ -1781,7 +1781,7 @@ def local_hint(request: str, workspace: Path) -> str:
     Жив qwen3:4b, 2027-01-01: „смени h1 и добави линк“ губеше съседния параграф
     (0 от 8) → 3 от 3; „Напиши README.md“ отиваше първо в чата (4 от 4) → направо
     във файла. Подкана след това струваше рунд от 30–90 s или не помагаше."""
-    from genesis_agent.answers import table_answer
+    from genesis_agent.answers import log_last_hint, table_answer
     from genesis_agent.commit_check import asks_commit
     from genesis_agent.file_check import common_hint
     from genesis_agent.file_facts import (
@@ -1807,7 +1807,7 @@ def local_hint(request: str, workspace: Path) -> str:
     from genesis_agent.text_check import one_function_hint
     hints = overview_hint(request or "", workspace) + common_hint(request or "", workspace)
     # Точният отговор измества по-общите: „сумата за Русе“ вървеше заедно със сумата на всички (2027-01-02).
-    hints += (one := table_answer(request or "", workspace))
+    hints += (one := table_answer(request or "", workspace)) + log_last_hint(request or "", workspace)
     if name := wanted_file(request, "", workspace):
         # Едното README беше писано, без app.py да е прочетен.
         about = [f for f in dict.fromkeys(_MENTIONED_FILE_RE.findall(request)) if f != name and (workspace / f).is_file()]
