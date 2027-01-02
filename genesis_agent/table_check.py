@@ -24,7 +24,7 @@ _MAX_ROWS, _SMALL = 5000, 12
 _CODE = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|клас\w*|код|function|script|program|class|code)\b|\?\s*$|^\s*(?:как|how)\b", re.IGNORECASE)
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
 # „по цена“, а колоната е price.
-_ALSO = {"name": "им(?:е|ена)", "price": "цен[аи](?:та|те)?", "sum": "сум[аи](?:та|те)?", "amount": "сум[аи](?:та|те)?", "date": "дат[аи](?:та|те)?",
+_ALSO = {"name": "име(?:то|на|ната)?", "price": "цен[аи](?:та|те)?", "sum": "сум[аи](?:та|те)?", "amount": "сум[аи](?:та|те)?", "date": "дат[аи](?:та|те)?",
          "city": "град(?:а|ове)?", "age": "възраст(?:та)?", "qty": "количеств[оа](?:то)?", "quantity": "количеств[оа](?:то)?", "total": "общо", "year": "година(?:та)?",
          "email": "(?:имейл|е-?мейл|e-?mail)[а-яa-z]*", "phone": "телефон\\w*", "client": "клиент(?:а|ът|и|ите)?", "product": "продукт(?:а|ът|и|ите)?", "category": "категори[ия](?:та|те)?",
          "status": "статус(?:а|ът)?", "stock": "наличност(?:та|и)?"}
@@ -509,13 +509,14 @@ class CellCheck(_TableCheck):
             if not asked:
                 continue
             who, value = asked["who"].strip("`'\"„“”").lower(), asked["v"].strip()
-            rows = [(n, i) for n, r in enumerate(table.rows[1:], 1) for i, c in enumerate(r) if i != column and c.lower() == who]
+            rows = [(n, i) for n, r in enumerate(table.rows[1:], 1) for i, c in enumerate(r) if (i != column or not table.numbers(column)) and c.lower() == who]
             if len(rows) != 1 or table.mark in value or " и " in f" {value} " or '"' in table.lines[rows[0][0]]:
                 return None                 # двама с това име, или още нещо след стойността
             row = table.rows[rows[0][0]]
             if table.numbers(column) and _value(value) is None or asked["was"] and asked["was"].lower() != row[column].lower():
                 return None
             self._sources = names
+            self.what = f"{head.strip()} на {asked['who'].strip()} се сменя от {row[column].strip()} на {value}.".replace("{", "(").replace("}", ")")
             lines = list(table.lines)
             lines[rows[0][0]] = table.mark.join(value if i == column else c for i, c in enumerate(row))
             return names[0], lines

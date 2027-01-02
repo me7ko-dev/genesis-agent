@@ -258,6 +258,7 @@ def _replies(*texts):
     ("Махни колоната city от c.csv.", ["name,sum", *(",".join(r.split(",")[::2]) for r in ROWS)]),
     ("Преименувай колоната city на town в c.csv.", ["name,town,sum", *ROWS]),
     ("В c.csv смени града на Клиент40 на Бургас.", [HEAD, *(r.replace(r.split(",")[1], "Бургас") if r.startswith("Клиент40,") else r for r in ROWS)]),
+    ("Смени името на Клиент9 на Иван в c.csv", [HEAD, *(r.replace("Клиент9,", "Иван,") if r.startswith("Клиент9,") else r for r in ROWS)]),
     ("Change the sum of Клиент7 to 1000 in c.csv", [HEAD, *(",".join([*r.split(",")[:2], "1000"]) if r.startswith("Клиент7,") else r for r in ROWS)])])
 def test_a_table_is_changed(ws, monkeypatch, capsys, ask, want):
     rc, out, _ = _turn(monkeypatch, capsys, ask, _replies("Готово, c.csv е обновен."))

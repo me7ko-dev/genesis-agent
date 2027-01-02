@@ -56,6 +56,7 @@ from genesis_agent.code_edit import (
     has_raw_bytes,
     read_text_any,
 )
+from genesis_agent.item_check import new_block, new_item
 from genesis_agent.patch_text import PatchError, looks_like_patch, patch_calls
 from genesis_agent.tool_schemas import (
     ARGUMENT_ALIASES,
@@ -2375,6 +2376,10 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
         whole = html_element(body, source)
     if not whole and suffix in (".csv", ".tsv"):
         whole = new_rows(body, source, ASKED_ABOUT)
+    if not whole and suffix == ".json":
+        whole = new_item(body, source, ASKED_ABOUT)
+    if not whole and suffix in (".html", ".htm", ".md"):
+        whole = new_block(body, source, ASKED_ABOUT, suffix == ".md")
     if not whole and seen:
         whole = whole_file(body, source, json_file=suffix == ".json", python=python,
                            table=suffix in (".csv", ".tsv"))
