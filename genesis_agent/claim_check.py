@@ -1792,6 +1792,7 @@ def local_hint(request: str, workspace: Path) -> str:
         imports_hint,
         log_hint,
         marks_hint,
+        moved_data_hint,
         product_hint,
         removal_hint,
         sizes_hint,
@@ -1842,7 +1843,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
-    hints += _trace_hint(request or "", workspace)
+    hints += _trace_hint(request or "", workspace) + moved_data_hint(request or "", workspace)
     hints += _option_hint(request or "", workspace)
     if _COUNT_LINES_RE.search(request or "") and re.search(r"\.py\b|\bpython\b|питон", request or "", re.IGNORECASE):
         # text.count("\n") + 1 в 2 от 3 проби: ред в повече, щом файлът завършва с нов ред.

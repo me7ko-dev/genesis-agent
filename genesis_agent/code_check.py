@@ -168,7 +168,8 @@ class RunCheck:
         self._written: dict[str, Path] = {}
         self._unrun: set[str] = set()
         self._nudged = False
-        self._others = False
+        self._others: list[str] = []
+        self._task, self._rejects = task or "", ""
         self._edits, self._diff = 0, ""     # за отчета след зелено пускане
         self._literals = literals(task)
         self._options = OPTION_RE.findall(task or "")
@@ -321,7 +322,7 @@ class RunCheck:
         for p in _WRITTEN.findall(result):
             path = Path(p.strip())
             if path.suffix.lower() != ".py":
-                self._others = True         # измислен items.json: отчетът само за inv.py би го скрил
+                self._others += [path.name] if path.name not in self._others else []      # отчетът ги казва
             else:
                 self._edits += 1
                 self._diff = result.partition("\n")[2] if result.startswith("[EDIT_FILE") else ""
@@ -340,7 +341,8 @@ class RunCheck:
         if (self._unrun and _RUN.match(result) and started
                 and _runs_python(command)):
             self._unrun.clear()
-            self._ran_ok = head[1].startswith("0)")
+            self._rejects = self._asked_rejection(head[1])
+            self._ran_ok = head[1].startswith("0)") or bool(self._rejects)
             # Паднала в самия файл — зелена проба на друго място не я отменя.
             self._broke = not self._ran_ok and any(n in head[1] for n in self._written)
         elif (not self._ran_ok and not self._broke and _RUN.match(result) and started and _runs_python(command)
@@ -350,6 +352,18 @@ class RunCheck:
             self._ran_ok = True
         if started and "old = ns[" in command:
             self._compared = True
+
+    def _asked_rejection(self, out: str) -> str:
+        """„да хвърля ValueError, ако…“: пробата с лош вход спира точно с нея, rc=1 — значи е пробвано.
+
+        Жив qwen3:4b, 2027-01-02: верният отказ се броеше за падане, дойде общата подкана и ходът изтече на 130-ата s."""
+        last = out.strip().splitlines()[-1].strip() if out.strip() else ""
+        name = re.match(r"([A-Za-z_]\w*(?:Error|Exception))(?::|$)", last)
+        if not self._brief or not name or not re.search(r"\b(?:хвърл\w*|вдиг\w*|raises?|throws?)\b", self._task, re.IGNORECASE):
+            return ""
+        raised = rf"raise {name[1]}\b"
+        ours = re.search(rf"\b{name[1]}\b", self._task) and re.search(rf"^\+\s*{raised}", self._diff, re.MULTILINE)
+        return last[:200] if ours and re.search(rf"^\s*{raised}", out, re.MULTILINE) else ""
 
     def _differs(self) -> bool:
         """Още не е сравнена със старата."""
@@ -401,15 +415,17 @@ class RunCheck:
 
         Същият ден: 14–17 s, за да преразкаже изход, който вече се вижда, веднъж с „файлът е преименуван“."""
         run = _RUN_HEADER.match(results[-1] or "") if results else None
-        if not self._brief or not run or run[2] != "0" or not self._ran_ok or self._unrun or self._others or len(self._written) != 1 or not one_change(request, list(self._written)):
+        if not self._brief or not run or run[2] != "0" and not self._rejects or not self._ran_ok or self._unrun or len(self._written) != 1 or not one_change(request, list(self._written)):
             return ""
         out = (results[-1] or "")[run.end():].strip()
-        if len(out) > 600 or "[SANDBOX" in out or _ERROR_LINE.search(out) or _FAIL_COUNT.search(out):
+        if not self._rejects and _ERROR_LINE.search(out) or len(out) > 1500 or len(out) > 600 and not self._rejects or "[SANDBOX" in out or _FAIL_COUNT.search(out):
             return ""
         name = next(iter(self._written))
         changed = [ln for ln in self._diff.splitlines() if re.match(r"[+-](?!\+\+ |-- )", ln)]
         shown = "\n```diff\n" + "\n".join(ln[:200] for ln in changed) + "\n```" if 0 < len(changed) <= 16 and self._edits == 1 else ""
-        said = f"Изходът:\n```\n{out}\n```" if out else "Минава без грешка и не печата нищо."
+        said = f"Тя спря с `{self._rejects}` от добавената проверка." if self._rejects else f"Изходът:\n```\n{out}\n```" if out else "Минава без грешка и не печата нищо."
+        if self._others:
+            said += f"\nЗаписах и {', '.join(self._others)}."
         path = next(iter(self._written.values()))
         try:
             new = self._not_called(ast.parse((path if path.is_absolute() or self._root is None else self._root / path).read_text(encoding="utf-8")))

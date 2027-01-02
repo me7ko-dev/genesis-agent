@@ -79,7 +79,6 @@ def test_a_probe_that_misses_the_change_says_so(turn):
 
 @pytest.mark.parametrize("ask, replies", [
     ("Закръгли total в inv.py и обясни защо", [ROUND]), ("В inv.py закръгли total и добави функция x", [ROUND]), ("Round total in inv.py to 2 digits", [ROUND]),
-    (ASK, ["[WRITE_FILE: items.json]\n[]\n[END_WRITE]", ROUND]),                                   # измисленият файл се казва
     (ASK, [_edit("    return s\n\n", "    return round(s, 2) / 0\n\n")])])                          # гърми
 def test_the_model_answers_when_there_is_more(turn, ask, replies):
     _, out, asked = turn(ask, "[READ_FILE: inv.py]", *replies)
@@ -91,6 +90,37 @@ def test_what_waits_or_writes_is_not_run_alone(turn, extra):
     done = ROUND + f"\n[EDIT_FILE: inv.py]\nif __name__ == \"__main__\":\n---GENESIS-REPLACE-WITH---\nif __name__ == \"__main__\":\n    {extra}\n[END_EDIT]"
     _, out, asked = turn(ASK, "[READ_FILE: inv.py]", done)
     assert len(asked) > 2 and "RUN_CMD" not in out["tools"][:3], (out, asked)
+
+
+def test_another_file_is_told(turn):
+    _, out, _ = turn(ASK, "[READ_FILE: inv.py]", "[WRITE_FILE: items.json]\n[]\n[END_WRITE]", ROUND)
+    assert "Записах и items.json." in out["result"], out
+
+
+REJECT = _edit("    return amount - amount * percent / 100", "    if percent < 0 or percent > 100:\n        raise ValueError('percent')\n    return amount - amount * percent / 100")
+PROBE = '[RUN_CMD: python -c "import inv; print(inv.discount(100, -1))"]'
+
+
+def test_the_asked_rejection_is_a_probe(turn):
+    """Верният ValueError е rc=1 и се броеше за непробван код: ходът изтече на 130-ата секунда."""
+    rc, out, asked = turn("В inv.py discount да хвърля ValueError, ако percent е под 0 или над 100", "[READ_FILE: inv.py]", REJECT, PROBE)
+    assert rc == 0 and len(asked) == 3 and "спря с `ValueError: percent` от добавената проверка" in out["result"] and not out["warnings"], (out, asked)
+
+
+def test_a_rejection_nobody_asked_for_is_not(turn):
+    _, out, asked = turn("В inv.py discount да приема и низове", "[READ_FILE: inv.py]", REJECT, PROBE)
+    assert len(asked) > 3 and "от добавената проверка" not in out["result"]
+
+
+@pytest.mark.parametrize("ask, told", [
+    ("Направи inv.py да чете артикулите от items.json вместо от списъка в кода", True), ("Make inv.py read the items from items.json instead of the list", True),
+    ("Направи inv.py да чете от there.json вместо от списъка", False), ("Добави в inv.py запис в items.json", False)])
+def test_the_new_file_has_the_format_of_the_list(tmp_path, ask, told):
+    """Моделът измисляше {"items": [...]}, а истинският items.json е списък."""
+    from genesis_agent.claim_check import local_hint
+    (tmp_path / "inv.py").write_text(INV, encoding="utf-8")
+    (tmp_path / "there.json").write_text("[]", encoding="utf-8")
+    assert ('точно така: [{"price": 2, "qty": 3}]' in local_hint(ask, tmp_path)) is told
 
 
 def test_switched_off(turn, monkeypatch):

@@ -343,6 +343,40 @@ _REMOVE_ASK = re.compile(r"\s*(?:(?:кой|какво|кои|къде)\s+(?:фу
                          r"(?:\s+(?:функцията\s+|класа\s+)?[`'\"]?(?P<b>[A-Za-z_]\w*)(?:\(\))?[`'\"]?)?(?:\s+(?:в|във|от)\s+[\w./-]+\.py)?\s*\??\s*", re.IGNORECASE)
 
 
+def moved_data_hint(request: str, workspace: Path) -> list[str]:
+    """„чете от items.json вместо от списъка в кода“, а файла още го няма: форматът е списъкът от кода.
+
+    Жив qwen3:4b, 2027-01-02, 2 от 2: измисли `{"items": [...]}` и четеше data["items"] — истинският
+    items.json, който е просто списък, гърмеше с TypeError."""
+    names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.(?:py|json)\b", request)))
+    code, data = [n for n in names if n.endswith(".py")], [n for n in names if n.endswith(".json")]
+    if len(code) != 1 or len(data) != 1 or (workspace / data[0]).exists() \
+            or not re.search(r"\b(?:вместо|instead)\b", request, re.IGNORECASE) or not re.search(r"\b(?:чет\w+|зарежда\w*|взима\w*|взема\w*|reads?|loads?)\b", request, re.IGNORECASE):
+        return []
+    try:
+        tree = ast.parse((workspace / code[0]).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Dict)):
+            try:
+                value = ast.literal_eval(node)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if value and isinstance(value, list) and all(isinstance(x, dict) for x in value):
+                found.append(value)
+    if len(found) != 1:
+        return []
+    try:
+        text = json.dumps(found[0], ensure_ascii=False)
+    except (TypeError, ValueError):
+        return []
+    if len(text) > 1500:
+        return []
+    return [f"{data[0]} още го няма. Запиши го с [WRITE_FILE: {data[0]}] точно така: {text} — самият списък, без ключ около него; в {code[0]} го прочети с json.load(f) направо като списък."]
+
+
 def removal_hint(request: str, workspace: Path) -> list[str]:
     """„Безопасно ли е да махна b?“ → „Да, безопасно е“, а a() го вика и гърми (жив qwen3:4b, 2027-01-02)."""
     from genesis_agent.notifier import redact
