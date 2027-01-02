@@ -1798,6 +1798,7 @@ def local_hint(request: str, workspace: Path) -> str:
         uses_hint,
     )
     from genesis_agent.item_check import only_new_hint
+    from genesis_agent.line_check import js_hint
     from genesis_agent.table_check import new_row_hint, rows_hint, twice_hint
     from genesis_agent.text_check import one_function_hint
     hints = []
@@ -1830,7 +1831,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
     callers = callers_hint(request or "", workspace)
-    hints += callers or one_function_hint(request or "", workspace)
+    hints += callers or one_function_hint(request or "", workspace) or js_hint(request or "", workspace)
     hints += (slowest_hint(request or "", workspace) or status_hint(request or "", workspace)) + (product_hint(request or "", workspace) or rows_hint(request or "", workspace))
     hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)

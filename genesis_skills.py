@@ -57,6 +57,7 @@ from genesis_agent.code_edit import (
     read_text_any,
 )
 from genesis_agent.item_check import new_block, new_item
+from genesis_agent.line_check import js_function, one_line_changed
 from genesis_agent.patch_text import PatchError, looks_like_patch, patch_calls
 from genesis_agent.tool_schemas import (
     ARGUMENT_ALIASES,
@@ -2410,6 +2411,10 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
     # В списък „блокът“ може да е и откъс с нов ред между два познати.
     if not whole and suffix in (".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties"):
         whole = grown_block(body, source, ASKED_ABOUT)
+    if not whole and suffix in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
+        whole = js_function(body, source)
+    if not whole and suffix in (".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties", ".md", ".txt"):
+        whole = one_line_changed(body, source, ASKED_ABOUT)
     return whole or (None if python or suffix in (".json", ".txt", ".md", ".csv", ".tsv", ".log", ".list", ".lst")
                      else block_between(body, source))
 
