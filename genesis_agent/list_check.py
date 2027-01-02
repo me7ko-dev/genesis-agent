@@ -59,10 +59,11 @@ FACT_WARNING = "⚠ Отговорът не е това, което Genesis см
 DATES_WARNING = "⚠ Датите не са в искания формат"
 PAGE_TABLE_WARNING = "⚠ Таблицата не е в страницата"
 TABLE_WARNING = "⚠ Таблицата не е каквато се иска"      # проверките са в table_check.py
+TEXT_WARNING = "⚠ Смяната не е навсякъде"                # … и в text_check.py
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING, DATES_WARNING, PAGE_TABLE_WARNING, TABLE_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING, DELETE_WARNING, ARGV_WARNING, CSV_JSON_WARNING, FACT_WARNING, DATES_WARNING, PAGE_TABLE_WARNING, TABLE_WARNING, TEXT_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"

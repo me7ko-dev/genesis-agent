@@ -210,3 +210,35 @@ def test_other_requests_about_errors(ws, ask):
 def test_the_first_few(ws, ask, said):
     hint = local_hint(ask, ws)
     assert said in hint and missing_numbers(hint, "Клиент30 и Клиент60.") and not missing_numbers(hint, hint)
+
+
+ITEMS = [{"id": i, "name": f"Стока {i}", "price": i * 7 % 50 + 0.5, "stock": i % 4} for i in range(1, 71)]
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Колко клиента в c.csv са от Русе?", "26 от 80 реда в c.csv отговарят на условието: Клиент3, Клиент6"), ("How many clients in c.csv are from Варна?", "27 от 80 реда"),
+    ("Каква е сумата за Русе в c.csv?", f"сума {sum(_sum(r) for r in ROWS if ',Русе,' in r)},"), ("Кои клиенти в c.csv са със sum над 95?", ": Клиент19, Клиент30, Клиент49, Клиент60."),
+    ("Кои стоки в items.json са с stock 0?", "17 от 70 реда в items.json отговарят на условието: Стока 4, Стока 8"), ("Колко стоки в items.json са с price под 10?", "реда в items.json"),
+    ("Колко струват общо всички стоки в items.json (price * stock)?", f"сборът на price * stock е: {sum(d['price'] * d['stock'] for d in ITEMS):g}.")])
+def test_questions_about_some_of_the_rows(ws, ask, said):
+    (ws / "items.json").write_text(json.dumps(ITEMS, ensure_ascii=False), encoding="utf-8")
+    assert said in local_hint(ask, ws)
+
+
+@pytest.mark.parametrize("ask", [
+    "Колко неплатени поръчки в c.csv има от Русе?", "Колко неплатени в c.csv има от Русе?", "Колко клиента в c.csv са от Русе или Варна?", "Колко клиента в c.csv са от Бургас?",
+    "Запиши в new.csv неплатените клиенти от Русе от c.csv", "Колко клиента в c.csv от Русе са закъснели?", "Напиши скрипт, който брои клиентите от Русе в c.csv"])
+def test_half_understood_conditions_are_left_to_the_model(ws, ask):
+    assert "от 80 реда" not in local_hint(ask, ws) and not any(c(ask, ws).wrong() for c in TABLE_CHECKS)
+
+
+@pytest.mark.parametrize("reply, lost", [("Стока 4, Стока 8, Стока 12.", False), ("Три: 4, 8 и 12.", True), ("Общо 3.", False), ("Стока 4 и Стока 8.", True)])
+def test_the_listed_names_are_the_answer(ws, reply, lost):
+    (ws / "items.json").write_text(json.dumps(ITEMS[:12], ensure_ascii=False), encoding="utf-8")
+    assert bool(missing_numbers(local_hint("Кои стоки в items.json са с stock 0?", ws), reply)) is lost
+
+
+@pytest.mark.parametrize("data", [{"a": 1}, [1, 2], [{"a": 1}, {"b": 2}], [{"a": {"b": 1}}, {"a": {"b": 2}}], []])
+def test_other_json_is_not_a_table(ws, data):
+    (ws / "x.json").write_text(json.dumps(data), encoding="utf-8")
+    assert "Genesis" not in local_hint("Каква е сумата на a в x.json?", ws)

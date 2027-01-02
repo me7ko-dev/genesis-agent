@@ -67,55 +67,44 @@ class _Table:
         return found if len(found) == len(self.rows) - 1 else []
 
 
-class _TableCheck(_ListCheck):
-    """Таблица, която Genesis смята и записва. Наследникът връща готовите редове от _planned."""
+def _unseen(root: Path, names: list[str]) -> None:
+    """Показани са само първите редове: WRITE_FILE на модела върху целия файл пак се отказва."""
+    import genesis_skills
+    for name in names:
+        path = (root / name).resolve()
+        genesis_skills._SEEN_PATHS.discard(path)
+        genesis_skills._SEEN_STAMPS.pop(path, None)
 
-    warn = TABLE_WARNING
-    what = ""
+
+class KnownFileCheck(_ListCheck):
+    """Файл, който Genesis смята от заявката и записва сам. Наследникът попълва всичко с _knows."""
+
+    what, rows, said, small = "", "редовете", "ще има в", _SMALL
 
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         self._root, self._want, self._sources = root, list[str](), list[str]()
         self._stamp: tuple[int, int] | None = None
-        names = list(dict.fromkeys(_FILE.findall(request or "")))
-        said = request or ""
-        for n in names:
-            said = said.replace(n, " ")
-        if not names or any(Path(n).suffix.lower() not in (".csv", ".tsv") for n in names) or _CODE.search(said.strip()):
-            return
-        planned = self._planned(request, said, names)
-        if planned is None or not planned[1]:
-            return
-        target, self._want = planned
-        self._path, self.name, self._from = root / target, target, self._sources[0]
+
+    def _knows(self, target: str, want: list[str]) -> None:
         import genesis_skills
+        self._want = want
+        self._path, self.name, self._from = self._root / target, target, self._sources[0]
         self._stamp = genesis_skills._file_stamp(self._path.resolve()) if self._path.exists() else None
 
-    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
-        """(файл, готовите редове); None — заявката е за друго. Попълва _sources."""
-        raise NotImplementedError
-
-    def _read(self, name: str) -> _Table:
-        self._path = self._root / name
-        return _Table(self._text())
-
-    def _source_and_target(self, request: str, names: list[str]) -> tuple[str, str] | None:
-        """(от, в): един файл — на място; два — новият още го няма."""
-        if len(names) == 1:
-            return names[0], names[0]
-        fresh = [n for n in names if not (self._root / n).exists()]
-        if len(names) != 2 or len(fresh) != 1 or not re.search(rf"\b(?:в|във|into|to|in|as|като)\s+(?:\w+\s+){{0,2}}[`'\"„“]?{re.escape(fresh[0])}", request):
-            return None
-        return next(n for n in names if n != fresh[0]), fresh[0]
-
     def hint(self) -> str:
-        if not self.name or len(self._want) <= _SMALL or not self.wrong() or not self._ready():
+        if not self.name or len(self._want) <= self.small or not self.wrong() or not self._ready():
             return ""
-        return (f"\n\n({self.what.format(rows=len(self._want) - 1, source=' и '.join(self._sources), target=self.name)} Не чети и не преписвай редовете: "
-                f"Genesis записва {self.name} вместо теб. Отговори само с едно изречение какво ще има в {self.name}.)")
+        return (f"\n\n({self.what.format(rows=len(self._want) - 1, source=' и '.join(self._sources), target=self.name)} Не чети и не преписвай {self.rows}: "
+                f"Genesis записва {self.name} вместо теб. Отговори само с едно изречение какво {self.said} {self.name}.)")
 
     def _ready(self, limit: int = _READY_LINES) -> str:
-        return super()._ready(_MAX_ROWS) if self._expected else ""
+        from genesis_agent.notifier import redact
+        body = "\n".join(self._expected)
+        # Файл, който сам описва таговете, би се прекъснал по средата.
+        if not body or "[END_WRITE]" in body or "[WRITE_FILE" in body or redact(body) != body:
+            return ""
+        return f"Прати точно това:\n[WRITE_FILE: {self.name}]\n{body}\n[END_WRITE]"
 
     def shown(self, reply: str) -> str:
         """Моделът, който послуша „не чети“, не е виждал файла и записът му се отказваше. Genesis го е
@@ -138,7 +127,7 @@ class _TableCheck(_ListCheck):
         return f"[Система]: {self.wrong()}. Заявката не е изпълнена — поправи файла СЕГА (с кратък скрипт, не на ръка)."
 
     def after(self, results: list[str]) -> str:
-        if not self.name or len(self._want) <= _SMALL:
+        if not self.name or len(self._want) <= self.small:
             return super().after(results) if self.name else ""
         # Само в заявката не стигаше: прочиташе ги и тръгваше да преписва 120 реда (1 от 3, 2027-01-02).
         if self._reminded >= 2 or not any(n in r.split("]", 1)[0] for r in results for n in self._sources) or not self.wrong() or not self._ready():
@@ -146,11 +135,26 @@ class _TableCheck(_ListCheck):
         self._reminded += 1
         return f"\n\n(Не пиши {self.name}: Genesis го записва с всичките {len(self._want) - 1} реда. Отговори СЕГА само с едно изречение, без инструменти.)"
 
+    def brief(self, result: str) -> str:
+        """Прочетеното накратко: 420 реда код са 46 s четене на процесор, а моделът няма да ги ползва."""
+        head, _, body = result.partition("\n")
+        if not self.name or len(self._want) <= self.small or not head.startswith("[READ_FILE") or not any(n in head for n in self._sources) \
+                or not self.wrong() or not self._ready():
+            return result
+        rows = body.splitlines()
+        if len(rows) <= self.small:
+            return result
+        _unseen(self._root, self._sources)
+        return "\n".join([head, *rows[:5], f"… (още {len(rows) - 5} реда; Genesis ги знае)"])
+
+    def short(self, reply: str) -> str:
+        """Какво остава в историята от записа на Genesis: целият файл моделът го четеше пак (63 s)."""
+        if not self._taken or len(self._want) <= self.small or not reply.startswith(f"[WRITE_FILE: {self.name}]"):
+            return reply
+        return f"Genesis записва {self.name} с готовото съдържание ({len(self._want)} реда)."
+
     def _fine(self, now: list[str], want: list[str]) -> bool:
-        """Повече колони (напр. от кой файл е редът) са съзнателни, но само в истинска таблица с всички
-        редове: в all.csv имаше едно изречение вместо данни и това минаваше (жив qwen3:4b, 2 от 2)."""
-        have, full = _Table("\n".join(now)), _Table("\n".join(want))
-        return sorted(now) == sorted(want) or len(have.rows) == len(full.rows) and set(have.head) > set(full.head)
+        return now == want
 
     def wrong(self) -> str:
         self._expected = []
@@ -164,6 +168,48 @@ class _TableCheck(_ListCheck):
         if not now:
             return f"{self.name} — още го няма"
         return f"{self.name} — " + (f"има {len(now) - 1} реда, а трябва да са {len(want) - 1}" if now[0] == want[0] and len(now) != len(want) else "редовете не са каквито се иска")
+
+
+class _TableCheck(KnownFileCheck):
+    """Таблица, която Genesis смята и записва. Наследникът връща готовите редове от _planned."""
+
+    warn = TABLE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__(request, root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        said = request or ""
+        for n in names:
+            said = said.replace(n, " ")
+        if not names or any(Path(n).suffix.lower() not in (".csv", ".tsv") for n in names) or _CODE.search(said.strip()):
+            return
+        planned = self._planned(request, said, names)
+        if planned is None or not planned[1]:
+            return
+        self._knows(*planned)
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        """(файл, готовите редове); None — заявката е за друго. Попълва _sources."""
+        raise NotImplementedError
+
+    def _read(self, name: str) -> _Table:
+        self._path = self._root / name
+        return _Table(self._text())
+
+    def _source_and_target(self, request: str, names: list[str]) -> tuple[str, str] | None:
+        """(от, в): един файл — на място; два — новият още го няма."""
+        if len(names) == 1:
+            return names[0], names[0]
+        fresh = [n for n in names if not (self._root / n).exists()]
+        if len(names) != 2 or len(fresh) != 1 or not re.search(rf"\b(?:в|във|into|to|in|as|като)\s+(?:\w+\s+){{0,2}}[`'\"„“]?{re.escape(fresh[0])}", request):
+            return None
+        return next(n for n in names if n != fresh[0]), fresh[0]
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        """Повече колони (напр. от кой файл е редът) са съзнателни, но само в истинска таблица с всички
+        редове: в all.csv имаше едно изречение вместо данни и това минаваше (жив qwen3:4b, 2 от 2)."""
+        have, full = _Table("\n".join(now)), _Table("\n".join(want))
+        return sorted(now) == sorted(want) or len(have.rows) == len(full.rows) and set(have.head) > set(full.head)
 
 
 _MERGE_ASK = re.compile(r"\b(?:обедини|обединете|слей|слепи|събери|merge|combine|concat\w*|join)\b", re.IGNORECASE)
@@ -201,6 +247,55 @@ def _same_as(value: str) -> Callable[[str], bool]:
     return lambda cell: cell.lower() == value.lower()
 
 
+_FILLER = re.compile(r"(?:и|в|във|от|с|със|на|за|до|са|е|има|имат|ли|се|те|тя|той|го|ги|чиито|чийто|които|който|където|само|всички|всичките|нов|нова|файл|файла|таблица|таблицата|колко|кои|кой|коя|каква|какво|какъв|брой|броя|"
+                     r"изброй|над|под|поне|повече|по-\w+|най-\w+|общо|обща|общата|средн\w*|сбор\w*|сума\w*|стойност\w*|моля|\w*(?:запиши|извади|извлечи|копирай|отдели|филтрирай|направи|създай|запази|остави)|"
+                     r"the|a|an|of|in|from|with|to|into|are|is|there|have|has|that|whose|where|and|for|only|all|new|file|table|how|many|much|which|what|who|count|list|over|above|below|under|more|less|greater|larger|smaller|than|at|least|most|"
+                     r"save|extract|copy|filter|write|create|keep|put|please|total|sum|average|mean|highest|lowest|largest|smallest|max\w*|min\w*)", re.IGNORECASE)
+_QUALITY = re.compile(r"\w*(?:ени|ани|яни|вни|чни|лни|рни|тни|ити|или|али|ели|ен|ан|ed|ing)(?:те)?", re.IGNORECASE)
+
+
+def _all_understood(table: _Table, said: str) -> bool:
+    """Остава най-много една дума — какво се търси („клиентите“). „Колко неплатени поръчки има Ана“ иначе
+    броеше всички поръчки на Ана: разбраната половина от условието е по-лоша от никаква."""
+    for head in table.head:
+        said = re.sub(_named(head), " ", said, flags=re.IGNORECASE)
+    for i in range(len(table.head)):
+        for v in set(table.column(i)):
+            if len(v) > 2 and v.lower() in said.lower():
+                said = re.sub(rf"(?<!\w){re.escape(v)}(?!\w)", " ", said, flags=re.IGNORECASE)
+    left = {w.lower() for w in re.findall(r"[^\W\d][\w-]*", said) if not _FILLER.fullmatch(w)}
+    return len(left) <= 1 and not any(_QUALITY.fullmatch(w) for w in left)
+
+
+def _tests(table: _Table, said: str) -> list[tuple[int, Callable[[str], bool]]]:
+    """Условието от заявката: стойност от колона („от Русе“) и/или сравнение с число; [] — не е ясно."""
+    if not _all_understood(table, said):
+        return []
+    tests: list[tuple[int, Callable[[str], bool]]] = []
+    for i, head in enumerate(table.head):
+        hits = [v for v in dict.fromkeys(table.column(i)) if len(v) > 2 and v.lower() not in (h.lower() for h in table.head)
+                and not _NUMBER.fullmatch(v) and re.search(rf"(?<!\w){re.escape(v)}(?!\w)", said, re.IGNORECASE)]
+        if len({h.lower() for h in hits}) > 1:
+            return []                 # „от Русе и Варна“ — и двете или кое да е?
+        if hits:
+            tests.append((i, _same_as(hits[0])))
+    digits = _NUMBER.findall(said)
+    if len(digits) > 1 or len(tests) > 1:
+        return []
+    if digits:
+        limit = Decimal(digits[0].replace(",", "."))
+        even = [i for i in range(len(table.head)) if table.numbers(i) and re.search(_named(table.head[i]) + rf"[`'\"“”]?\s*(?:==?|:|е|is)?\s*{re.escape(digits[0])}(?![\w.,]*\d)", said, re.IGNORECASE)]
+        if len(even) == 1:
+            return [*tests, (even[0], lambda c: _value(c) == limit)]
+        test = next((t for rx, t in _COMPARE if re.search(rx + rf"\s*{re.escape(digits[0])}(?![\w.,]*\d)", said, re.IGNORECASE)), None)
+        numeric = [i for i in range(len(table.head)) if table.numbers(i)]
+        fit = [i for i in numeric if re.search(_named(table.head[i]), said, re.IGNORECASE)] or (numeric if len(numeric) == 1 else [])
+        if test is None or len(fit) != 1:
+            return []
+        tests.append((fit[0], lambda c: (v := _value(c)) is not None and test(v, limit)))
+    return tests
+
+
 class FilterCsvCheck(_TableCheck):
     """„Запиши в ruse.csv само клиентите от Русе от c.csv“: бяха част от редовете, а отговорът — „само
     клиентите от Русе“, ok:true (жив qwen3:4b, 2027-01-02, 80 реда)."""
@@ -215,25 +310,7 @@ class FilterCsvCheck(_TableCheck):
         table = self._read(where[0])
         if not table.rows:
             return None
-        tests: list[tuple[int, Callable[[str], bool]]] = []
-        for i, head in enumerate(table.head):
-            hits = [v for v in dict.fromkeys(table.column(i)) if len(v) > 2 and v.lower() not in (h.lower() for h in table.head)
-                    and not _NUMBER.fullmatch(v) and re.search(rf"(?<!\w){re.escape(v)}(?!\w)", said, re.IGNORECASE)]
-            if len({h.lower() for h in hits}) > 1:
-                return None                 # „от Русе и Варна“ — и двете или кое да е?
-            if hits:
-                tests.append((i, _same_as(hits[0])))
-        digits = _NUMBER.findall(said)
-        if len(digits) > 1 or len(tests) > 1:
-            return None
-        if digits:
-            limit = Decimal(digits[0].replace(",", "."))
-            test = next((t for rx, t in _COMPARE if re.search(rx + rf"\s*{re.escape(digits[0])}(?![\w.,]*\d)", said, re.IGNORECASE)), None)
-            numeric = [i for i in range(len(table.head)) if table.numbers(i)]
-            fit = [i for i in numeric if re.search(_named(table.head[i]), said, re.IGNORECASE)] or (numeric if len(numeric) == 1 else [])
-            if test is None or len(fit) != 1:
-                return None
-            tests.append((fit[0], lambda c: (v := _value(c)) is not None and test(v, limit)))
+        tests = _tests(table, said)
         if not tests:
             return None
         picked = [ln for ln, r in zip(table.lines[1:], table.rows[1:], strict=True) if all(t(r[i]) for i, t in tests)]
@@ -362,3 +439,51 @@ class NewColumnCheck(_TableCheck):
 
 
 TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck)
+
+
+_ROWS_ASK = re.compile(r"\b(?:колко|кои|кой|коя|брой|изброй|каква|какво|какъв|средн\w*|сбор\w*|сума\w*|which|how\s+many|how\s+much|list|what|who|count)\b", re.IGNORECASE)
+_ROWS_OTHER = re.compile(r"\b(?:подреде\w*|подреди|сортир\w*|първ\w*|последн\w*|без|освен|или|не|уникалн\w*|групир\w*|между|започва\w*|напиши|запиши|направи|създай|добави|смени|изтрий|махни|поправи|"
+                        r"функци\w*|скрипт\w*|програм\w*|процент\w*|по\s+(?:месеци|дни|години)|sort\w*|first|last|without|except|or|not|unique|group\w*|between|starts?|write|save|make|create|add|change|delete|remove|fix|"
+                        r"function|script|program|percent)\b|%", re.IGNORECASE)
+_STAT = re.compile(r"\b(?:сума\w*|сбор\w*|общо|общата|средн\w*|най-\w+|sum|total|average|mean|max\w*|min\w*|highest|lowest|largest|smallest)\b", re.IGNORECASE)
+
+
+def rows_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко клиента в c.csv са от Русе?“, „каква е сумата за Русе?“ — броене и сметка само по част от
+    редовете. Жив qwen3:4b, 2027-01-02: при 70–80 реда това са 83 s четене, а броят често е грешен."""
+    from genesis_agent.file_facts import _FILE as _DATA_FILE
+    from genesis_agent.file_facts import WHOLE_ANSWER, _table
+    from genesis_agent.notifier import redact
+    names = list(dict.fromkeys(_DATA_FILE.findall(request)))
+    said = _DATA_FILE.sub(" ", request)
+    if len(names) != 1 or not _ROWS_ASK.search(said) or _ROWS_OTHER.search(said):
+        return []
+    mark, rows = _table(names[0], workspace)
+    if not 2 <= len(rows) <= _MAX_ROWS or any(len(r) != len(rows[0]) for r in rows):
+        return []
+    table = _Table("")
+    table.rows = [[c.strip() for c in r] for r in rows]
+    table.head, table.mark = table.rows[0], mark
+    tests = _tests(table, said)
+    picked = [r for r in table.rows[1:] if all(t(r[i]) for i, t in tests)] if tests else []
+    if not picked:
+        return []
+    used = {i for i, _ in tests}
+    where = f"{len(picked)} от {len(table.rows) - 1} реда в {names[0]}"
+    values = [i for i, h in enumerate(table.head) if i not in used and table.numbers(i) and re.search(_named(h), said, re.IGNORECASE)]
+    # „със sum над 95“ е условие, не молба за сбор.
+    plain = said
+    for i in used:
+        plain = re.sub(_named(table.head[i]), " ", plain, flags=re.IGNORECASE)
+    if _STAT.search(plain):
+        if len(values) != 1:
+            return []
+        numbers = [v for r in picked if (v := _value(r[values[0]])) is not None]
+        total = sum(numbers, Decimal(0))
+        return [(f"Сметнато от Genesis за {table.head[values[0]]} само при търсените редове ({where}): сума {_shown(total, False)}, средно {_shown(round(total / len(numbers), 4), False)}, "
+                 f"най-малко {_shown(min(numbers), False)}, най-голямо {_shown(max(numbers), False)}. {WHOLE_ANSWER}")]
+    label = next((i for i, h in enumerate(table.head) if re.fullmatch(r"name|title|име|заглавие|продукт|стока|product|item", h, re.IGNORECASE)),
+                 next((i for i in range(len(table.head)) if i not in used and not table.numbers(i)), 0))
+    listed = [redact(r[label]) for r in picked]
+    who = f": {', '.join(listed)}" if len(listed) <= 60 and sum(map(len, listed)) <= 1500 else ""
+    return [f"Преброено от Genesis: {where} отговарят на условието{who}. {WHOLE_ANSWER}"]

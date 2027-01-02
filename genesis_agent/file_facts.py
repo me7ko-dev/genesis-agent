@@ -8,6 +8,7 @@ import ast
 import csv
 import difflib
 import io
+import json
 import os
 import re
 from decimal import Decimal, InvalidOperation
@@ -27,7 +28,7 @@ _EDGE = re.compile(r"\b(?:(?P<low>най-(?:малк|ниск|евтин|сла�
                    r"|най-(?:голям|висок|скъп|добр|стар|много)\w*|максимал\w*|max(?:imum)?|highest|largest|biggest|most)\b", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(?:подреди|сортирай|нареди|sort|order|напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
-_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
+_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv|json)\b", re.IGNORECASE)
 
 _SPLIT = re.compile(r"\b(?:раздели|разбий|split)\b", re.IGNORECASE)
 _NO_HEADER = re.compile(r"\b(?:без|no|without)\b[^.\n]{0,20}(?:заглав\w+|header)", re.IGNORECASE)
@@ -45,6 +46,19 @@ def _shown(value: Decimal) -> str:
     return f"{value:f}".rstrip("0").rstrip(".") if "." in f"{value:f}" else f"{value:f}"
 
 
+def _json_rows(text: str) -> list[list[str]]:
+    """Списък от еднакви плоски обекти като таблица; друго — празно."""
+    try:
+        data = json.loads(text, parse_int=str, parse_float=str)
+    except RecursionError:
+        return []
+    if not isinstance(data, list) or not data or not all(isinstance(d, dict) and list(d) == list(data[0]) for d in data):
+        return []
+    if not all(v is None or isinstance(v, (str, bool)) for d in data for v in d.values()):
+        return []
+    return [list(data[0]), *(["" if v is None else str(v) for v in d.values()] for d in data)]
+
+
 def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
     """(разделител, редове) на таблица в проекта; без редове — няма такава или не се чете."""
     from genesis_agent import sandbox
@@ -54,6 +68,8 @@ def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
                 or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
             return "", []
         text = path.read_text(encoding="utf-8-sig")
+        if path.suffix.lower() == ".json":
+            return ",", _json_rows(text)
         head = text.split("\n", 1)[0]
         mark = max((",", ";", "\t"), key=head.count)                # Excel на български пише с „;“ и 12,50
         return mark, [r for r in csv.reader(io.StringIO(text), delimiter=mark) if any(c.strip() for c in r)]
@@ -64,7 +80,7 @@ def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
 def header_hint(request: str, workspace: Path) -> list[str]:
     """Жив qwen3:4b, 2027-01-01: „раздели people.csv по град“ → два файла без `name,city`."""
     names = list(dict.fromkeys(_FILE.findall(request)))
-    here = [n for n in names if (workspace / n).is_file()]
+    here = [n for n in names if (workspace / n).is_file() and not n.lower().endswith(".json")]
     if len(here) != 1 or not (_SPLIT.search(request) or len(names) > 1) or _NO_HEADER.search(request):
         return []
     mark, rows = _table(here[0], workspace)
@@ -103,6 +119,33 @@ def _groups(asked: str, mark: str, rows: list[list[str]]) -> tuple[str, list[str
 _HOW_MANY = {"два": 2, "двама": 2, "двата": 2, "двете": 2, "двамата": 2, "три": 3, "трима": 3, "трите": 3, "тримата": 3, "четири": 4, "четирите": 4, "четиримата": 4, "пет": 5, "петте": 5,
              "петимата": 5, "десет": 10, "десетте": 10, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
 _TOP = re.compile(r"(?<![\w.,])(?:(?P<n>\d{1,2})(?:-?т[ео])?|(?P<w>" + "|".join(sorted(_HOW_MANY, key=len, reverse=True)) + r"))(?![\w.,]*\d)\s+(?!(?:реда?|rows?|lines?)\b)", re.IGNORECASE)
+
+
+_TIMES = r"[`'\"“”]?\s*(?:\*|×|x|х|по|times)\s*[`'\"„“]?"
+
+
+def product_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко струват общо всички стоки в items.json (price * stock)?“ — 70 събираеми наум, над 200 s
+    (жив qwen3:4b, 2027-01-02)."""
+    names = list(dict.fromkeys(_FILE.findall(request)))
+    asked = _FILE.sub(" ", request)
+    if len(names) != 1 or not _STAT.search(asked) or _CHANGE.search(asked):
+        return []
+    mark, rows = _table(names[0], workspace)
+    if len(rows) < 2 or any(len(r) != len(rows[0]) for r in rows):
+        return []
+    heads = [h.strip() for h in rows[0]]
+    for i, a in enumerate(heads):
+        for j, b in enumerate(heads):
+            found = re.search(rf"(?<!\w){re.escape(a)}{_TIMES}{re.escape(b)}(?!\w)", asked, re.IGNORECASE) if a and b and i != j else None
+            if not found or _PART.search(asked[:found.start()] + " " + asked[found.end():]):
+                continue
+            first, second = ([_number(r[k], mark == ";") for r in rows[1:]] for k in (i, j))
+            parts = [x * y for x, y in zip(first, second, strict=True) if x is not None and y is not None]
+            if len(parts) != len(rows) - 1:
+                return []
+            return [(f"Сметнато от Genesis в {names[0]} ({len(parts)} реда): сборът на {a} * {b} е: {_shown(sum(parts, Decimal(0)))}. {WHOLE_ANSWER}")]
+    return []
 
 
 def column_hint(request: str, workspace: Path) -> list[str]:
@@ -474,5 +517,9 @@ def missing_numbers(hint: str, reply: str) -> str:
         return ""
     told = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", reply)
     wanted = re.findall(r": (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
+    # Изброил е и 17-те стоки, без да каже „17“: това е отговорът на „кои“ (жив qwen3:4b, 2027-01-02).
+    listed = fact[0].partition("отговарят на условието: ")[2].rstrip(". ").split(", ")
+    if listed != [""] and all(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", reply) for name in listed):
+        return ""
     lost = [n for n in wanted if not re.search(rf"(?<![\d.,]){re.escape(n).replace(chr(92) + '.', '[.,]')}(?![\d]|[.,]\d)", told)]
     return fact[0] if lost else ""
