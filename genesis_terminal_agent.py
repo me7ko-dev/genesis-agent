@@ -2064,6 +2064,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     if genesis_skills:
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
         genesis_skills.ASKED_ABOUT = user_input or ""
+        genesis_skills.CHANGED_NOW.clear()
     _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
@@ -2363,6 +2364,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     messages.append({"role": "system", "content": _test_edit.note()})
                     with ui.thinking("Сверявам теста…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if not _planning and (_shown := _run_check.shown()):
+                    ui.warn("Сравнявам новата функция със старата.")
+                    response = _shown
                     continue
                 if _run_check.due() and not _planning:
                     ui.warn("Написа код — казвам му да го пробва и извън примерите.")

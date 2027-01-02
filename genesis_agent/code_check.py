@@ -106,6 +106,14 @@ def _only_settings(path: Path) -> bool:
     return bool(tree.body)
 
 
+# „Направи я бърза“, „опрости“: новата функция трябва да връща същото като старата.
+_SAME_ASK = re.compile(r"\b(?:бърз[аои]?|по-бърз\w*|бързо|ускори\w*|забърз\w*|оптимизира\w*|опрости\w*|рефакторира\w*|по-кратк\w*|съкрати|"
+                       r"faster|fast|speed\s+up|optimi[sz]e|simplify|refactor|shorten)\b", re.IGNORECASE)
+_NUMBER_ARGS = frozenset({"n", "num", "number", "k", "count", "limit"})
+_LIST_ARGS = frozenset({"items", "lst", "xs", "nums", "numbers", "arr", "array", "values", "data", "seq"})
+_TEXT_ARGS = frozenset({"s", "text", "word", "string", "txt"})
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
@@ -122,6 +130,50 @@ class RunCheck:
         self._nudged = False
         self._literals = literals(task)
         self._options = OPTION_RE.findall(task or "")
+        self._same, self._same_file = self._same_command(task or ""), ""
+        if self._same:
+            self._same_file = re.search(r"import (\w+);", self._same)[1] + ".py"  # type: ignore[index]
+        self._compared = self._broke = False
+        self._same_due = False
+        self._same_told = 0                 # най-много три пъти: иначе ходът може да не свърши
+
+    def _same_command(self, task: str) -> str:
+        """Команда, която сравнява старата функция (от преди хода) с новата.
+
+        Жив qwen3:4b, 2027-01-02, „fib(35) е много бавна, направи я бърза“: бързата връщаше
+        fib(34), а отговорът беше „бързо и точно, 5702887“. Само функция с един познат аргумент."""
+        names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[A-Za-z_]\w*\.py\b", task)))
+        if self._root is None or len(names) != 1 or not _SAME_ASK.search(task):
+            return ""
+        try:
+            source = (self._root / names[0]).read_text(encoding="utf-8")
+            tree = ast.parse(source)
+        except (OSError, SyntaxError, ValueError, RecursionError):
+            return ""
+        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and re.search(rf"\b{n.name}\b", task.replace(names[0], " "))]
+        if len(funcs) != 1 or funcs[0].decorator_list:
+            return ""
+        f, a = funcs[0], funcs[0].args
+        code = ast.unparse(f)
+        plain = [x.arg for x in [*a.posonlyargs, *a.args]]
+        # Кодът отива в кавички на команден ред: каквото bash или cmd.exe биха сменили — без сравнение.
+        if len(plain) != 1 or a.vararg or a.kwarg or a.kwonlyargs or len(code) > 1500 or re.search(r"[\"$`\\]|[^\x00-\x7f]", code) \
+                or (os.name == "nt" and "%" in code) \
+                or re.search(r"\b(?:print|input|open|random|time|global|yield)\b", code):
+            return ""
+        arg = plain[0].lower()
+        if re.search(rf"\b{f.name}\(\d+\)", task) or arg in _NUMBER_ARGS:
+            given, x = "range(1, 12)", "x"
+        elif arg in _LIST_ARGS:
+            given, x = "([1], [3, 1, 2, 3], [5, 5, 5], [2, -1, 0, 7, 2])", "list(x)"
+        elif arg in _TEXT_ARGS:
+            given, x = "('a', 'abba', 'Hello world', 'aab b')", "x"
+        else:
+            return ""
+        mod = names[0][:-3]
+        return (f'[RUN_CMD: {PYTHON} -c "import {mod}; ns = dict(vars({mod})); exec({code!r}, ns); old = ns[\'{f.name}\']; '
+                f"print(*[f'{{x}}: expected {{old({x})!r}}, got {{{mod}.{f.name}({x})!r}}' for x in {given} if old({x}) != {mod}.{f.name}({x})] "
+                "or ['same'], sep='\\n')\"]")
 
     def _tests_command(self) -> str:
         """Готовата команда за тестовете до записания код (жив qwen3:4b,
@@ -199,7 +251,8 @@ class RunCheck:
             if path.suffix.lower() == ".py":
                 self._written[path.name] = path
                 self._unrun.add(path.name)
-                self._ran_ok = False
+                self._ran_ok = self._compared = False
+                self._same_due = True       # поправената се сравнява пак
         # Пуснат = командата е тръгнала (заглавието завършва с „(rc=“;
         # отказаната от sandbox-а няма rc) и наистина пуска код (bug fix,
         # 2026-10-11). Измерено: `python -m pip install requests` и
@@ -212,8 +265,32 @@ class RunCheck:
                 and _runs_python(command)):
             self._unrun.clear()
             self._ran_ok = head[1].startswith("0)")
+            # Паднала в самия файл — зелена проба на друго място не я отменя.
+            self._broke = not self._ran_ok and any(n in head[1] for n in self._written)
+        elif (not self._ran_ok and not self._broke and _RUN.match(result) and started and _runs_python(command)
+              and head[1].startswith("0)") and any(re.search(rf"\b{re.escape(Path(n).stem)}\b", command) for n in self._written)):
+            # Първата команда падна заради себе си (липсващ import), втората мина: примерът Е
+            # пробван. Броеше се само първата и пак го питахме — още 120 s (жив qwen3:4b, 2027-01-02).
+            self._ran_ok = True
+        if started and "old = ns[" in command:
+            self._compared = True
+
+    def _differs(self) -> bool:
+        """Още не е сравнена със старата."""
+        return bool(self._same) and self._same_file in self._written and not self._compared and self._same_due and self._same_told < 3
+
+    def shown(self) -> str:
+        """Готовото сравнение, за да го пусне ходът: малкият модел я преписваше 28–57 s
+        (жив qwen3:4b, 2027-01-02). Минава през същата защита като негова команда."""
+        if not self._brief or not self._differs():
+            return ""
+        self._same_told += 1
+        self._same_due = False
+        return self._same
 
     def due(self) -> bool:
+        if self._differs():
+            return True
         if self._brief and self._ran_ok and not self._missing_literals():
             return False
         # `TIMEOUT = 60` в cfg.py: пускането не печата нищо, а струваше 20–37 s на ход
@@ -238,6 +315,11 @@ class RunCheck:
     def note(self) -> str:
         if not self.due():
             return ""
+        if self._differs():
+            self._same_told += 1
+            self._same_due = False
+            return ("[проверка на кода] Новата функция трябва да връща същото като старата. Сравни ги СЕГА — точно тази команда, без обяснения:\n"
+                    f"{self._same}\n„same“ значи, че са еднакви; при разлика поправи новата.")
         self._nudged = True
         words = self._missing_literals()
         if self._unrun:

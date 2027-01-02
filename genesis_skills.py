@@ -82,6 +82,7 @@ from genesis_agent.tool_schemas import (
     whole_definition,
     whole_file,
     whole_in_new,
+    without_old_copy,
 )
 
 log = logging.getLogger("genesis.skills")
@@ -989,7 +990,9 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
         # Старата таблица, пратена пак, получаваше само „✓“ и ходът свършваше с
         # „размених колоните“ (жив qwen3:4b, 2027-01-01).
         if path.is_file() and path.read_bytes().rstrip() == data.rstrip():
-            enc_note += " — СЪЩОТО съдържание като преди, нищо не е сменено"
+            enc_note += " — СЪЩОТО съдържание като преди, нищо не е сменено" + _changed_before(path)
+        else:
+            CHANGED_NOW.add(path.resolve())
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     except OSError as e:
@@ -1193,6 +1196,7 @@ def _tool_edit_file(path_arg: str, old: str, new: str, replace_all: bool = False
     # се отказваше като „променен след четенето“ (2026-10-22).
     if counts_as_seen:
         _mark_seen(path)
+    CHANGED_NOW.add(path.resolve())
     _log_episode(f"EDIT_FILE {path}", res.detail, ["tool", "edit_file"])
     # Диффът се връща на модела нарочно: така следващият рунд вижда какво РЕАЛНО
     # се е променило, вместо да разчита на спомена си какво е искал да промени.
@@ -2304,6 +2308,14 @@ def _without_markdown_breaks(text: str, path: str) -> str:
 # да премисля 100 s (жив qwen3:4b, 2027-01-01, „махни повтарящите се имена“).
 REMOVAL_ASKED = False
 ASKED_ABOUT = ""        # заявката на хода
+CHANGED_NOW: set[Path] = set()      # файловете, сменени в този ход
+
+
+def _changed_before(path: Path) -> str:
+    """Към „същото е“: промяната я има, направена е по-рано в хода. Жив qwen3:4b, 2027-01-02:
+    след вярна редакция прати и целия файл, прочете „нищо не е сменено“ като грешка и я обяснява 102 s."""
+    return (" СЕГА, защото промяната ти отпреди малко е записана и файлът вече е точно такъв. Това не е грешка: "
+            "ако заявката е изпълнена, не го пращай пак, а отговори; иначе прати само липсващото") if path.resolve() in CHANGED_NOW else ""
 
 
 def _without_asked(path: Path, old: str, new: str) -> str:
@@ -2339,10 +2351,13 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
         return None
     if body.strip() == source.strip():
         # „Няма какво да се променя“ малкият модел четеше като „готово“ (2027-01-01, 5 заявки).
+        if before := _changed_before(file):
+            return f"Точно това вече е във файла — нищо не е сменено{before}."
         return (f"Точно това вече е във файла — нищо не е сменено. Ако заявката още не е изпълнена, прати "
                 f"[WRITE_FILE: {path.strip()}] с редовете, както трябва да станат, и [END_WRITE].")
     # Целият файл презаписва — само ако е прочетен, като при WRITE_FILE.
     seen = not _unseen_reason(file)
+    body = without_old_copy(body, source) if python else body
     whole = same_outline(body, source) if python and seen else None
     whole = whole or (whole_definition(body, source) if python else None)
     if not whole and suffix in (".css", ".scss", ".less"):
