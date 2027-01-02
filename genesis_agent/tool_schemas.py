@@ -1082,6 +1082,15 @@ def _parses(text: str, json_file: bool, python: bool) -> bool:
     return True
 
 
+def _same_keys(new: object, old: object) -> bool:
+    """Същите ключове и видове стойности навсякъде: сменени са само стойностите."""
+    if isinstance(old, dict):
+        return isinstance(new, dict) and new.keys() == old.keys() and all(_same_keys(new[k], old[k]) for k in old)
+    if isinstance(old, list):
+        return isinstance(new, list) and len(new) == len(old) and all(map(_same_keys, new, old))
+    return type(new) is type(old) or {type(new), type(old)} == {int, float}
+
+
 def whole_file(body: str, source: str, *, json_file: bool = False, python: bool = False,
                table: bool = False) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи целия нов файл без разделител (жив
@@ -1104,6 +1113,14 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
         return source, new + ("\n" if source.endswith("\n") else "")
     if python and _whole_after_move(new, source):
         return source, new + ("\n" if source.endswith("\n") else "")
+    # „Преведи стойностите в msg.json“: сменен е всеки ред, ключовете — не (жив qwen3:4b,
+    # 2027-01-02: верният файл беше отказан три пъти и ходът спря).
+    if json_file:
+        try:
+            if _same_keys(json.loads(new), json.loads(source)):
+                return source, new + ("\n" if source.endswith("\n") else "")
+        except (ValueError, RecursionError):
+            pass
     was = [ln.strip() for ln in source.split("\n") if ln.strip()]
     now = [ln.strip() for ln in new.split("\n") if ln.strip()]
     # Файл от един ред: сменен път в `print(open('report.txt').read())`, отказан два пъти (същият ден).
