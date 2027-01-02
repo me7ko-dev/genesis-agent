@@ -76,6 +76,7 @@ class _TableCheck(_ListCheck):
     def __init__(self, request: str, root: Path) -> None:
         super().__init__("", root)
         self._root, self._want, self._sources = root, list[str](), list[str]()
+        self._stamp: tuple[int, int] | None = None
         names = list(dict.fromkeys(_FILE.findall(request or "")))
         said = request or ""
         for n in names:
@@ -87,6 +88,8 @@ class _TableCheck(_ListCheck):
             return
         target, self._want = planned
         self._path, self.name, self._from = root / target, target, self._sources[0]
+        import genesis_skills
+        self._stamp = genesis_skills._file_stamp(self._path.resolve()) if self._path.exists() else None
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         """(файл, готовите редове); None — заявката е за друго. Попълва _sources."""
@@ -113,6 +116,19 @@ class _TableCheck(_ListCheck):
 
     def _ready(self, limit: int = _READY_LINES) -> str:
         return super()._ready(_MAX_ROWS) if self._expected else ""
+
+    def shown(self, reply: str) -> str:
+        """Моделът, който послуша „не чети“, не е виждал файла и записът му се отказваше. Genesis го е
+        прочел, за да сметне редовете: видян е, но такъв, какъвто беше тогава — сменен ли е, отказът остава."""
+        import genesis_skills
+        path = self._path.resolve() if self.name else self._root
+        same = bool(self._stamp) and genesis_skills._file_stamp(path) == self._stamp
+        if self._stamp and not same and path not in genesis_skills.CHANGED_NOW:
+            return ""                       # сменен отвън след заявката: сметнатото е от старите редове
+        written = super().shown(reply)
+        if written and same:
+            genesis_skills._mark_seen(path, self._stamp)
+        return written
 
     def note(self) -> str:
         """Без самата таблица, когато е дълга: 5000 реда в напомнянето са цял контекст."""

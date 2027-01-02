@@ -137,7 +137,7 @@ def test_quoted_cells_with_new_lines_are_left_alone(ws):
     assert not SortCsvCheck("Подреди c.csv по sum", ws).wrong()
 
 
-def test_the_model_is_not_told_to_read_and_not_to_read(ws, monkeypatch, capsys):
+def _turn(monkeypatch, capsys, request: str, reply) -> tuple[int, dict, list[str]]:
     import genesis_terminal_agent as gta
     from genesis_agent import headless
     monkeypatch.setenv("GENESIS_LOCAL_ONLY", "1")
@@ -145,12 +145,45 @@ def test_the_model_is_not_told_to_read_and_not_to_read(ws, monkeypatch, capsys):
 
     def ask(messages, tools=None):
         asked.append(str(messages[-1]["content"]))
-        return "В ruse.csv ще са клиентите от Русе.", None
+        return reply(), None
     monkeypatch.setattr(gta, "ask_genesis", ask)
-    rc = headless.run(["Запиши в ruse.csv само клиентите от Русе от c.csv", "--output-format", "json"])
-    out = json.loads(capsys.readouterr().out.splitlines()[-1])
+    rc = headless.run([request, "--output-format", "json"])
+    return rc, json.loads(capsys.readouterr().out.splitlines()[-1]), asked
+
+
+def test_the_model_is_not_told_to_read_and_not_to_read(ws, monkeypatch, capsys):
+    rc, out, asked = _turn(monkeypatch, capsys, "Запиши в ruse.csv само клиентите от Русе от c.csv", lambda: "В ruse.csv ще са клиентите от Русе.")
     assert rc == 0 and out["ok"] and len(read(ws, "ruse.csv")) == 27, out["warnings"]
     assert "Не чети" in asked[0] and "Първо прочети" not in asked[0]
+
+
+@pytest.mark.parametrize("ask, line", [("Подреди c.csv по sum, от най-голямо към най-малко", "Клиент30,Русе,100"), ("Добави в c.csv колона vat, която е 20% от sum", "Клиент1,Варна,37,7.4")])
+def test_the_model_that_does_not_read_is_enough(ws, monkeypatch, capsys, ask, line):
+    """Послуша „не чети“ → „не си го чел в тази сесия“ и таблицата оставаше същата (2027-01-02)."""
+    rc, out, _ = _turn(monkeypatch, capsys, ask, lambda: "В c.csv ще са всички редове.")
+    assert rc == 0 and out["ok"] and read(ws, "c.csv")[1] == line, out["warnings"]
+
+
+def test_a_file_read_before_it_was_changed(ws, monkeypatch, capsys):
+    gs.parse_and_execute_tools("[READ_FILE: c.csv]")
+    (ws / "c.csv").write_text("\n".join([HEAD, *ROWS, "Нов,Русе,7"]), encoding="utf-8")
+    rc, out, _ = _turn(monkeypatch, capsys, "Подреди c.csv по sum", lambda: "В c.csv ще са всички редове.")
+    assert rc == 0 and out["ok"] and "Нов,Русе,7" in read(ws, "c.csv") and read(ws, "c.csv")[-1] == "Клиент30,Русе,100", out["warnings"]
+
+
+@pytest.mark.parametrize("says", ["В c.csv ще са всички редове.", "[READ_FILE: c.csv]"])
+def test_a_file_changed_meanwhile_is_not_overwritten(ws, monkeypatch, capsys, says):
+    other = "\n".join([HEAD, *ROWS, "Нов,Русе,7"])
+
+    def reply() -> str:
+        (ws / "c.csv").write_text(other, encoding="utf-8")
+        if says.startswith("["):
+            said, says_next[0] = says_next[0], "В c.csv ще са всички редове."
+            return said
+        return says
+    says_next = [says]
+    rc, out, _ = _turn(monkeypatch, capsys, "Подреди c.csv по sum", reply)
+    assert rc == 1 and not out["ok"] and read(ws, "c.csv") == other.splitlines()
 
 
 LOG = "".join(f"2027-01-02 {10 + i % 3}:{i % 60:02d}:00 {['INFO', 'ERROR', 'INFO', 'WARN'][i % 4]} модул{i % 5} съобщение {i % 2}\n" for i in range(150))
