@@ -47,10 +47,11 @@ SLOW_WARNING = "⚠ Функцията още е бавна"
 MENU_WARNING = "⚠ Връзката не е в менюто на всички страници"
 IGNORE_WARNING = "⚠ .gitignore не е какъвто се иска"
 PERCENT_WARNING = "⚠ Сметката с процентите не е вярна"
+REQUIRED_WARNING = "⚠ Полетата не са задължителни"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING, IGNORE_WARNING, PERCENT_WARNING, REQUIRED_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1930,7 +1931,39 @@ class PercentCheck(_ListCheck):
         return f"{self.name} — {self._field} трябва да стане: {', '.join(pairs[:12])}" + (", …" if len(pairs) > 12 else "")
 
 
+_MUST_FILL = re.compile(r"\b(?:задължителн\w*|required|mandatory)\b", re.IGNORECASE)
+_NOVALIDATE = re.compile(r"(<form\b[^>]*?)\s+novalidate(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'))?(?=[\s>/])", re.IGNORECASE)
+
+
+class RequiredCheck(_ListCheck):
+    """„Всички полета да са задължителни“. Жив qwen3:4b, 2027-01-02: `required` на трите полета и
+    `<form … novalidate>`, което го изключва — празната форма се изпраща, а отговорът беше „задължителни са“."""
+
+    warn = REQUIRED_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        pages = [f for f in dict.fromkeys(_FILE.findall(request or "")) if f.lower().endswith((".html", ".htm"))]
+        if len(pages) == 1 and _MUST_FILL.search(request) and "novalidate" not in request.lower():
+            self._path, self.name = root / pages[0], pages[0]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 300)) if self._expected else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        # Страница със скрипт може сама да проверява полетата — там novalidate е нарочно.
+        if not _NOVALIDATE.search(text) or not re.search(r"\brequired\b", text) or re.search(r"<script\b", text, re.IGNORECASE):
+            return ""
+        self._expected = _NOVALIDATE.sub(r"\1", text).splitlines()
+        return f"{self.name} — novalidate във <form> изключва required: празната форма пак се изпраща"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck, IgnoreCheck, PercentCheck, RequiredCheck)
