@@ -154,6 +154,50 @@ def one_change(request: str, names: list[str]) -> bool:
         and nothing_else_asked(request, names)
 
 
+_NEW_COMMAND = re.compile(r"\b(?:команда(?:та)?|command)\s+[`'\"„“]?(?P<name>[A-Za-z][\w-]*)(?:\s+<(?P<arg>[^<>\n]{1,30})>)?", re.IGNORECASE)
+
+
+def command_hint(request: str, workspace: Path) -> list[str]:
+    """„Добави команда find <дума> в notes.py“: клонът, на който ѝ е мястото, и откъде идва думата.
+
+    Жив qwen3:4b, 2027-01-02: 3 от 6 пъти `cmd.split(" ", 1)[1]` вместо sys.argv[2], и целият файл наново — 50 s."""
+    asked = _NEW_COMMAND.search(request)
+    names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.py\b", request)))
+    if not asked or len(names) != 1 or not re.search(r"\b(?:добави|сложи|направи|add|create|make)\b", request, re.IGNORECASE):
+        return []
+    try:
+        source = (workspace / names[0]).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    lines = source.splitlines()
+    rows = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare) and isinstance(n.test.ops[0], ast.Eq)
+            and isinstance(n.test.comparators[0], ast.Constant) and isinstance(n.test.comparators[0].value, str)]
+    heads = [lines[i - 1] for i in sorted(rows) if re.fullmatch(r"""\s*elif [\w.\[\]]+ == ["'][\w-]+["']:""", lines[i - 1]) and lines.count(lines[i - 1]) == 1]
+    if "sys.argv" not in source or not heads or any(f"{q}{asked['name']}{q}" in source for q in "\"'"):
+        return []
+    head = heads[-1]
+    new = re.sub(r"""(["'])[\w-]+\1:$""", lambda m: f"{m[1]}{asked['name']}{m[1]}:", head)
+    given = f" <{asked['arg']}> е sys.argv[2] (текст; за число — int)." if asked["arg"] else ""
+    return [(f"Новата команда е нов клон до другите.{given} Прати само него, без останалото от файла — Genesis го слага на мястото му:\n"
+             f"[EDIT_FILE: {names[0]}]\n{new}\n{re.match(r'[ ]*', head)[0]}    <тялото>\n[END_EDIT]")]          # type: ignore[index]
+
+
+def first_read(request: str, hint: str, workspace: Path) -> str:
+    """Файлът, който моделът така или иначе отваря пръв: [READ_FILE: …] без да го питам.
+
+    Във всички 20 кодови задачи с жив qwen3:4b (2027-01-02) първият отговор беше точно този, за 6–9 s."""
+    names = list(dict.fromkeys(re.findall(r"(?<![\w./\\-])[\w-]+\.(?:py|js|html|css|sh)\b", request)))
+    if len(names) != 1 or "?" in request or not (_ORDERS.search(request) or re.search(r"\bда\s+(?:не\s+)?[а-я]{3,}", request)) or "не го чети пак" in hint or "READ_FILE" in hint or "Първо прочети" in hint:
+        return ""
+    path = workspace / names[0]
+    try:
+        ok = path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 6000
+    except OSError:
+        return ""
+    return f"[READ_FILE: {names[0]}]" if ok else ""
+
+
 class RunCheck:
     """The agent loop calls `observe` for every tool result and `note()` when
     the model stops calling tools; a non-empty note goes back to the model."""
@@ -170,6 +214,7 @@ class RunCheck:
         self._nudged = False
         self._others: list[str] = []
         self._task, self._rejects = task or "", ""
+        self._steps: list[str] = []
         self._edits, self._diff = 0, ""     # за отчета след зелено пускане
         self._literals = literals(task)
         self._options = OPTION_RE.findall(task or "")
@@ -300,6 +345,46 @@ class RunCheck:
                 return f"[RUN_CMD: {run}{args}]"
         return ""
 
+    def _command_trial(self) -> list[str]:
+        """„Добави команда del <номер>“: два записа, новата команда и списъкът — от командите в самия код.
+
+        Жив qwen3:4b, 2027-01-02: пробваше `del 1` без нито една бележка („файлът е празен“), а подсетен —
+        записа test/notes.json, който програмата не чете, и ходът изтече. Само докато данни още няма."""
+        asked = _NEW_COMMAND.search(self._task)
+        if not self._brief or not asked or len(self._written) != 1:
+            return []
+        path = next(iter(self._written.values()))
+        path = path if path.is_absolute() or self._root is None else self._root / path
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return []
+        has = {m[1] for m in re.finditer(r"""(?:==\s*|add_parser\(\s*|case\s+|startswith\(\s*)["']([\w-]+)["']""", source)}
+        add = next((c for c in ("add", "new", "create") if c in has), "")
+        listed = next((c for c in ("list", "ls", "show", "all") if c in has), "")
+        root = self._root or Path(".")
+        data = [n for n in dict.fromkeys(_DATA_FILE.findall(source)) if n not in self._task]
+        name, what = asked["name"], (asked["arg"] or "").lower()
+        given = "" if not what else "1" if re.search(r"номер|индекс|\bn\b|number|index|\bid\b", what) else "milk" if re.search(r"дума|текст|низ|word|text|query", what) else None
+        if not add or not listed or name not in has or name in (add, listed) or given is None or len(data) != 1 or (root / data[0]).exists() \
+                or path.resolve().parent != root.resolve() or not re.fullmatch(r"[\w.-]+", path.name) or _WAITS.search(source):
+            return []
+        run = f"{PYTHON} {path.name}"
+        return [f'{run} {add} "milk and bread"', f'{run} {add} "call Ana"', f"{run} {name} {given}".strip(), f"{run} {listed}"]
+
+    def _trial_wrong(self, results: list[str]) -> str:
+        """Пробата мина с rc=0, а новата команда не е свършила своето."""
+        said = {m[1]: r[m.end():].strip() for r in results if (m := _RUN_HEADER.match(r or ""))}
+        steps = self._steps
+        if len(steps) != 4 or any(c not in said for c in steps):
+            return ""
+        new, after = said[steps[2]], said[steps[3]]
+        if re.search(r"\b(?:показва\w*|покаже|печата\w*|извежда\w*|търси\w*|намира\w*|shows?|prints?|finds?|search\w*)\b", self._task, re.IGNORECASE) and steps[2].endswith(" milk") and "milk and bread" not in new:
+            return f"`{steps[2]}` трябваше да покаже „milk and bread“, а показа: {new[:200] or 'нищо'}"
+        if re.search(r"\b(?:трие|изтрива\w*|изтрий|маха|премахва\w*|deletes?|removes?)\b", self._task, re.IGNORECASE) and steps[2].endswith(" 1") and ("milk and bread" in after or "call Ana" not in after):
+            return f"след `{steps[2]}` трябваше да остане само „call Ana“, а списъкът е: {after[:200] or 'празен'}"
+        return ""
+
     def _missing_literals(self) -> str:
         texts = []
         for path in self._written.values():
@@ -400,6 +485,9 @@ class RunCheck:
         path = next(iter(p for n, p in self._written.items() if n in self._unrun))
         if tests := self._tests_command():
             return tests.split(": ", 1)[1]
+        self._steps = self._command_trial()
+        if self._steps:
+            return "\n".join(f"[RUN_CMD: {c}]" for c in self._steps)
         command = self._run_command()
         try:
             source = path.read_text(encoding="utf-8") if path.is_absolute() or self._root is None else (self._root / path).read_text(encoding="utf-8")
@@ -414,10 +502,13 @@ class RunCheck:
         """Отчетът след зелено пускане — какво е сменено и какво излезе; "" — пише го моделът.
 
         Същият ден: 14–17 s, за да преразкаже изход, който вече се вижда, веднъж с „файлът е преименуван“."""
-        run = _RUN_HEADER.match(results[-1] or "") if results else None
+        runs = [(m, r[m.end():].strip()) for r in results if (m := _RUN_HEADER.match(r or ""))]
+        run = runs[-1][0] if runs and _RUN_HEADER.match(results[-1] or "") else None
         if not self._brief or not run or run[2] != "0" and not self._rejects or not self._ran_ok or self._unrun or len(self._written) != 1 or not one_change(request, list(self._written)):
             return ""
-        out = (results[-1] or "")[run.end():].strip()
+        if any(m[2] != "0" for m, _ in runs[:-1]) or self._trial_wrong(results):
+            return ""
+        out = "\n".join(f"$ {m[1]}" + (f"\n{o}" if o else "") for m, o in runs) if len(runs) > 1 else runs[0][1]
         if not self._rejects and _ERROR_LINE.search(out) or len(out) > 1500 or len(out) > 600 and not self._rejects or "[SANDBOX" in out or _FAIL_COUNT.search(out):
             return ""
         name = next(iter(self._written))
@@ -431,9 +522,9 @@ class RunCheck:
             new = self._not_called(ast.parse((path if path.is_absolute() or self._root is None else self._root / path).read_text(encoding="utf-8")))
         except (OSError, SyntaxError, ValueError, RecursionError):
             return ""
-        if new is not None and not re.search(rf"\b{re.escape(new.name)}\b", run[1]):
+        if new is not None and not any(re.search(rf"\b{re.escape(new.name)}\b", m[1]) for m, _ in runs):
             said += f" Тази проба не вика {new.name}."
-        return f"{'Смених' if self._edits == 1 and self._diff else 'Записах'} {name} и го пробвах с `{run[1]}`. {said}{shown}"
+        return f"{'Смених' if self._edits == 1 and self._diff else 'Записах'} {name} и го пробвах{f' с `{run[1]}`' if len(runs) == 1 else ''}. {said}{shown}"
 
     def after(self, results: list[str]) -> str:
         """Само препрочете сменения файл → пробата веднага, не чак при „готово“.
@@ -442,6 +533,10 @@ class RunCheck:
         прочете пак и го смята наум 167 s, до края на времето, без да го пусне."""
         read = [re.match(r"\[READ_FILE: ([^\n]*?)\]\n", r or "") for r in results]
         # Току-що записан код: пробата веднага, иначе първо пише „готово“ (21 s на ход, същия ден).
+        if wrong := self._trial_wrong(results):
+            self._steps, self._ran_ok = [], False
+            self._unrun |= set(self._written)
+            return f"\n\n[проверка на кода] {wrong}. Поправи го СЕГА с EDIT_FILE; пробата я пускам аз."
         wrote = bool(results) and all(_WRITTEN.match(r or "") for r in results)
         if not self._brief or not wrote and (not read or not all(m and Path(m[1].strip()).name in self._unrun for m in read)) or not self.due():
             return ""
@@ -1075,7 +1170,7 @@ class TrialDataCheck:
     def __init__(self, request: str, root: Path) -> None:
         self._root, self._ran, self._programs = root, False, set[str]()
         self._asked, self._tried = request or "", False
-        self._before: dict[Path, bytes] = {}
+        self._before: dict[Path, bytes | None] = {}
         self._new = [n for n in dict.fromkeys(_DATA_FILE.findall(request or "")) if not (root / n).exists()]
 
     def observe(self, result: str) -> None:
@@ -1083,7 +1178,7 @@ class TrialDataCheck:
         if wrote := re.findall(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", result, re.MULTILINE):
             names = {Path(p).name for p in wrote}
             for p in wrote:
-                self._remember(Path(p))
+                self._remember(Path(p), known=result.startswith("[EDIT_FILE") and Path(p).name not in self._programs)
             self._programs |= {n for n in names if n.endswith((".py", ".js", ".mjs"))}
             self._new = [n for n in self._new if n not in names]        # поискан от човека, записан направо
             return
@@ -1094,7 +1189,7 @@ class TrialDataCheck:
             # Без аргументи или с пример от заявката: може точно това да е поискано.
             self._tried = self._tried or bool(rest and rest["rest"].strip() and rest["rest"].strip() not in self._asked)
 
-    def _remember(self, wrote: Path) -> None:
+    def _remember(self, wrote: Path, known: bool) -> None:
         """Данните на човека отпреди пробите: `python3 notes.py del 1` трие истинската му бележка.
 
         Жив qwen3:4b, 2027-01-02, „Добави команда del“: нашата подкана „пусни кода СЕГА“ доведе до точно тази
@@ -1109,21 +1204,29 @@ class TrialDataCheck:
                 data = self._root / name
                 if data not in self._before and name not in self._asked and data.is_file() and not data.is_symlink() and data.stat().st_size <= 5_000_000:
                     self._before[data] = data.read_bytes()
+                # Само при програма отпреди хода: новата може да е писана точно заради този файл.
+                elif known and data not in self._before and name not in self._asked and not data.exists():
+                    self._before[data] = None
         except OSError:
             return
 
-    def restore(self) -> str:
+    def restore(self) -> tuple[str, str]:
         """В края на хода, не след всяка проба: „add“ и после „list“ трябва да виждат едно и също."""
-        back = []
+        back, gone = list[str](), list[str]()
         for path, data in self._before.items() if self._tried else ():
             try:
-                if not path.is_file() or path.read_bytes() != data:
+                if data is None:
+                    if path.is_file():
+                        path.unlink()
+                        gone.append(path.name)
+                elif not path.is_file() or path.read_bytes() != data:
                     path.write_bytes(data)
                     back.append(path.name)
             except OSError:
                 continue
         self._tried = False
-        return f"Пробите с програмата промениха {', '.join(back)} — върнах данните, каквито бяха." if back else ""
+        changed = f"Пробите с програмата промениха {', '.join(back)} — върнах данните, каквито бяха." if back else ""
+        return changed, f"Пробите създадоха {', '.join(gone)} — махнах го, нямаше го преди тях." if gone else ""
 
     def _left(self) -> list[str]:
         if not self._ran:

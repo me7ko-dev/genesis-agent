@@ -182,3 +182,108 @@ def test_a_probe_does_not_cost_the_real_data(turn, tmp_path, ask, kept):
     _, out, _ = turn(ask, "[READ_FILE: notes.py]", DEL, "[RUN_CMD: python notes.py del 1]")
     assert json.loads((tmp_path / "notes.json").read_text(encoding="utf-8")) == (["моята", "втора"] if kept else ["втора"])
     assert any("върнах данните" in w for w in out["warnings"]) is kept, out
+
+
+STORE = """import json
+import sys
+
+FILE = "notes.json"
+
+
+def main():
+    try:
+        with open(FILE, encoding="utf-8") as f:
+            notes = json.load(f)
+    except FileNotFoundError:
+        notes = []
+    cmd = sys.argv[1]
+    if cmd == "add":
+        notes.append(sys.argv[2])
+    elif cmd == "list":
+        for i, n in enumerate(notes, 1):
+            print(i, n)
+    with open(FILE, "w", encoding="utf-8") as f:
+        json.dump(notes, f)
+
+
+if __name__ == "__main__":
+    main()
+"""
+
+
+def _command(name, body):
+    return f'[EDIT_FILE: notes.py]\n            print(i, n)\n---GENESIS-REPLACE-WITH---\n            print(i, n)\n    elif cmd == "{name}":\n        {body}\n[END_EDIT]'
+
+
+@pytest.mark.parametrize("ask, good, bad, seen, wrong", [
+    ("Добави команда del <номер> в notes.py, която трие бележка", _command("del", "notes.pop(int(sys.argv[2]) - 1)"), _command("del", "notes.pop(int(sys.argv[2]))"),
+     "del 1\n$ python notes.py list\n1 call Ana\n```", "трябваше да остане само „call Ana“, а списъкът е: 1 milk and bread"),
+    ("Добави в notes.py команда find <дума>, която показва само бележките с тази дума", _command("find", "print(*[n for n in notes if sys.argv[2] in n])"), _command("find", "print(*[n for n in notes if sys.argv[1] in n])"),
+     "find milk\nmilk and bread\n$ python notes.py list", "трябваше да покаже „milk and bread“, а показа: нищо")])
+def test_a_new_command_is_tried_on_two_records(turn, tmp_path, ask, good, bad, seen, wrong):
+    """`del 1` без бележки: „файлът е празен, няма да се изпълни командата“ — и 42 s за него."""
+    (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
+    _, out, asked = turn(ask, "[READ_FILE: notes.py]", good)
+    assert len(asked) == 2 and seen in out["result"].replace("python3", "python") and not out["warnings"], out
+    assert not (tmp_path / "notes.json").exists()
+    (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
+    _, out, asked = turn(ask, "[READ_FILE: notes.py]", bad)
+    assert wrong in asked[2] and "го пробвах" not in out["result"], asked
+
+
+def test_with_real_notes_no_trial_records_are_added(turn, tmp_path):
+    (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
+    (tmp_path / "notes.json").write_text('["моята"]', encoding="utf-8")
+    turn("Добави команда del <номер> в notes.py, която трие бележка", "[READ_FILE: notes.py]", _command("del", "notes.pop(0)"))
+    assert json.loads((tmp_path / "notes.json").read_text(encoding="utf-8")) == ["моята"]
+
+
+def test_the_named_file_is_opened_without_asking(turn):
+    """20 от 20 пъти първият отговор на модела беше точно [READ_FILE: …], за 6–9 s."""
+    _, out, asked = turn(ASK, ROUND)
+    assert len(asked) == 1 and "def total(items):" in asked[0] and out["tools"][0] == "READ_FILE", (out, asked)
+
+
+@pytest.mark.parametrize("ask, hint, opened", [
+    ("Поправи inv.py", "", True), ("Какво прави inv.py?", "", False), ("Поправи няма.py", "", False), ("Премести x от inv.py в b.py", "", False),
+    ("Поправи inv.py", "Ето го (не го чети пак): …", False), ("Поправи big.py", "", False), ("Създай nova.py", "", False)])
+def test_what_is_opened_first(turn, tmp_path, ask, hint, opened):
+    from genesis_agent.code_check import first_read
+    (tmp_path / "big.py").write_text("x = 1\n" * 2000, encoding="utf-8")
+    assert first_read(ask, hint, tmp_path) == ("[READ_FILE: inv.py]" if opened else "")
+
+
+def test_a_new_command_has_its_place(tmp_path):
+    from genesis_agent.code_check import command_hint
+    (tmp_path / "notes.py").write_text(STORE, encoding="utf-8")
+    hint = command_hint("Добави команда del <номер> в notes.py", tmp_path)[0]
+    assert '[EDIT_FILE: notes.py]\n    elif cmd == "del":\n' in hint and "<номер> е sys.argv[2]" in hint
+    for other in ("Добави команда list в notes.py", "Какво прави команда del в notes.py", "Добави команда del"):
+        assert command_hint(other, tmp_path) == []
+
+
+USAGE = STORE.replace("    cmd = sys", '    if len(sys.argv) < 2:\n        print("add <text> | list")\n        return\n    cmd = sys')
+BRANCH = '    elif cmd == "del":\n        notes.pop(int(sys.argv[2]) - 1)\n'
+LIST = '    elif cmd == "list":\n        for i, n in enumerate(notes, 1):\n            print(i, n)\n'
+
+
+@pytest.mark.parametrize("body", [BRANCH, BRANCH + LIST, LIST + BRANCH, BRANCH.replace("    elif", "elif").replace("        notes", "    notes"), "```python\n" + BRANCH + "```"])
+def test_only_the_new_branch_is_enough(turn, tmp_path, body):
+    """Верният клон без разделител беше отказан два пъти: 90 s и нищо записано."""
+    (tmp_path / "notes.py").write_text(USAGE, encoding="utf-8")
+    _, _, asked = turn("Добави команда del <номер> в notes.py, която трие бележка", f"[EDIT_FILE: notes.py]\n{body}[END_EDIT]")
+    now = (tmp_path / "notes.py").read_text(encoding="utf-8")
+    assert now == USAGE.replace(LIST, BRANCH + LIST).replace("| list", "| list | del <number>") and len(asked) == 1, now
+
+
+@pytest.mark.parametrize("body", [
+    LIST.replace("print(i, n)", "print(n)") + BRANCH, BRANCH.replace("cmd", "other"), BRANCH + BRANCH.replace("del", "pop"), BRANCH + "    else:\n        print('?')\n",
+    BRANCH.replace("notes.pop(int(sys.argv[2]) - 1)", "..."), LIST, "    print(1)\n"])
+def test_an_unclear_branch_is_refused(body):
+    from genesis_agent.tool_schemas import new_branch
+    assert new_branch(body, USAGE) is None
+
+
+def test_two_chains_have_no_single_place():
+    from genesis_agent.tool_schemas import new_branch
+    assert new_branch(BRANCH, USAGE + "\n\ndef other(cmd):\n    if cmd == 'x':\n        return 1\n    elif cmd == 'y':\n        return 2\n") is None

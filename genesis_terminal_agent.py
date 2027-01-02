@@ -152,6 +152,7 @@ from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
 from genesis_agent.code_check import TrialDataCheck as _TrialDataCheck
+from genesis_agent.code_check import first_read as _first_read
 from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
@@ -2176,6 +2177,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         elif os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images and not _commit.hint() and (_answer := whole_answer(_facts, user_input, Path(genesis_skills._WORKSPACE))):
             ui.info("Отговорът е сметнат от файла, без модела.")
             response, tool_calls, _direct = _answer, None, None
+        elif os.environ.get("GENESIS_LOCAL_ONLY") == "1" and os.environ.get("GENESIS_DIRECT") != "0" and not images \
+                and (_opened := _first_read(user_input, _facts, Path(genesis_skills._WORKSPACE))):
+            response, tool_calls, _direct = _opened, None, None
         else:
             _direct = None
             with ui.thinking("Genesis мисли...", "dots2"):
@@ -2650,6 +2654,8 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                         for _watch in (_run_check, _mismatch, _crash, _silent, _trial, _option_check, _refused, _accept):
                             _watch.observe(_r)
                     tool_results = [*tool_results, *_ran]
+                    if _run_check._steps:       # моите пробни записи — веднага, не в края: ходът може да бъде спрян
+                        _trial.restore()
                 if _clean and os.environ.get("GENESIS_DIRECT") != "0" and not any(c.due() for c in _lists):
                     _report = _run_check.report(user_input, tool_results)
                 for _known in _known_files:
@@ -2691,8 +2697,11 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         ui.warn("⏹ Прекъснато (Ctrl-C) — ходът спря; свършеното дотук е в историята.")
     except Exception as e:  # noqa: BLE001 — пази историята, после се хвърля наново (raise _failure)
         _failure = e
-    if _back := _trial.restore():           # и при Ctrl-C: данните са на човека
+    _back, _tidied = _trial.restore()       # и при Ctrl-C: данните са на човека
+    if _back:
         ui.warn(_back)
+    if _tidied:
+        ui.info(_tidied)
     _close_open_tool_calls(messages)
 
     # Превантивна компресия на историята — преди cutoff-а на deque(maxlen=30),
