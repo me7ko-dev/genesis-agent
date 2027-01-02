@@ -11,6 +11,7 @@ import re
 import struct
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -419,3 +420,35 @@ def test_media_check_accepts_both_edge_tts_context_names(name, tmp_path) -> None
     out = subprocess.run([sys.executable, "-c", build.MEDIA_CHECK, "edge_tts"],
                          capture_output=True, text=True, env=env, timeout=60, check=False)
     assert out.returncode == 0 and "edge-tts ca 140" in out.stdout, out.stderr
+
+
+# ── GitHub отказва за миг (2027-01-02) ─────────────────────────────────────
+# Версия 494: всичко построено и зелено, а `gh release create` получи HTTP 500
+# и никой не получи новата версия, докато стъпката не беше пусната наново.
+
+def _publish_script() -> str:
+    workflow = (ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
+    step = workflow.split("- name: Publish release\n", 1)[1].split("run: |\n", 1)[1].split("\n\n      # Older builds", 1)[0]
+    return textwrap.dedent(step)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="стъпката върви на ubuntu-latest")
+@pytest.mark.parametrize("fails, draft, rc, creates, deletes", [
+    (0, "false", 0, 1, 0), (1, "", 0, 2, 0), (2, "true", 0, 3, 2), (9, "false", 1, 3, 0)])
+def test_publishing_survives_a_short_github_failure(tmp_path, fails, draft, rc, creates, deletes) -> None:
+    fake = tmp_path / "bin" / "gh"
+    fake.parent.mkdir()
+    fake.write_text(f"""#!/bin/bash
+echo "$2" >> "{tmp_path}/calls"
+case "$2" in
+  view) echo "{draft}";;
+  create) [ "$(grep -c create "{tmp_path}/calls")" -gt {fails} ];;
+esac
+""", encoding="utf-8")
+    fake.chmod(0o755)
+    (tmp_path / "dist").mkdir()
+    env = {"PATH": f"{fake.parent}:{os.environ['PATH']}", "GITHUB_RUN_NUMBER": "1", "GITHUB_SHA": "a" * 40,
+           "GITHUB_REPOSITORY": "o/r", "RETRY_SECONDS": "0"}
+    run = subprocess.run(["bash", "-e", "-c", _publish_script()], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").split()
+    assert (run.returncode, calls.count("create"), calls.count("delete")) == (rc, creates, deletes), run.stderr
