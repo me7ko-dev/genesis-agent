@@ -1110,6 +1110,10 @@ def whole_file(body: str, source: str, *, json_file: bool = False, python: bool 
     if len(was) == len(now) == 1 and was != now and difflib.SequenceMatcher(None, was[0], now[0]).ratio() > 0.6 \
             and "..." not in new and "…" not in new and _parses(new, json_file, python):
         return source, new + ("\n" if source.endswith("\n") else "")
+    # Един ред и към него още: `.gitignore` с „*.log“ и „build/“, отказан три пъти (същият ден).
+    if len(was) == 1 and now.count(was[0]) == 1 and len(now) > 1 and "..." not in new and "…" not in new \
+            and _parses(new, json_file, python):
+        return source, new + ("\n" if source.endswith("\n") else "")
     if len(was) < 2 or len(now) < 2 or was[0] != now[0] or was == now and not python \
             or len(was) > 2000 or len(now) > 4000 \
             or new.count("...") > source.count("...") or new.count("…") > source.count("…"):

@@ -15,6 +15,9 @@ _STAT = re.compile(r"\b(?:сума\w*|сбор\w*|общо|средн\w*|най-
 # Условие („за София“, „над 10“) или групиране: сборът на всички редове би подвел.
 _PART = re.compile(r"\b(?:за(?!\s+(?:цял|всички))|само|където|при|над|под|между|след|преди|без|всеки|всяк\w+|групир\w*|първ\w*|последн\w*|"
                    r"only|where|for|above|below|over|under|between|after|before|without|each|every|per|by|first|last)\b", re.IGNORECASE)
+# „Кой е под нея“ не е условие кои редове да се броят, а въпрос за самите редове.
+_SIDE = re.compile(r"\b(?:(?P<low>под|below|under)|(?P<high>над|above|over))\s+(?:нея|него|това|средн\w*|it|that|(?:the\s+)?(?:average|mean))\b", re.IGNORECASE)
+_NOT_A_VALUE = re.compile(r"(?:.*[ _])?(?:id|no|nr|№|номер|year|година|date|дата|phone|телефон|zip|code|код)", re.IGNORECASE)
 _CHANGE = re.compile(r"\b(?:напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
@@ -71,13 +74,19 @@ def column_hint(request: str, workspace: Path) -> list[str]:
     """Само при точно една спомената числова колона и без условие кои редове."""
     names = list(dict.fromkeys(_FILE.findall(request)))
     asked = _FILE.sub(" ", request)
-    if len(names) != 1 or not _STAT.search(asked) or _PART.search(asked) or _CHANGE.search(asked):
+    side = _SIDE.search(asked)
+    if len(names) != 1 or not _STAT.search(asked) or _PART.search(_SIDE.sub(" ", asked)) or _CHANGE.search(asked):
         return []
     mark, rows = _table(names[0], workspace)
     if len(rows) < 2 or any(len(r) != len(rows[0]) for r in rows):
         return []
     said = [i for i, name in enumerate(rows[0]) if name.strip()
             and re.search(rf"(?<!\w){re.escape(name.strip())}(?!\w)", asked, re.IGNORECASE)]
+    if not said:
+        # „средната оценка“, а колоната е grade: единствената с числа (жив qwen3:4b, 2027-01-01).
+        said = [i for i in range(len(rows[0])) if all(_number(r[i], mark == ";") is not None for r in rows[1:])]
+        if len(said) == 1 and (_NOT_A_VALUE.fullmatch(rows[0][said[0]].strip()) or _number(rows[0][said[0]], mark == ";") is not None):
+            return []
     if len(said) != 1:
         return []
     cells = [r[said[0]] for r in rows[1:]]
@@ -87,6 +96,11 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         return []
     total = sum(values, Decimal(0))
     mean = round(total / len(values), 4)
+    near = ""
+    if side and said[0] != 0:
+        picked = [f"{r[0].strip()} ({r[said[0]].strip()})" for r in rows[1:] if (v := _number(r[said[0]], mark == ";")) is not None
+                  and (v * len(values) < total if side["low"] else v * len(values) > total)]
+        near = f"; {'под' if side['low'] else 'над'} средното: {', '.join(picked) or 'няма'}" if len(picked) <= 20 else ""
     return [f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} ({len(values)} числа"
             + (f", {empty} празни" if empty else "") + f"): сума {_shown(total)}, средно {_shown(mean)}, "
-            f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}."]
+            f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}{near}."]

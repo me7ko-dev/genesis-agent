@@ -140,7 +140,7 @@ except Exception:
 # --- Load Config ---
 # All paths come from genesis_agent.paths, which derives them from the
 # installed package and the user's own home — nothing machine-specific here.
-from genesis_agent import claim_check
+from genesis_agent import claim_check, math_check
 from genesis_agent.acceptance import AcceptanceCheck as _AcceptanceCheck
 from genesis_agent.acceptance import enabled as _acceptance_enabled
 from genesis_agent.budget import TEXT_RESULT_FOLLOWUP, clip_for_context
@@ -2063,6 +2063,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _rename = _RenameCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if genesis_skills:
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
+        genesis_skills.ASKED_ABOUT = user_input or ""
     _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
@@ -2087,6 +2088,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     _malformed_tag_retries = 0
     _claim_retries = 0
     _promise_retries = 0
+    _sums_told = False
     # Какво РЕАЛНО е изпълнено в тази реплика. Терминалът е фронтендът
     # по подразбиране (`genesis`), а до момента беше ЕДИНСТВЕНИЯТ без
     # никаква проверка срещу симулирана работа: claim_check влезе само
@@ -2460,6 +2462,16 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Проверявам…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
+                _sums = math_check.wrong_sums(response)
+                if _sums and not _sums_told:
+                    _sums_told = True
+                    ui.warn("Сметката в отговора не излиза — казвам му вярната.")
+                    messages.append({"role": "system", "content": math_check.note(_sums)})
+                    with ui.thinking("Смятам наново…", "aesthetic"):
+                        response, tool_calls = ask_genesis(messages, tools=_turn_tools())
+                    continue
+                if _sums:
+                    ui.warn(f"{math_check.WARNING}: {'; '.join(_sums)}.")
                 # След подканите за обещание и твърдение: те назовават същото по-точно.
                 _wanted = "" if _planning else claim_check.wanted_file(
                     user_input, response, Path(genesis_skills._WORKSPACE))
