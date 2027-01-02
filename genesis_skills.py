@@ -69,6 +69,7 @@ from genesis_agent.tool_schemas import (
     edit_list,
     ends_with_fenced_call,
     fix_arguments,
+    grown_block,
     html_element,
     load_tool_arguments,
     lost_lines,
@@ -832,6 +833,27 @@ def _autofix_note(before: str, after: str) -> str:
             + (shown or "  (премахнати редове)"))
 
 
+_ADDS = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|сложи|впиши|допиши|вмъкни|add|append|insert)\b", re.IGNORECASE)
+
+
+def _shrunk_reason(path: Path, content: str) -> str:
+    """„Добави“, а от файла остава само новото парче: отказ. Жив qwen3:4b, 2027-01-02, „добави в app.yml
+    под server workers: 4“ — записа само блока server, 60 настройки изчезнаха, а отговорът беше „готово“."""
+    if REMOVAL_ASKED or not _ADDS.match(ASKED_ABOUT):
+        return ""
+    try:
+        was = [ln.strip() for ln in read_text_any(path).splitlines() if ln.strip()]
+    except (OSError, ValueError):
+        return ""
+    now = {ln.strip() for ln in content.splitlines() if ln.strip()}
+    gone = [ln for ln in was if ln not in now]
+    # Много останали редове или нов файл със същата дължина е преработка, не изгубен файл.
+    if len(was) < 20 or len(gone) * 2 < len(was) or len(content.splitlines()) * 2 > len(was):
+        return ""
+    return (f"Така от файла изчезват {len(gone)} от {len(was)} реда, а заявката е да се добави. ФАЙЛЪТ НЕ Е ПРОМЕНЕН. Прати само блока с новия ред: "
+            f"[EDIT_FILE: {path.name}], старият вид на блока, ред ---GENESIS-REPLACE-WITH---, новият вид, [END_EDIT].")
+
+
 def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
     path, redirect = _resolve_noted(arg, redirect=False)
     if not arg.strip() or path.is_dir():
@@ -860,6 +882,8 @@ def _tool_write_file(arg: str, content: str, exact: bool = False) -> str:
         unseen = _unseen_reason(path)
         if unseen:
             return f"[WRITE_FILE: {path}] ❌ {unseen}"
+        if shrunk := _shrunk_reason(path, content):
+            return f"[WRITE_FILE: {path}] ❌ {shrunk}"
     # Управляващ файл на Genesis (hooks/MCP/доверие/commands/agents)? Тези
     # файлове пускат програми извън sandbox-а или решават кое е доверено;
     # проектните са ВЪТРЕ в workspace-а, затова проверката „извън workspace"
@@ -2384,6 +2408,8 @@ def _whole_from_edit(path: str, body: str) -> tuple[str, str] | str | None:
         whole = whole_file(body, source, json_file=suffix == ".json", python=python,
                            table=suffix in (".csv", ".tsv"))
     # В списък „блокът“ може да е и откъс с нов ред между два познати.
+    if not whole and suffix in (".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties"):
+        whole = grown_block(body, source, ASKED_ABOUT)
     return whole or (None if python or suffix in (".json", ".txt", ".md", ".csv", ".tsv", ".log", ".list", ".lst")
                      else block_between(body, source))
 

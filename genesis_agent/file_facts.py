@@ -297,6 +297,42 @@ def uses_hint(request: str, workspace: Path) -> list[str]:
             if found else f"{name} е дефинирана в {where} и не се {'вика' if asked['calls'] else 'ползва'} никъде в .py файловете."]
 
 
+_CALLERS_ASK = re.compile(r"\b(?:кои|кой|коя|which|what|who)\b[^\n]{0,40}?\b(?:вика\w*|извиква\w*|(?:из)?ползва\w*|call(?:s|ed)?|uses?)\b", re.IGNORECASE)
+
+
+def callers_hint(request: str, workspace: Path) -> list[str]:
+    """„Кои функции в big.py ползват f7?“ — „f10 и f19“ вместо total и report: търсенето дава само
+    номер на ред, а чия функция е там, моделът си измисли (жив qwen3:4b, 2027-01-02)."""
+    files = [f for f in dict.fromkeys(_CODE_FILE.findall(request)) if f.endswith(".py")]
+    asked = _CODE_FILE.sub(" ", request)
+    if len(files) != 1 or not _CALLERS_ASK.search(asked) or re.search(r"\b(?:поправи|смени|изтрий|махни|преименувай|добави|напиши|fix|change|delete|remove|rename|add|write|не|not|don't)\b", asked, re.IGNORECASE):
+        return []
+    try:
+        path = workspace / files[0]
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 1_000_000:
+            return []
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return []
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef)
+    made = [n.name for n in ast.walk(tree) if isinstance(n, (*defs, ast.ClassDef))]
+    names = [x for x in dict.fromkeys(_NAME.findall(asked)) if made.count(x) == 1]
+    if len(names) != 1:
+        return []
+    users: dict[str, int] = {}
+
+    def walk(node: ast.AST, inside: str) -> None:
+        for n in ast.iter_child_nodes(node):
+            if isinstance(n, ast.Name) and n.id == names[0] or isinstance(n, ast.Attribute) and n.attr == names[0]:
+                users.setdefault(inside or "кодът извън функции", n.end_lineno or n.lineno)
+            walk(n, f"{inside}.{n.name}".strip(".") if isinstance(n, (*defs, ast.ClassDef)) else inside)
+    walk(tree, "")
+    if len(users) > 30:
+        return []
+    found = ", ".join(f"{who} (ред {at})" for who, at in users.items())
+    return [f"{names[0]} в {files[0]} се ползва от: {found}. {WHOLE_ANSWER}" if users else f"{names[0]} не се ползва никъде в {files[0]}. {WHOLE_ANSWER}"]
+
+
 _BIGGEST = frozenset({"max", "min", "sorted", "sort", "nlargest", "nsmallest"})
 
 
@@ -456,6 +492,60 @@ def log_hint(request: str, workspace: Path) -> list[str]:
     top = [k for k, n in ranked if n == ranked[0][1]]
     return [(f"Преброено от Genesis: {len(found)} реда в {names[0]} са с {level}; по {by}: {', '.join(f'{k} — {n}' for k, n in ranked)}. "
             f"Най-много: {', '.join(top)} ({'по ' if len(top) > 1 else ''}{ranked[0][1]}). {WHOLE_ANSWER}")]
+
+
+_TOOK = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?(ms|мс|s|sec|сек|с)\b")
+_LONGEST_ASK = re.compile(r"\bнай-?\s?(?:(?P<slow>бавн\w*|дълг\w*|продължителн\w*)|бърз\w*|кратк\w*)|\b(?:(?P<slow2>slowest|longest)|fastest|shortest|quickest)\b", re.IGNORECASE)
+
+
+def slowest_hint(request: str, workspace: Path) -> list[str]:
+    """„Коя е най-бавната заявка в web.log?“ — „974 ms, /p2“ вместо 994 ms, /p4 (жив qwen3:4b, 2027-01-02, 150 реда)."""
+    from genesis_agent.notifier import redact
+    asked = _LOG_FILE.sub(" ", request)
+    want = _LONGEST_ASK.search(asked)
+    if not want or _LEVEL_OTHER.search(asked) or re.search(r"\d|\b(?:дума|думата|име|word|name|средн\w*|average)\b", asked, re.IGNORECASE) or len(_LONGEST_ASK.findall(asked)) != 1:
+        return []
+    name, rows = _log_rows(request, workspace)
+    took = [(float(m[0][0]), m[0][1], i, ln) for i, ln in enumerate(rows, 1) if len(m := _TOOK.findall(ln)) == 1]
+    if len(took) < 2 or len(took) * 2 < len(rows) or len({t[1] for t in took}) != 1:
+        return []
+    top = (max if want["slow"] or want["slow2"] else min)(t[0] for t in took)
+    best = [f"{redact(ln.strip())[:200]} (ред {i})" for n, _, i, ln in took if n == top]      # без номера: „и е първият ред в лога“
+    return [(f"Преброено от Genesis: {top:g} {took[0][1]} е {'най-много' if want['slow'] or want['slow2'] else 'най-малко'} в {name}, {'редът е' if len(best) == 1 else f'{len(best)} реда'}: "
+             f"{' ┊ '.join(best[:5])}. Кажи и кой ред е, и числото. {WHOLE_ANSWER}")]
+
+
+def _log_rows(request: str, workspace: Path) -> tuple[str, list[str]]:
+    from genesis_agent import sandbox
+    names = list(dict.fromkeys(_LOG_FILE.findall(request)))
+    path = workspace / names[0] if len(names) == 1 else workspace
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return "", []
+        return names[0], path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return "", []
+
+
+_STATUS_BY = {r"адрес\w*|url\w*|път(?:ища)?|страниц\w*|paths?|pages?|endpoints?|routes?": re.compile(r"(?<=[\s\"])(/[^\s\"?#]*)"),
+              r"ip(?:-?та)?": re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")}
+
+
+def status_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко пъти има 404 в web.log и за кои адреси?“ — 9 адреса, изброени по три пъти (2027-01-02)."""
+    from genesis_agent.notifier import redact
+    asked = _LOG_FILE.sub(" ", request)
+    codes = re.findall(r"(?<![\w.])[1-5]\d\d(?![\w.])", asked)
+    by = [rx for words, rx in _STATUS_BY.items() if re.search(rf"\b(?:{words})\b", asked, re.IGNORECASE)]
+    if len(codes) != 1 or len(by) != 1 or not _LEVEL_ASK.search(asked) or _LEVEL_OTHER.search(asked) or len(re.findall(r"\d+", asked)) != 1:
+        return []
+    name, rows = _log_rows(request, workspace)
+    found = [ln for ln in rows if re.search(rf"(?<=\s){codes[0]}(?=\s|$)", ln)]
+    keys = [redact(h[0])[:100] for ln in found if len(h := by[0].findall(ln)) == 1]
+    if not found or len(keys) != len(found) or len(set(keys)) > 40:
+        return []
+    counts = {k: keys.count(k) for k in dict.fromkeys(keys)}
+    return [f"Преброено от Genesis: {len(found)} реда в {name} са с {codes[0]}: {', '.join(f'{k} — {n}' for k, n in sorted(counts.items(), key=lambda g: -g[1]))}. {WHOLE_ANSWER}"]
 
 
 _SIZE_ASK = re.compile(r"\bна[йи]-?\s?(?:(?P<low>мал\w+)|голе?м\w+|теж\w+)\s+(?:(?P<ext>\.?[A-Za-z0-9]{1,5})\s+)?файл\w*"
