@@ -460,6 +460,29 @@ class DeleteRowsCheck(_TableCheck):
         return names[0], [table.lines[0], *left]
 
 
+_TWICE_ROWS = re.compile(r"\s*(?:моля\s+|please\s+)?(?:изтрий|махни|премахни|изчисти|delete|remove|drop)\s+(?:(?:всички(?:те)?|all|the|any)\s+){0,2}(?:(?:повтарящи(?:те)?|дублирани(?:те)?|duplicate|duplicated|repeated)\s+(?:се\s+)?"
+                         r"(?:редове(?:те)?|записи(?:те)?|rows|lines|records)|дубликати(?:те)?|duplicates)\s*(?:от|from|in|в)?\s*[.!]?\s*", re.IGNORECASE)
+
+
+class TwiceCheck(_TableCheck):
+    """„Махни повтарящите се редове от u.csv“ — вярно, но след четене и на двете таблици, 69 s (2027-01-02)."""
+
+    what = "Без повторенията в {source} остават {rows} реда."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        table = self._read(names[0])
+        if len(names) != 1 or not _TWICE_ROWS.fullmatch(said) or not table.rows:
+            return None
+        seen = {tuple(c.strip() for c in r): ln for r, ln in zip(reversed(table.rows[1:]), reversed(table.lines[1:]), strict=True)}
+        if len(seen) == len(table.rows) - 1:
+            return None
+        self._sources = names
+        return names[0], [table.lines[0], *(seen[k] for k in dict.fromkeys(tuple(c.strip() for c in r) for r in table.rows[1:]))]
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return now == want
+
+
 _COLUMN_WORD = r"(?:колона(?:та)?|column|the)"
 _DROP_COLUMN = re.compile(rf"\s*(?:моля\s+|please\s+)?(?:изтрий|махни|премахни|delete|remove|drop)\s+(?:{_COLUMN_WORD}\s+){{1,2}}[`'\"„“]?(?P<n>\w+)[`'\"“”]?(?:\s+column)?\s*(?:от|from|in|в)?\s*[.!]?\s*", re.IGNORECASE)
 _NAME_COLUMN = re.compile(rf"\s*(?:моля\s+|please\s+)?(?:преименувай|прекръсти|rename)\s+(?:{_COLUMN_WORD}\s+){{1,2}}[`'\"„“]?(?P<n>\w+)[`'\"“”]?(?:\s+column)?(?:\s+(?:от|from|in|в))?\s+(?:на|to)\s+"
@@ -664,4 +687,4 @@ def rows_hint(request: str, workspace: Path) -> list[str]:
     return [f"Преброено от Genesis: {where} отговарят на условието{who}. {WHOLE_ANSWER}"]
 
 
-TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, ColumnCheck, CellCheck)
+TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, TwiceCheck, ColumnCheck, CellCheck)

@@ -1175,6 +1175,37 @@ def block_between(body: str, source: str) -> tuple[str, str] | None:
     return source, "\n".join(out)
 
 
+def grown_block(body: str, source: str, asked: str) -> tuple[str, str] | None:
+    """Блок от настройки заедно с новия ред, пратен без стар текст: „добави под server workers: 4“.
+
+    Жив qwen3:4b, 2027-01-02: верният блок (последен във файла) беше отказан, после WRITE_FILE само с
+    него — и 60 настройки изчезнаха с ✓ и „съдържанието е обновено“."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    now = [ln.rstrip() for ln in (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n").split("\n")]
+    lines = source.split("\n")
+    was = [ln.rstrip() for ln in lines]
+    if not re.match(r"\s*(?:моля\s+|please\s+)?(?:добави|сложи|впиши|допиши|вмъкни|add|append|insert|put)\b", asked, re.IGNORECASE) \
+            or len(now) < 2 or not now[0].strip() or was.count(now[0]) != 1 or any("…" in ln or "..." in ln for ln in now):
+        return None
+    first = at = was.index(now[0])
+    fresh = []
+    for ln in now:
+        if at < len(was) and ln == was[at]:
+            at += 1
+        elif ln.strip():
+            fresh.append(ln)
+    if not fresh or len(fresh) == len(now) - 1 and len(now) > 2 or len(fresh) > 20:
+        return None
+
+    def key(ln: str) -> str:
+        return re.split(r"[:=]", ln, maxsplit=1)[0].strip()
+    # Сменен ред би влязъл до стария си вид: „port: 9000“ при „port: 8000“.
+    block = {key(ln) for ln in was[first:at + len(fresh)]}
+    if any(ln in was[first:at + 1] or key(ln) in block for ln in fresh):
+        return None
+    return source, "\n".join([*lines[:first], *now, *lines[at:]])
+
+
 def _parses(text: str, json_file: bool, python: bool) -> bool:
     try:
         if json_file:

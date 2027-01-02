@@ -2082,6 +2082,10 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         genesis_skills.CHANGED_NOW.clear()
     _known_files = [k(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for k in _KNOWN_CHECKS]
     _lists = [*(c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in (*_LIST_CHECKS, _ReportCheck)), *_known_files]
+    # Две проверки за един файл си пречеха: общата пращаше записа първа, без „видян“, и той се отказваше
+    # (жив qwen3:4b, 2027-01-02, „махни повтарящите се редове“: 153 s вместо 25).
+    _sure = {k.name for k in _known_files if k.hint()}
+    _lists = [c for c in _lists if c in _known_files or c.name not in _sure]
     _read_once = False
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
