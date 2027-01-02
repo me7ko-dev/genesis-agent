@@ -8,6 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from genesis_agent.file_check import RenameValueCheck, RowsOffCheck
 from genesis_agent.item_check import JsonItemCheck
 from genesis_agent.line_check import LINE_CHECKS
 from genesis_agent.list_check import TEXT_WARNING
@@ -24,7 +25,7 @@ _BETWEEN = re.compile(rf"(?:\s*[,;.]\s+(?:и\s+|а\s+|and\s+)?|\s+(?:и|а|and)\
 _EACH = re.compile(r"(?:(?:на|of)\s+)?(?P<who>\S.*?)\s+(?:на|to)\s+(?P<v>\S.*)", re.IGNORECASE)
 _FILES = re.compile(r"(?<![\w./\\-])[\w./-]*\w\.(?:csv|tsv|json|md|txt|html?|ini|cfg|conf|ya?ml|toml|properties)\b", re.IGNORECASE)
 # Само такива, които гледат един файл и при втори път не сменят нищо повече.
-_SINGLE: tuple[type[KnownFileCheck], ...] = (*(c for c in TABLE_CHECKS if c is not MergeCsvCheck), ReplaceCheck, SetValueCheck, JsonItemCheck, *LINE_CHECKS)
+_SINGLE: tuple[type[KnownFileCheck], ...] = (*(c for c in TABLE_CHECKS if c is not MergeCsvCheck), ReplaceCheck, SetValueCheck, JsonItemCheck, *LINE_CHECKS, RowsOffCheck, RenameValueCheck)
 
 
 def split_request(request: str) -> tuple[str, list[str]]:
@@ -75,6 +76,15 @@ def _twice(part: str) -> list[str]:
     return [f"{head['what']} {r}" for r in rest]
 
 
+def known_part(part: str, root: Path, name: str) -> KnownFileCheck | None:
+    """Проверката, която знае какъв трябва да стане `name` след тази част."""
+    for kind in _SINGLE:
+        check = kind(part, root)
+        if check.name == name and check.wrong():
+            return check
+    return None
+
+
 class PartsCheck(KnownFileCheck):
     """Частите, които се смятат; ако са всичките, готовият файл е един."""
 
@@ -101,7 +111,7 @@ class PartsCheck(KnownFileCheck):
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             (copy / name).write_text(text, encoding="utf-8", newline="\n")
             for part in parts:
-                if found := self._one(part, copy, name):
+                if found := known_part(part, copy, name):
                     known.append(part)
                     # Без тях: „променена от 9.0 на 10.0“, а цената беше 35.5 (жив qwen3:4b, 2027-01-02).
                     facts.append(found.what.format(rows=len(found._want) - 1, source=name, target=name))
@@ -115,18 +125,10 @@ class PartsCheck(KnownFileCheck):
             self._later, self.name, self._from = known, name, name
             self._rest = "; ".join(self._bare(p) for p in parts if p not in known)
 
-    @staticmethod
-    def _one(part: str, root: Path, name: str) -> KnownFileCheck | None:
-        for kind in _SINGLE:
-            check = kind(part, root)
-            if check.name == name and check.wrong():
-                return check
-        return None
-
     def _next(self) -> KnownFileCheck | None:
         """Следващата неизпълнена част, сметната от файла, какъвто е сега."""
         for part in self._later:
-            if found := self._one(part, self._root, self.name):
+            if found := known_part(part, self._root, self.name):
                 return found
         return None
 

@@ -158,7 +158,9 @@ class KnownFileCheck(_ListCheck):
         """Какво остава в историята от записа на Genesis: целият файл моделът го четеше пак (63 s)."""
         if not self._taken or len(self._want) <= self.small or not reply.startswith(f"[WRITE_FILE: {self.name}]"):
             return reply
-        return f"Genesis записва {self.name} с готовото съдържание ({len(self._want)} реда)."
+        # Без фактите допълваше от себе си: „порт 9000, хост 0.0.0.0“, а хост такъв няма (жив qwen3:4b, 2027-01-02).
+        fact = self.what.format(rows=len(self._want) - 1, source=" и ".join(self._sources), target=self.name)
+        return f"Genesis записва {self.name} с готовото съдържание ({len(self._want)} реда). {fact}"
 
     def _fine(self, now: list[str], want: list[str]) -> bool:
         return now == want
@@ -663,20 +665,24 @@ class NewRowCheck(_TableCheck):
                 row[i] = (found["q"] or found["w"]).strip()
                 left = left[:found.start()] + " " + left[found.end():]
         missing = [i for i in range(len(table.head)) if i not in row]
-        if len(missing) == 2 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
+        if len(missing) > 1 and (ids := table.numbers(missing[0])) and table.head[missing[0]].lower() in ("id", "№", "nr", "no") and ids == [ids[0] + n for n in range(len(ids))]:
             row[missing.pop(0)] = str(ids[-1] + 1)
         rest = re.sub(r"(?<!\w)(?:със?|и|на|за|нов[аио]?|with|and|new|an?|the)(?!\w)|[,;:]", " ", left, flags=re.IGNORECASE)
         named = re.fullmatch(rf"\s*(?:[a-zа-я]+\s+)?(?:[„“\"'`](?P<q>[^„“”\"'`]+)[“”\"'`]|(?P<w>{_WORDS}))\s*", rest)
-        if missing and (len(missing) != 1 or not named) or not missing and rest.strip():
+        # Първата неказана е името, другите остават празни: за „клиент Клиент81 от София“ моделът
+        # записваше измислена сума 0, и след „не измисляй“ (жив qwen3:4b, 2027-01-02, 5 от 5).
+        unsaid = missing[1:] if row and named else []
+        if missing and (len(missing) != 1 + len(unsaid) or not named) or not missing and rest.strip():
             return None
         if missing and named:
             row[missing[0]] = (named["q"] or named["w"]).strip()
-        cells = [row[i] for i in range(len(table.head))]
-        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells)):
+        cells = [row.get(i, "") for i in range(len(table.head))]
+        if any(table.mark in c or '"' in c for c in cells) or any(table.numbers(i) and _value(c) is None for i, c in enumerate(cells) if i not in unsaid):
             return None
         line = table.mark.join(cells)
         self._sources = names
-        self.what = f"Новият ред {line} се добавя накрая.".replace("{", "(").replace("}", ")")
+        empty = f" За {', '.join(table.head[i] for i in unsaid)} не е казано нищо и остава празно — кажи го." if unsaid else ""
+        self.what = f"Новият ред {line} се добавя накрая.{empty}".replace("{", "(").replace("}", ")")
         return names[0], [*table.lines, line]
 
     def _fine(self, now: list[str], want: list[str]) -> bool:
