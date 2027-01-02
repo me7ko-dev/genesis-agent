@@ -330,7 +330,9 @@ def callers_hint(request: str, workspace: Path) -> list[str]:
     if len(users) > 30:
         return []
     found = ", ".join(f"{who} (ред {at})" for who, at in users.items())
-    return [f"{names[0]} в {files[0]} се ползва от: {found}. {WHOLE_ANSWER}" if users else f"{names[0]} не се ползва никъде в {files[0]}. {WHOLE_ANSWER}"]
+    # „… и безопасно ли е да го махна?“ → преписа „Това е целият отговор“ и пропусна втората половина (жив qwen3:4b, 2027-01-02).
+    enough = "Отговори и на останалото от въпроса." if re.search(r"\b(?:и|and)\b", request, re.IGNORECASE) else WHOLE_ANSWER
+    return [f"{names[0]} в {files[0]} се ползва от: {found}. {enough}" if users else f"{names[0]} не се ползва никъде в {files[0]}. {enough}"]
 
 
 _BIGGEST = frozenset({"max", "min", "sorted", "sort", "nlargest", "nsmallest"})
@@ -607,7 +609,7 @@ def missing_numbers(hint: str, reply: str) -> str:
     if not fact:
         return ""
     told = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", reply)
-    wanted = re.findall(r"(?::| е) (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно| \(\d+ реда\)| —)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
+    wanted = re.findall(r": (-?\d+(?:\.\d+)?)(?=;|,|\.(?!\d)|$| \(средно)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+(?:\.\d+)?)", fact[0])
     # Изброил е и 17-те стоки, без да каже „17“: това е отговорът на „кои“ (жив qwen3:4b, 2027-01-02).
     listed = fact[0].partition("отговарят на условието: ")[2].rstrip(". ").split(", ")
     if listed != [""] and all(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", reply) for name in listed):

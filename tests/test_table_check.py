@@ -206,8 +206,8 @@ def test_other_requests_about_errors(ws, ask):
 
 
 @pytest.mark.parametrize("ask, said", [
-    ("Кои са петте клиента с най-голяма sum в c.csv?", "5 с най-голямо sum в c.csv са Клиент30: 100; Клиент60: 99; Клиент19: 97; Клиент49: 96; Клиент79: 95."),
-    ("Which 3 clients have the lowest sum in c.csv?", "3 с най-малко sum")])
+    ("Кои са петте клиента с най-голяма sum в c.csv?", "с най-голямо sum в c.csv са: Клиент30: 100; Клиент60: 99; Клиент19: 97; Клиент49: 96; Клиент79: 95."),
+    ("Which 3 clients have the lowest sum in c.csv?", "с най-малко sum в c.csv са: ")])
 def test_the_first_few(ws, ask, said):
     hint = local_hint(ask, ws)
     assert said in hint and missing_numbers(hint, "Клиент30 и Клиент60.") and not missing_numbers(hint, hint)
@@ -218,7 +218,7 @@ ITEMS = [{"id": i, "name": f"Стока {i}", "price": i * 7 % 50 + 0.5, "stock"
 
 @pytest.mark.parametrize("ask, said", [
     ("Колко клиента в c.csv са от Русе?", "26 от 80 реда в c.csv отговарят на условието: Клиент3, Клиент6"), ("How many clients in c.csv are from Варна?", "27 от 80 реда"),
-    ("Каква е сумата за Русе в c.csv?", f"сума {sum(_sum(r) for r in ROWS if ',Русе,' in r)},"), ("Кои клиенти в c.csv са със sum над 95?", ": Клиент19, Клиент30, Клиент49, Клиент60."),
+    ("Каква е сумата за Русе в c.csv?", f"за city Русе (26 реда) — сума: {sum(_sum(r) for r in ROWS if ',Русе,' in r)}."), ("Кои клиенти в c.csv са със sum над 95?", ": Клиент19, Клиент30, Клиент49, Клиент60."),
     ("Кои стоки в items.json са с stock 0?", "17 от 70 реда в items.json отговарят на условието: Стока 4, Стока 8"), ("Колко стоки в items.json са с price под 10?", "реда в items.json"),
     ("Колко струват общо всички стоки в items.json (price * stock)?", f"сборът на price * stock е: {sum(d['price'] * d['stock'] for d in ITEMS):g}.")])
 def test_questions_about_some_of_the_rows(ws, ask, said):
