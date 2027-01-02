@@ -171,6 +171,8 @@ from genesis_agent.paths import (
 from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
 from genesis_agent.terminal_text import safe as _terminal_safe
+from genesis_agent.text_check import KNOWN_CHECKS as _KNOWN_CHECKS
+from genesis_agent.text_check import brief_code
 from genesis_agent.tool_schemas import load_tool_arguments
 from genesis_agent.unchanged_check import UnchangedCheck as _UnchangedCheck
 
@@ -2059,7 +2061,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
     content += extra
     _facts, _fact_asked = "", False
     if genesis_skills and os.environ.get("GENESIS_LOCAL_ONLY") == "1":
-        _facts = claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
+        # „Първо прочети c.csv“ и „не чети редовете“ в едно съобщение си противоречат.
+        _facts = "" if any(c(user_input, Path(genesis_skills._WORKSPACE)).hint() for c in _KNOWN_CHECKS) \
+            else claim_check.local_hint(user_input, Path(genesis_skills._WORKSPACE))
         content += _facts
     # Без таван до края на хода: deque(maxlen) изхвърляше посред задачата
     # системния промпт и самата заявка (виж agent_core.bounded_history).
@@ -2071,7 +2075,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         genesis_skills.REMOVAL_ASKED = claim_check.asks_removal(user_input)
         genesis_skills.ASKED_ABOUT = user_input or ""
         genesis_skills.CHANGED_NOW.clear()
-    _lists = [c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS]
+    _known_files = [k(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for k in _KNOWN_CHECKS]
+    _lists = [*(c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS), *_known_files]
+    _read_once = False
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":
         content += _commit.hint() + _rename.hint() + "".join(c.hint() for c in _lists)
@@ -2166,6 +2172,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
             if tool_calls:
                 _unique_call_ids(tool_calls, round_i)
                 assistant_msg["tool_calls"] = tool_calls
+            if not tool_calls and os.environ.get("GENESIS_LOCAL_ONLY") == "1":
+                for _known in _known_files:
+                    assistant_msg["content"] = _known.short(assistant_msg["content"])
             messages.append(assistant_msg)
             _remember("assistant", response if response.strip() else
                       f"[повикани {len(tool_calls or [])} tool(-а)]")
@@ -2602,6 +2611,11 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 break
             _ready_list = ""
             if os.environ.get("GENESIS_LOCAL_ONLY") == "1" and not plan_mode.active():
+                for _known in _known_files:
+                    tool_results = [_known.brief(r) for r in tool_results]
+                if not _read_once:
+                    _full, tool_results = tool_results, [brief_code(user_input, r, Path(genesis_skills._WORKSPACE)) for r in tool_results]
+                    _read_once = _full != tool_results
                 _ready_list = "".join(c.after(tool_results) for c in _lists) or _run_check.after(tool_results)
             # Инструкцията живее в budget, за да я маха budget_history от
             # старите резултати — пречеше на опашката им (2026-10-11).

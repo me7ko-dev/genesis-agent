@@ -8,6 +8,8 @@ import ast
 import csv
 import difflib
 import io
+import json
+import os
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -24,9 +26,9 @@ _SIDE = re.compile(r"\b(?:(?P<low>под|below|under)|(?P<high>над|above|over
 _NOT_A_VALUE = re.compile(r"(?:.*[ _])?(?:id|no|nr|№|номер|year|година|date|дата|day|ден|month|месец|week|седмица|phone|телефон|zip|code|код)", re.IGNORECASE)
 _EDGE = re.compile(r"\b(?:(?P<low>най-(?:малк|ниск|евтин|слаб|млад)\w*|минимал\w*|min(?:imum)?|lowest|smallest|least|cheapest)"
                    r"|най-(?:голям|висок|скъп|добр|стар|много)\w*|максимал\w*|max(?:imum)?|highest|largest|biggest|most)\b", re.IGNORECASE)
-_CHANGE = re.compile(r"\b(?:напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
+_CHANGE = re.compile(r"\b(?:подреди|сортирай|нареди|sort|order|напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
-_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
+_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv|json)\b", re.IGNORECASE)
 
 _SPLIT = re.compile(r"\b(?:раздели|разбий|split)\b", re.IGNORECASE)
 _NO_HEADER = re.compile(r"\b(?:без|no|without)\b[^.\n]{0,20}(?:заглав\w+|header)", re.IGNORECASE)
@@ -44,6 +46,19 @@ def _shown(value: Decimal) -> str:
     return f"{value:f}".rstrip("0").rstrip(".") if "." in f"{value:f}" else f"{value:f}"
 
 
+def _json_rows(text: str) -> list[list[str]]:
+    """Списък от еднакви плоски обекти като таблица; друго — празно."""
+    try:
+        data = json.loads(text, parse_int=str, parse_float=str)
+    except RecursionError:
+        return []
+    if not isinstance(data, list) or not data or not all(isinstance(d, dict) and list(d) == list(data[0]) for d in data):
+        return []
+    if not all(v is None or isinstance(v, (str, bool)) for d in data for v in d.values()):
+        return []
+    return [list(data[0]), *(["" if v is None else str(v) for v in d.values()] for d in data)]
+
+
 def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
     """(разделител, редове) на таблица в проекта; без редове — няма такава или не се чете."""
     from genesis_agent import sandbox
@@ -53,6 +68,8 @@ def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
                 or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
             return "", []
         text = path.read_text(encoding="utf-8-sig")
+        if path.suffix.lower() == ".json":
+            return ",", _json_rows(text)
         head = text.split("\n", 1)[0]
         mark = max((",", ";", "\t"), key=head.count)                # Excel на български пише с „;“ и 12,50
         return mark, [r for r in csv.reader(io.StringIO(text), delimiter=mark) if any(c.strip() for c in r)]
@@ -63,7 +80,7 @@ def _table(name: str, workspace: Path) -> tuple[str, list[list[str]]]:
 def header_hint(request: str, workspace: Path) -> list[str]:
     """Жив qwen3:4b, 2027-01-01: „раздели people.csv по град“ → два файла без `name,city`."""
     names = list(dict.fromkeys(_FILE.findall(request)))
-    here = [n for n in names if (workspace / n).is_file()]
+    here = [n for n in names if (workspace / n).is_file() and not n.lower().endswith(".json")]
     if len(here) != 1 or not (_SPLIT.search(request) or len(names) > 1) or _NO_HEADER.search(request):
         return []
     mark, rows = _table(here[0], workspace)
@@ -97,6 +114,38 @@ def _groups(asked: str, mark: str, rows: list[list[str]]) -> tuple[str, list[str
         if len(fit) == 1 and any(_number(r[fit[0]], mark == ";") is None for r in rows[1:]):
             return rows[0][fit[0]].strip(), [r[fit[0]].strip() for r in rows[1:]], asked[:m.start()] + " " + asked[m.end():]
     return "", [], asked
+
+
+_HOW_MANY = {"два": 2, "двама": 2, "двата": 2, "двете": 2, "двамата": 2, "три": 3, "трима": 3, "трите": 3, "тримата": 3, "четири": 4, "четирите": 4, "четиримата": 4, "пет": 5, "петте": 5,
+             "петимата": 5, "десет": 10, "десетте": 10, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
+_TOP = re.compile(r"(?<![\w.,])(?:(?P<n>\d{1,2})(?:-?т[ео])?|(?P<w>" + "|".join(sorted(_HOW_MANY, key=len, reverse=True)) + r"))(?![\w.,]*\d)\s+(?!(?:реда?|rows?|lines?)\b)", re.IGNORECASE)
+
+
+_TIMES = r"[`'\"“”]?\s*(?:\*|×|x|х|по|times)\s*[`'\"„“]?"
+
+
+def product_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко струват общо всички стоки в items.json (price * stock)?“ — 70 събираеми наум, над 200 s
+    (жив qwen3:4b, 2027-01-02)."""
+    names = list(dict.fromkeys(_FILE.findall(request)))
+    asked = _FILE.sub(" ", request)
+    if len(names) != 1 or not _STAT.search(asked) or _CHANGE.search(asked):
+        return []
+    mark, rows = _table(names[0], workspace)
+    if len(rows) < 2 or any(len(r) != len(rows[0]) for r in rows):
+        return []
+    heads = [h.strip() for h in rows[0]]
+    for i, a in enumerate(heads):
+        for j, b in enumerate(heads):
+            found = re.search(rf"(?<!\w){re.escape(a)}{_TIMES}{re.escape(b)}(?!\w)", asked, re.IGNORECASE) if a and b and i != j else None
+            if not found or _PART.search(asked[:found.start()] + " " + asked[found.end():]):
+                continue
+            first, second = ([_number(r[k], mark == ";") for r in rows[1:]] for k in (i, j))
+            parts = [x * y for x, y in zip(first, second, strict=True) if x is not None and y is not None]
+            if len(parts) != len(rows) - 1:
+                return []
+            return [(f"Сметнато от Genesis в {names[0]} ({len(parts)} реда): сборът на {a} * {b} е: {_shown(sum(parts, Decimal(0)))}. {WHOLE_ANSWER}")]
+    return []
 
 
 def column_hint(request: str, workspace: Path) -> list[str]:
@@ -157,6 +206,15 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         top = min(values) if most["low"] else max(values)
         who = [r[0].strip() for r in rows[1:] if _number(r[said[0]], mark == ";") == top]
         edge = f"; {'най-малкото' if most['low'] else 'най-голямото'} е при {rows[0][0].strip()} {', '.join(who)}" if len(who) <= 10 else ""
+        # „Кои са петте клиента с най-голяма sum“ — подреждане на 80 реда наум, 66 s (същият ден).
+        many = _TOP.search(asked)
+        if many and (count := int(many["n"] or 0) or _HOW_MANY.get((many["w"] or "").lower(), 0)) and 1 < count < len(values) and not empty:
+            ranked_rows = sorted(zip(values, (r[0].strip() for r in rows[1:]), strict=True), key=lambda x: x[0], reverse=not most["low"])
+            if len({who for _, who in ranked_rows}) == len(ranked_rows):
+                rest = [who for v, who in ranked_rows[count:] if v == ranked_rows[count - 1][0]]
+                return [(f"Сметнато от Genesis: {count} с {'най-малко' if most['low'] else 'най-голямо'} {rows[0][said[0]].strip()} в {names[0]} са "
+                         f"{'; '.join(f'{who}: {_shown(v)}' for v, who in ranked_rows[:count])}." + (f" Със същата стойност като последния са и: {', '.join(rest[:10])}." if rest else "")
+                         + f" {WHOLE_ANSWER}")]
     # „Кой клиент е похарчил най-много общо?“ при два реда на клиент: най-големият РЕД беше 20 и
     # точно той стана отговорът, вместо сборът 25 (жив qwen3:4b, 2027-01-02).
     groups: dict[str, Decimal] = {}
@@ -342,6 +400,111 @@ def imports_hint(request: str, workspace: Path) -> list[str]:
     return []
 
 
+_LEVELS = {"ERROR": r"грешк\w*|ERRORS?", "WARN": r"предупрежден\w*|WARN(?:ING)?S?"}
+_LEVEL_ASK = re.compile(r"\b(?:колко|брой|брои|преброй|кои|коя|кой|which|how\s+many|count|most)\b", re.IGNORECASE)
+_LEVEL_OTHER = re.compile(r"\b(?:напиши|поправи|оправи|махни|изтрий|запиши|извади|скрипт\w*|функци\w*|програм\w*|между|след|преди|без|освен|първ\w*|последн\w*|реда?|"
+                          r"write|fix|remove|delete|save|extract|script|function|between|after|before|without|except|first|last|lines?)\b", re.IGNORECASE)
+_LOG_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:log|txt)\b", re.IGNORECASE)
+_LOG_BY = re.compile(r"\b(?:(?:в|на|от|in)\s+)?(?:кой|кое|коя|всеки|всяка|which|each|every|по|per|by)\s+(?P<w>[^\W\d]{3,})", re.IGNORECASE)
+
+
+def log_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко грешки (ERROR) има в app.log и в кой модул са най-много?“ Жив qwen3:4b, 2027-01-02, 150 реда:
+    „15, по 3 във всеки модул“, а са 38 — разпределението беше измислено, за да излезе равно."""
+    from genesis_agent import sandbox
+    from genesis_agent.notifier import redact
+    names = list(dict.fromkeys(_LOG_FILE.findall(request)))
+    asked = _LOG_FILE.sub(" ", request)
+    levels = [level for level, rx in _LEVELS.items() if re.search(rf"\b(?:{rx})\b", asked, re.IGNORECASE)]
+    if len(names) != 1 or len(levels) != 1 or not _LEVEL_ASK.search(asked) or _LEVEL_OTHER.search(asked) or re.search(r"\d", asked):
+        return []
+    path = workspace / names[0]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return []
+        rows = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+    mark = re.compile(r"\bERROR\b" if levels[0] == "ERROR" else r"\bWARN(?:ING)?\b")
+    found = [ln for ln in rows if mark.search(ln)]
+    if not found:
+        return []
+    level = (mark.search(found[0]) or [""])[0]
+    groups: dict[str, int] = {}
+    by = ""
+    for m in _LOG_BY.finditer(asked):
+        word = m["w"].lower()
+        if re.fullmatch(_LEVELS[levels[0]], word, re.IGNORECASE):
+            keys = [redact(re.sub(r"^[\s:\]|-]+", "", ln[x.end():]).strip())[:80] for ln in found if (x := mark.search(ln))]
+        elif re.fullmatch(r"час\w*|hours?", word):
+            keys = [f"{x[1]}:00" for ln in found if (x := re.search(r"(?<![\d:])(\d{2}):\d{2}(?::\d{2})?\b", ln))]
+        elif re.fullmatch(r"ден\w*|дни\w*|дат\w*|days?|dates?", word):
+            keys = [x[0] for ln in found if (x := re.search(r"\b\d{4}-\d{2}-\d{2}\b", ln))]
+        else:
+            stem = word[:max(4, len(word) - 2)]
+            hits = [re.findall(rf"(?<![\w-]){re.escape(stem)}[\w.-]*", ln, re.IGNORECASE) for ln in found]
+            keys = [h[0] for h in hits if len(h) == 1]
+        if len(keys) == len(found) and 1 <= len(set(keys)) <= 30:
+            by = word
+            for key in keys:
+                groups[key] = groups.get(key, 0) + 1
+            break
+    if not by:
+        return [f"Преброено от Genesis: {len(found)} реда в {names[0]} са с {level}."]
+    ranked = sorted(groups.items(), key=lambda g: -g[1])
+    top = [k for k, n in ranked if n == ranked[0][1]]
+    return [(f"Преброено от Genesis: {len(found)} реда в {names[0]} са с {level}; по {by}: {', '.join(f'{k} — {n}' for k, n in ranked)}. "
+            f"Най-много: {', '.join(top)} ({'по ' if len(top) > 1 else ''}{ranked[0][1]}). {WHOLE_ANSWER}")]
+
+
+_SIZE_ASK = re.compile(r"\bна[йи]-?\s?(?:(?P<low>мал\w+)|голе?м\w+|теж\w+)\s+(?:(?P<ext>\.?[A-Za-z0-9]{1,5})\s+)?файл\w*"
+                       r"|\bфайл\w*\b[^\n?]{0,40}\b(?:на[йи]-?\s?(?:много\s+(?:място|памет)|голе?м\w+))"
+                       r"|\b(?:largest|biggest|heaviest|(?P<low2>smallest))\s+(?:(?P<ext2>\.?[A-Za-z0-9]{1,5})\s+)?files?\b", re.IGNORECASE)
+_SIZE_LIMITS = re.compile(r"\b(?:напиши|направи|създай|добави|изтрий|махни|премести|раздели|функци\w*|скрипт\w*|програм\w*|клас\w*|ред(?:а|ове)|"
+                          r"write|create|make|add|delete|remove|move|split|function|script|lines?)\b", re.IGNORECASE)
+_IN_DIR = re.compile(r"\b(?:в|във|in|under)\s+(?:папка(?:та)?\s+|the\s+)?[`'\"„“]?(?P<d>[\w.-]+(?:/[\w.-]+)*)/?[`'\"“”]?", re.IGNORECASE)
+
+
+def sizes_hint(request: str, workspace: Path) -> list[str]:
+    """„Кой е най-големият файл тук и колко е голям?“ Жив qwen3:4b, 2027-01-02: прочете трите файла
+    (100 s) и си измисли размерите — 12000 байта вместо 40000. Размерът се пита от диска, не се чете."""
+    from genesis_agent import sandbox
+    from genesis_skills import _SKIP_DIRS
+    asked = _SIZE_ASK.search(request)
+    if not asked or _SIZE_LIMITS.search(request):
+        return []
+    root, where = workspace, ""
+    for m in _IN_DIR.finditer(request):
+        if ".." not in m["d"] and (workspace / m["d"]).is_dir() and not (workspace / m["d"]).is_symlink():
+            root, where = workspace / m["d"], f" в {m['d']}"
+            break
+    if where and sandbox.sensitive_path_reason(root.as_posix() + "/"):
+        return []
+    ext = (asked["ext"] or asked["ext2"] or "").lower().lstrip(".")
+    sizes: list[tuple[int, str]] = []
+    skipped: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        at = Path(dirpath)
+        skipped.update(d for d in dirnames if d in _SKIP_DIRS)
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and d != "genesis_data" and not sandbox.sensitive_path_reason((at / d).as_posix() + "/")]
+        for f in filenames:
+            try:
+                if (not ext or f.lower().endswith("." + ext)) and not (at / f).is_symlink() and not sandbox.file_secret_reason(at / f):
+                    sizes.append(((at / f).stat().st_size, (at / f).relative_to(workspace).as_posix()))
+            except OSError:
+                continue
+        if len(sizes) > 20_000:
+            return []
+    if not sizes:
+        return []
+    low = asked["low"] or asked["low2"]
+    sizes.sort(key=lambda x: (x[0] if low else -x[0], x[1]))
+    said = "; ".join(f"{name} — {size} байта" + (f" ({size / 1024:.1f} KB)" if size >= 1024 else "") for size, name in sizes[:5])
+    kind = f" .{ext}" if ext else ""
+    return [f"Измерено от Genesis{where}: {'най-малките' if low else 'най-големите'}{kind} файлове са {said}"
+            + (f"; без {', '.join(sorted(skipped))}" if skipped else "") + f". {WHOLE_ANSWER}"]
+
+
 def missing_numbers(hint: str, reply: str) -> str:
     """Сметнатото от Genesis, ако в отговора липсва някое от числата му; "" — предадени са.
 
@@ -354,5 +517,9 @@ def missing_numbers(hint: str, reply: str) -> str:
         return ""
     told = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", reply)
     wanted = re.findall(r": (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно)", fact[0]) if fact[0].startswith("Сметнато") else re.findall(r"Genesis: (\d+)", fact[0])
+    # Изброил е и 17-те стоки, без да каже „17“: това е отговорът на „кои“ (жив qwen3:4b, 2027-01-02).
+    listed = fact[0].partition("отговарят на условието: ")[2].rstrip(". ").split(", ")
+    if listed != [""] and all(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", reply) for name in listed):
+        return ""
     lost = [n for n in wanted if not re.search(rf"(?<![\d.,]){re.escape(n).replace(chr(92) + '.', '[.,]')}(?![\d]|[.,]\d)", told)]
     return fact[0] if lost else ""

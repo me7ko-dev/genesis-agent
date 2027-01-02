@@ -149,6 +149,16 @@ def _no_real_search(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_turn(monkeypatch):
+    """Каквото ходът помни за заявката, не минава в следващия тест: „махни …“ от един файл
+    спираше предупреждението за изгубен ред в друг, щом редът им е друг (2027-01-02)."""
+    import genesis_skills
+    monkeypatch.setattr(genesis_skills, "REMOVAL_ASKED", False)
+    monkeypatch.setattr(genesis_skills, "ASKED_ABOUT", "")
+    monkeypatch.setattr(genesis_skills, "CHANGED_NOW", set())
+
+
+@pytest.fixture(autouse=True)
 def _no_real_notifications(monkeypatch):
     """genesis_agent.autonomous_loop.run_autonomous_loop() calls notifier.notify()
     unconditionally on every mission, success or failure — and tests/test_autonomous_loop.py
