@@ -242,3 +242,66 @@ def test_the_listed_names_are_the_answer(ws, reply, lost):
 def test_other_json_is_not_a_table(ws, data):
     (ws / "x.json").write_text(json.dumps(data), encoding="utf-8")
     assert "Genesis" not in local_hint("Каква е сумата на a в x.json?", ws)
+
+
+def _lines(ws, name: str = "c.csv") -> list[str]:
+    return read(ws, name)
+
+
+def _replies(*texts):
+    left = list(texts)
+    return lambda: left.pop(0) if len(left) > 1 else left[0]
+
+
+@pytest.mark.parametrize("ask, want", [
+    ("Изтрий от c.csv всички клиенти от Варна.", [HEAD, *(r for r in ROWS if ",Варна," not in r)]),
+    ("Махни колоната city от c.csv.", ["name,sum", *(",".join(r.split(",")[::2]) for r in ROWS)]),
+    ("Преименувай колоната city на town в c.csv.", ["name,town,sum", *ROWS]),
+    ("В c.csv смени града на Клиент40 на Бургас.", [HEAD, *(r.replace(r.split(",")[1], "Бургас") if r.startswith("Клиент40,") else r for r in ROWS)]),
+    ("Change the sum of Клиент7 to 1000 in c.csv", [HEAD, *(",".join([*r.split(",")[:2], "1000"]) if r.startswith("Клиент7,") else r for r in ROWS)])])
+def test_a_table_is_changed(ws, monkeypatch, capsys, ask, want):
+    rc, out, _ = _turn(monkeypatch, capsys, ask, _replies("Готово, c.csv е обновен."))
+    assert rc == 0 and out["ok"] and _lines(ws) == want, out["warnings"]
+
+
+@pytest.mark.parametrize("ask", [
+    "Изтрий c.csv", "Изтрий от c.csv клиентите от Бургас.", "Изтрий от c.csv неплатените клиенти от Русе.", "Изтрий от c.csv повтарящите се редове.", "Махни колоната nope от c.csv",
+    "Преименувай колоната city на sum в c.csv", "В c.csv смени града на Клиент400 на Бургас.", "В c.csv смени sum на Клиент4 на много.", "В c.csv смени града на Клиент4 на Бургас и sum на 5."])
+def test_unclear_changes_are_left_to_the_model(ws, ask):
+    assert not any(c(ask, ws).wrong() for c in TABLE_CHECKS)
+
+
+def test_two_rows_with_that_name_are_not_guessed(ws):
+    (ws / "c.csv").write_text("\n".join([HEAD, *ROWS, "Клиент4,Русе,1"]) + "\n", encoding="utf-8")
+    assert not any(c("В c.csv смени града на Клиент4 на Бургас.", ws).wrong() for c in TABLE_CHECKS)
+
+
+NEW = "[EDIT_FILE: c.csv]\nКлиент81,София,55\n[END_EDIT]"
+
+
+def test_only_the_new_row_is_sent(ws, monkeypatch, capsys):
+    rc, out, asked = _turn(monkeypatch, capsys, "Добави в c.csv клиент Клиент81 от София със sum 55.", _replies(NEW, "Клиент81 е добавен в c.csv."))
+    assert rc == 0 and out["ok"] and _lines(ws) == [HEAD, *ROWS, "Клиент81,София,55"] and "не го преписвай" in asked[0], out["warnings"]
+
+
+@pytest.mark.parametrize("ask, body", [("Смени града на Клиент4", "Клиент4,София,55"), ("Добави клиент", "Клиент81,София"), ("Добави клиент", ROWS[0]), ("Добави клиент", "Клиент81,София,…")])
+def test_other_bodies_are_not_new_rows(ws, monkeypatch, ask, body):
+    monkeypatch.setattr(gs, "ASKED_ABOUT", ask)
+    gs.parse_and_execute_tools(f"[EDIT_FILE: c.csv]\n{body}\n[END_EDIT]")
+    assert _lines(ws) == [HEAD, *ROWS]
+
+
+def test_wrong_totals_in_a_report_are_caught(ws, monkeypatch, capsys):
+    totals = {c: sum(_sum(r) for r in ROWS if f",{c}," in r) for c in ("Русе", "Варна", "Пловдив")}
+    bad, good = (f"[WRITE_FILE: report.txt]\n{text}\n[END_WRITE]" for text in ("Русе: 762\nВарна: 1037\nПловдив: 917", "\n".join(f"{c} - {n}" for c, n in totals.items())))
+    rc, out, asked = _turn(monkeypatch, capsys, "Направи report.txt с общата сума по градове от c.csv.", _replies(bad, good, "Отчетът е в report.txt."))
+    assert rc == 0 and out["ok"] and str(totals["Русе"]) in asked[0] and str(totals["Русе"]) in "\n".join(_lines(ws, "report.txt")), out["warnings"]
+
+
+@pytest.mark.parametrize("ask, said", [
+    ("Има ли повтарящи се имейли в u.csv и кои са?", "2 повтарящи се стойности в email в u.csv: a@a.bg (3 пъти), b@a.bg (2 пъти)."), ("Има ли повтарящи се имена в u.csv?", "0 повтарящи се стойности в name"),
+    ("Колко дублирани реда има в u.csv?", ""), ("Напиши скрипт, който намира повтарящите се имейли в u.csv", ""), ("Are there duplicate rows in u.csv?", "0 повтарящи се редове")])
+def test_repeated_values_are_counted(ws, ask, said):
+    (ws / "u.csv").write_text("name,email\nАна,a@a.bg\nБоян,b@a.bg\nВера,a@a.bg\nГого,b@a.bg\nДора,a@a.bg\nЕва,c@a.bg\n", encoding="utf-8")
+    got = local_hint(ask, ws)
+    assert said in got if said else "повтарящи се стойности" not in got

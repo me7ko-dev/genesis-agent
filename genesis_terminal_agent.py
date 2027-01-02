@@ -170,6 +170,7 @@ from genesis_agent.paths import (
 )
 from genesis_agent.rename_check import RenameCheck as _RenameCheck
 from genesis_agent.repeat_guard import RepeatGuard as _RepeatGuard
+from genesis_agent.table_check import ReportCheck as _ReportCheck
 from genesis_agent.terminal_text import safe as _terminal_safe
 from genesis_agent.text_check import KNOWN_CHECKS as _KNOWN_CHECKS
 from genesis_agent.text_check import brief_code
@@ -2076,7 +2077,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
         genesis_skills.ASKED_ABOUT = user_input or ""
         genesis_skills.CHANGED_NOW.clear()
     _known_files = [k(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for k in _KNOWN_CHECKS]
-    _lists = [*(c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in _LIST_CHECKS), *_known_files]
+    _lists = [*(c(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd()) for c in (*_LIST_CHECKS, _ReportCheck)), *_known_files]
     _read_once = False
     _unchanged = _UnchangedCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     if os.environ.get("GENESIS_LOCAL_ONLY") == "1":

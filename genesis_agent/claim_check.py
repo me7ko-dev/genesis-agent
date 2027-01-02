@@ -1787,7 +1787,7 @@ def local_hint(request: str, workspace: Path) -> str:
         text_numbers_hint,
         uses_hint,
     )
-    from genesis_agent.table_check import rows_hint
+    from genesis_agent.table_check import new_row_hint, rows_hint, twice_hint
     from genesis_agent.text_check import one_function_hint
     hints = []
     if name := wanted_file(request, "", workspace):
@@ -1819,6 +1819,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
     hints += one_function_hint(request or "", workspace) + (product_hint(request or "", workspace) or rows_hint(request or "", workspace))
+    hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
