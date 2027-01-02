@@ -150,6 +150,7 @@ from genesis_agent.code_check import OptionCheck as _OptionCheck
 from genesis_agent.code_check import RunCheck as _RunCheck
 from genesis_agent.code_check import SilentCheck as _SilentCheck
 from genesis_agent.code_check import TestEditCheck as _TestEditCheck
+from genesis_agent.code_check import TrialDataCheck as _TrialDataCheck
 from genesis_agent.code_check import node_command
 from genesis_agent.commit_check import WARNING as _COMMIT_WARNING
 from genesis_agent.commit_check import CommitCheck as _CommitCheck
@@ -2106,8 +2107,9 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                            brief=os.environ.get("GENESIS_LOCAL_ONLY") == "1")
     # Разминаване в изхода на собствената проверка (code_check, 2026-11-05).
     _mismatch = _MismatchCheck()
-    _crash = _CrashCheck()
+    _crash = _CrashCheck(user_input)
     _silent = _SilentCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
+    _trial = _TrialDataCheck(user_input, Path(genesis_skills._WORKSPACE) if genesis_skills else Path.cwd())
     _option_check = _OptionCheck(user_input)
     # Отказана редакция, която никой не е повторил (claim_check, 2026-12-28).
     _refused = claim_check.RefusedEdits()
@@ -2228,6 +2230,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     _mismatch.observe(result)
                     _crash.observe(result)
                     _silent.observe(result)
+                    _trial.observe(result)
                     _option_check.observe(result)
                     _refused.observe(result)
                     _lost.observe(result)
@@ -2311,6 +2314,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                 _mismatch.observe(_r)
                 _crash.observe(_r)
                 _silent.observe(_r)
+                _trial.observe(_r)
                 _option_check.observe(_r)
                 _refused.observe(_r)
                 _lost.observe(_r)
@@ -2370,6 +2374,13 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     ui.warn("Сравнявам новата функция със старата.")
                     response = _shown
                     continue
+                # Преди „пробвай кода“: пускаше файл, за който вече се знаеше какво не е наред, и 200 s
+                # гадаеше защо командата показва само упътването (жив qwen3:4b, 2027-01-02, 2 от 2).
+                _list = next((c for c in _lists if c.due() and not c.waits(response)), None) if not _planning else None
+                if _list is not None and os.environ.get("GENESIS_LOCAL_ONLY") == "1" and (_shown := _list.shown(response)):
+                    ui.warn(f"{_list.name} още не е какъвто се иска — записвам готовия.")
+                    response = _shown
+                    continue
                 if _run_check.due() and not _planning:
                     ui.warn("Написа код — казвам му да го пробва и извън примерите.")
                     messages.append({"role": "system", "content": _run_check.note()})
@@ -2394,11 +2405,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                     with ui.thinking("Търся защо мълчи…", "aesthetic"):
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
-                _list = next((c for c in _lists if c.due()), None) if not _planning else None
-                if _list is not None and os.environ.get("GENESIS_LOCAL_ONLY") == "1" and (_shown := _list.shown(response)):
-                    ui.warn(f"{_list.name} още не е какъвто се иска — записвам готовия.")
-                    response = _shown
-                    continue
+                _list = next((c for c in _lists if c.due() and not c.waits(response)), None) if not _planning else None
                 if _list is not None:
                     ui.warn("Файлът не е какъвто се иска — казвам му какво липсва.")
                     messages.append({"role": "system", "content": _list.note()})
@@ -2507,7 +2514,7 @@ def _run_turn_once(messages: "deque", user_input: str, ui: "TurnUI", extra: str 
                         response, tool_calls = ask_genesis(messages, tools=_turn_tools())
                     continue
                 for _line in () if _planning else (_crash.still(), _silent.still(), _rename.warning(), _unchanged.warning(response),
-                                                     *(c.warning() for c in _lists)):
+                                                     *(c.warning() for c in _lists), _trial.still()):
                     if _line:
                         ui.warn(_line)
                 if not _planning and _commit.missing(response):

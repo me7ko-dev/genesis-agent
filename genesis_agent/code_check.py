@@ -627,6 +627,10 @@ class OptionCheck:
 CRASH_WARNING = "⚠ Кодът, сменен в този ход, гърми"
 # Само грешки, които идват от самия код: ValueError за лош вход или липсващ пакет
 # може да са редни.
+_USAGE_OUT = re.compile(r"^(?:usage|use|използван\w*|употреба|начин на употреба|грешка: използв\w*)\b", re.IGNORECASE)
+# След командата в заявката идва какво прави, а не неин аргумент: „expenses.py total показва …“.
+_WHAT_IT_DOES = (r"(?:[`'\"“”]|\s*(?:[,.;:)—–]|->|→|$)|\s+(?:ги|я|го|ще|да|и|показва\w*|изписва\w*|печата\w*|извежда\w*|смята\w*|брои\w*|дава|връща\w*|"
+                 r"трие|изтрива\w*|изчиства\w*|записва\w*|shows?|prints?|lists?|displays?|outputs?|clears?|and|should|must|to)\b)")
 _CODE_BUG = re.compile(r"^(?:NameError|UnboundLocalError|SyntaxError|IndentationError|TabError|ImportError|"
                        r"AttributeError|ReferenceError)\b[^\n]*", re.MULTILINE)
 
@@ -637,10 +641,25 @@ class CrashCheck:
     Жив qwen3:4b, 2027-01-01: NameError: os, отговор „трябва да се добави импорт“ —
     и край: счупен server.py с ok:true. Твърдение „работи“ няма, затова claim_check мълчи."""
 
-    def __init__(self) -> None:
+    def __init__(self, request: str = "") -> None:
+        self._request = request or ""
         self._files: set[str] = set()
         self._crash: tuple[str, str] | None = None
         self._nudged = False
+
+    def _only_usage(self, command: str, result: str) -> str:
+        """Командата от самата заявка показа само упътването.
+
+        Жив qwen3:4b, 2027-01-02: `if len(sys.argv) < 3` отказваше `expenses.py total`, rc=1, а отговорът
+        беше „няма нужда от допълнителни действия, функционалността е изпълнена“."""
+        script = _SCRIPT_RUN.search(command)
+        if not script or not script["rest"].strip():
+            return ""
+        asked = " ".join([Path(script["file"]).name, *script["rest"].split()])
+        said = result.split("\n", 1)[1].strip() if "\n" in result else ""
+        if not _USAGE_OUT.match(said) or not re.search(rf"(?<![\w./-]){re.escape(asked)}(?={_WHAT_IT_DOES})", self._request, re.IGNORECASE):
+            return ""
+        return f"показва само упътването „{said.splitlines()[0][:100]}“, а заявката иска точно тази команда да работи — виж проверката на sys.argv"
 
     def observe(self, result: str) -> None:
         result = result or ""
@@ -653,7 +672,13 @@ class CrashCheck:
             return
         bugs = list(_CODE_BUG.finditer(result)) if head.group(2) not in ("0", "None") else []
         ours = any(re.search(rf"(?<![\w-]){re.escape(f)}\b", result) for f in self._files)
-        self._crash = (head.group(1).strip()[:120], bugs[-1][0][:200]) if bugs and ours else None
+        command = head.group(1).strip()[:120]
+        ours = ours or any(re.search(rf"(?<![\w-]){re.escape(f)}\b", command) for f in self._files)
+        why = bugs[-1][0][:200] if bugs else self._only_usage(command, result) if ours else ""
+        if why and ours:
+            self._crash = command, why
+        elif self._crash is None or self._crash[0] == command or "упътването" not in self._crash[1]:
+            self._crash = None          # друга команда, която тръгва, не поправя отказаната
 
     def due(self) -> bool:
         return self._crash is not None and not self._nudged
@@ -661,11 +686,14 @@ class CrashCheck:
     def note(self) -> str:
         self._nudged = True
         assert self._crash is not None
-        return (f"[проверка на кода] `{self._crash[0]}` гърми: {self._crash[1]}. Кодът го смени ти, така че не е готово. "
+        does = "" if "упътването" in self._crash[1] else " гърми:"
+        return (f"[проверка на кода] `{self._crash[0]}`{does} {self._crash[1]}. Кодът го смени ти, така че не е готово. "
                 "Поправи го СЕГА с EDIT_FILE и пусни същата команда пак; не обяснявай какво трябва да се направи.")
 
     def still(self) -> str:
-        return f"{CRASH_WARNING}: {self._crash[1]}" if self._crash and self._nudged else ""
+        if not self._crash or not self._nudged:
+            return ""
+        return f"{CRASH_WARNING}: {self._crash[0] + ' ' if 'упътването' in self._crash[1] else ''}{self._crash[1]}"
 
 
 SILENT_WARNING = "⚠ Програмата не печата нищо"
@@ -924,3 +952,49 @@ class TestEditCheck:
                 "кодът, не тестът. Тест се сменя само ако заявката го иска или тестът противоречи "
                 "на условието — тогава го кажи изрично в отговора (кой ред и защо). Иначе върни "
                 "теста както беше и поправи кода.")
+
+
+_DATA_FILE = re.compile(r"(?<![\w./\\-])[\w-]+\.(?:json|csv|tsv|db|sqlite3?|txt)\b", re.IGNORECASE)
+
+
+class TrialDataCheck:
+    """Файлът с данни на новата програма, пълен с проби на самия модел.
+
+    Жив qwen3:4b, 2027-01-02: „python expenses.py add 12.50 храна записва разход“ — проба с точно това,
+    и първият истински разход от 10.25 даваше „общо 22.75“ (3 от 3; също todo.json и notes.json).
+    Само се казва: триенето на файл е решение на оператора."""
+
+    def __init__(self, request: str, root: Path) -> None:
+        self._root, self._ran, self._programs = root, False, set[str]()
+        self._new = [n for n in dict.fromkeys(_DATA_FILE.findall(request or "")) if not (root / n).exists()]
+
+    def observe(self, result: str) -> None:
+        result = result or ""
+        if wrote := re.findall(r"^\[(?:WRITE_FILE|EDIT_FILE): ([^\]\n]+)\] ✓", result, re.MULTILINE):
+            names = {Path(p).name for p in wrote}
+            self._programs |= {n for n in names if n.endswith((".py", ".js", ".mjs"))}
+            self._new = [n for n in self._new if n not in names]        # поискан от човека, записан направо
+            return
+        head = _RUN_HEADER.match(result)
+        if head and any(re.search(rf"(?<![\w-]){re.escape(n)}\b", head.group(1)) for n in self._programs):
+            self._ran = True
+
+    def _left(self) -> list[str]:
+        if not self._ran:
+            return []
+        out = []
+        for name in self._new:
+            try:
+                data = (self._root / name).read_bytes()[:200]
+            except OSError:
+                continue
+            if re.sub(rb"[\s\[\]{}]", b"", data):
+                out.append(name)
+        return out
+
+    def still(self) -> str:
+        left = self._left()
+        if not left:
+            return ""
+        return (f"В {', '.join(left)} останаха данните от пробите на програмата. "
+                f"За чисто начало изтрий {'го' if len(left) == 1 else 'ги'} или кажи „изтрий {' и '.join(left)}“.")
