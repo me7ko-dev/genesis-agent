@@ -82,6 +82,12 @@ def test_other_orders_are_left_to_the_model(ws, ask):
     assert not any(c(ask, ws).wrong() for c in TABLE_CHECKS)
 
 
+def test_a_long_table_is_not_put_in_the_reminder(ws):
+    note = SortCsvCheck("Подреди c.csv по sum", ws).note()
+    assert "редовете не са каквито се иска" in note and len(note) < 300
+    assert "[WRITE_FILE: new.csv]" in FilterCsvCheck("Запиши в new.csv само клиентите от Русе от c.csv", ws).note()
+
+
 def test_dates_are_sorted_as_dates(ws):
     rows = [f"п{i},{i % 28 + 1}.{i % 12 + 1}.2026" for i in range(1, 30)]
     (ws / "d.csv").write_text("\n".join(["name,date", *rows]), encoding="utf-8")

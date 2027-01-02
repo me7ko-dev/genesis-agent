@@ -114,6 +114,13 @@ class _TableCheck(_ListCheck):
     def _ready(self, limit: int = _READY_LINES) -> str:
         return super()._ready(_MAX_ROWS) if self._expected else ""
 
+    def note(self) -> str:
+        """Без самата таблица, когато е дълга: 5000 реда в напомнянето са цял контекст."""
+        if len(self._want) <= _READY_LINES:
+            return super().note()
+        self._nudged = True
+        return f"[Система]: {self.wrong()}. Заявката не е изпълнена — поправи файла СЕГА (с кратък скрипт, не на ръка)."
+
     def after(self, results: list[str]) -> str:
         if not self.name or len(self._want) <= _SMALL:
             return super().after(results) if self.name else ""
