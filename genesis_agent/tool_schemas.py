@@ -916,6 +916,16 @@ def _shape(node: ast.stmt, moved: set[str]) -> str:
                   "", ast.unparse(node))
 
 
+def _same_call(new: ast.stmt, old: ast.stmt) -> bool:
+    """Пробата накрая с други стойности: `if __name__ == "__main__":` или `print(total(…))`.
+
+    Жив qwen3:4b, 2027-01-02: верният цял файл с `vat=10` в примера беше отказан два пъти, 130 s."""
+    if isinstance(new, ast.If) and isinstance(old, ast.If):
+        return "__name__" in ast.dump(old.test) and ast.dump(new.test) == ast.dump(old.test) and not new.orelse and not old.orelse and len(new.body) >= len(old.body)
+    return isinstance(new, ast.Expr) and isinstance(old, ast.Expr) and isinstance(new.value, ast.Call) and isinstance(old.value, ast.Call) \
+        and ast.dump(new.value.func) == ast.dump(old.value.func)
+
+
 def same_outline(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато редакцията има същите части в същия ред като файла —
     различни са само стойности, тела и вносове.
@@ -936,7 +946,7 @@ def same_outline(body: str, source: str) -> tuple[str, str] | None:
     if len(parts[0]) < 2 or len(parts[0]) != len(parts[1]):
         return None
     for m, t in zip(*parts, strict=True):
-        if type(m) is not type(t) or _bound_name(m) != _bound_name(t) or not _bound_name(m) and ast.dump(m) != ast.dump(t):
+        if type(m) is not type(t) or _bound_name(m) != _bound_name(t) or not _bound_name(m) and ast.dump(m) != ast.dump(t) and not _same_call(m, t):
             return None
         if isinstance(m, _DEFS) and isinstance(t, _DEFS) and (
                 len(m.decorator_list) < len(t.decorator_list)

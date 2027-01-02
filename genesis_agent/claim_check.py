@@ -1866,7 +1866,13 @@ def local_hint(request: str, workspace: Path) -> str:
         from genesis_skills import _few_files
         if few := _few_files(workspace, 30):
             hints.append(f"Файлове в проекта: {few}.")
+    if hints and not re.search(r"[а-я]", _MENTIONED_FILE_RE.sub(" ", request or ""), re.IGNORECASE) or hints and _IN_ENGLISH.match(request or ""):
+        # Подсказката е на български и „How many clients…“ получаваше отговор на български (2027-01-02).
+        hints.append("Answer in English.")
     return "\n\n(" + " ".join(hints) + ")" if hints else ""
+
+
+_IN_ENGLISH = re.compile(r"\s*(?:how|what|which|who|where|why|when|is|are|does|do|can|list|show|add|change|fix|remove|delete|write|make|create)\s+[a-z]+\b", re.IGNORECASE)
 
 
 def wanted_file_nudge(name: str) -> str:
