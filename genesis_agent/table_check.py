@@ -18,6 +18,7 @@ from genesis_agent.list_check import (
     TABLE_WARNING,
     CsvJsonCheck,
     _ListCheck,
+    only_some,
 )
 
 _MAX_ROWS, _SMALL = 5000, 12
@@ -87,6 +88,10 @@ class KnownFileCheck(_ListCheck):
         super().__init__("", root)
         self._root, self._want, self._sources = root, list[str](), list[str]()
         self._stamp: tuple[int, int] | None = None
+
+    def partly(self) -> bool:
+        """Смята само част от заявката: другите подсказки остават."""
+        return False
 
     def _knows(self, target: str, want: list[str]) -> None:
         import genesis_skills
@@ -183,6 +188,9 @@ class _TableCheck(KnownFileCheck):
         said = request or ""
         for n in names:
             said = said.replace(n, " ")
+        from genesis_agent.parts_check import split_request
+        if split_request(request)[0]:
+            return                          # две искания: parts_check ги смята едно по едно
         if not names or any(Path(n).suffix.lower() not in (".csv", ".tsv") for n in names) or _CODE.search(said.strip()):
             return
         planned = self._planned(request, said, names)
@@ -224,7 +232,7 @@ class MergeCsvCheck(_TableCheck):
     what = "{source} са с еднакви колони, общо {rows} реда."
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
-        if len(names) < 3 or not _MERGE_ASK.search(said) or _MERGE_OTHER.search(said):
+        if len(names) < 3 or only_some(request) or not _MERGE_ASK.search(said) or _MERGE_OTHER.search(said):
             return None
         *self._sources, target = names
         if not re.search(rf"\b(?:в|във|into|to|in|as)\s+(?:(?:един|нов|един\s+нов|a|one|new)\s+)?(?:файл\s+|file\s+)?[`'\"„“]?{re.escape(target)}", request) \
@@ -281,7 +289,8 @@ def _tests(table: _Table, said: str) -> list[tuple[int, Callable[[str], bool]]]:
             return []                 # „от Русе и Варна“ — и двете или кое да е?
         if hits:
             tests.append((i, _same_as(hits[0])))
-    digits = _NUMBER.findall(said)
+    # „Клиент3“ е име, не сравнение с 3.
+    digits = re.findall(r"(?<![\w.,-])-?\d+(?:[.,]\d+)?", said)
     if len(digits) > 1 or len(tests) > 1:
         return []
     if digits:
@@ -340,7 +349,7 @@ class SortCsvCheck(_TableCheck):
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         where = self._source_and_target(request, names)
-        if not where or not _SORT_ASK.search(said) or _SORT_OTHER.search(re.sub(r"\bfirst\b", " ", said) if _UP.search(said) or _DOWN.search(said) else said):
+        if not where or only_some(request) or not _SORT_ASK.search(said) or _SORT_OTHER.search(re.sub(r"\bfirst\b", " ", said) if _UP.search(said) or _DOWN.search(said) else said):
             return None
         table = self._read(where[0])
         fit = [i for i, h in enumerate(table.head) if re.search(_named(h), said, re.IGNORECASE)]
@@ -393,7 +402,7 @@ class NewColumnCheck(_TableCheck):
 
     def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
         asked = _NEW_COLUMN.fullmatch(said.strip())
-        if len(names) != 1 or not asked or _COLUMN_OTHER.search(said):
+        if len(names) != 1 or not asked or only_some(request) or _COLUMN_OTHER.search(said):
             return None
         table = self._read(names[0])
         if not table.rows or asked["n"].lower() in (h.lower() for h in table.head):
