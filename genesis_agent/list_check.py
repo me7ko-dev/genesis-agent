@@ -43,10 +43,11 @@ BUTTON_WARNING = "⚠ Новият бутон не прави нищо"
 UNUSED_WARNING = "⚠ Изнесената функция не се ползва"
 CONST_WARNING = "⚠ Константата не се ползва навсякъде"
 SLOW_WARNING = "⚠ Функцията още е бавна"
+MENU_WARNING = "⚠ Връзката не е в менюто на всички страници"
 WARNINGS = (DUP_WARNING, SORT_WARNING, EXTRACT_WARNING, KEY_WARNING, NUMBER_WARNING, SECRET_WARNING, COMMENT_WARNING, TIDY_WARNING,
             MOVED_WARNING, IMPORT_WARNING, SECTION_WARNING, SHARED_WARNING,
             ROWS_WARNING, PACKAGES_WARNING, ADD_WARNING, MUTATES_WARNING, CLASS_WARNING,
-            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING)
+            MOVE_DEF_WARNING, PHONE_WARNING, BUTTON_WARNING, UNUSED_WARNING, CONST_WARNING, SLOW_WARNING, MENU_WARNING)
 _ASK = re.compile(r"\b(?:(?:пре)?махн\w*|изтри\w*|изчисти\w*|remove|delete|drop)\b[^.\n]{0,40}?"
                   r"\b(?:повтарящ\w*|повторени\w*|дублира\w*|дубликат\w*|duplicates?|duplicated|repeated)\b", re.IGNORECASE)
 _ANY_CASE = re.compile(r"(?:големи\w*\s+(?:и|или)\s+малки|малки\w*\s+(?:и|или)\s+големи|главни\w*\s+(?:и|или)\s+малки|"
@@ -1694,7 +1695,83 @@ class CacheCheck(_ListCheck):
         return f"{self.name} — {self._def} още вика себе си по същия начин и не помни вече сметнатото"
 
 
+_MENU_ASK = re.compile(r"(?=.*\b(?:връзк\w+|линк\w*|links?)\b)(?=.*\b(?:меню\w*|навигаци\w*|nav\w*|menus?)\b)"
+                       r".*\b(?:двете|трите|всички(?:те)?|всяка|both|all|every|each)\s+(?:\S+\s+)?(?:страниц\w*|файл\w*|pages?|files?)\b", re.IGNORECASE | re.DOTALL)
+_EVERY_PAGE = re.compile(r"\b(?:всички(?:те)?|всяка|all|every|each)\s+(?:\S+\s+)?(?:страниц\w*|pages?)\b", re.IGNORECASE)
+_NAV = re.compile(r"<nav\b[^>]*>.*?</nav>", re.IGNORECASE | re.DOTALL)
+_NAV_LINK = re.compile(r"<a\b[^>]*\bhref\s*=[^>]*>(?P<t>.*?)</a>", re.IGNORECASE | re.DOTALL)
+
+
+class MenuCheck(_ListCheck):
+    """„Направи about.html … и добави връзка към нея в менюто на двете страници“. Жив qwen3:4b,
+    2027-01-02: връзката беше само в новата страница, index.html не беше пипан, а отговорът —
+    „връзка към него в менюто на двете страници“, ok:true."""
+
+    warn = MENU_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__("", root)
+        self._root, self._pages = root, list[str]()
+        pages = [f for f in dict.fromkeys(_FILE.findall(request or "")) if f.lower().endswith((".html", ".htm"))]
+        fresh = [f for f in pages if not (root / f).exists()]
+        if len(fresh) != 1 or "/" in fresh[0] or not _MENU_ASK.search(request):
+            return
+        others = [f for f in pages if f != fresh[0]]
+        if _EVERY_PAGE.search(request):
+            others = sorted({*others, *(p.name for p in root.glob("*.html"))})[:20]
+        self._new = self._from = fresh[0]
+        self._pages = [*others, fresh[0]]
+
+    def hint(self) -> str:
+        return ""
+
+    def _ready(self, limit: int = _READY_LINES) -> str:
+        return super()._ready(max(limit, 200)) if self._expected else ""
+
+    def _menu(self, page: str) -> tuple[str, re.Match[str] | None]:
+        self._path = self._root / page
+        text = self._text()
+        menus = list(_NAV.finditer(text))
+        return text, menus[0] if len(menus) == 1 else None
+
+    def wrong(self) -> str:
+        was, self._expected, self.name = self.name, [], ""
+        if not self._pages or not (self._root / self._new).is_file():
+            return ""
+        link = re.compile(rf"""href\s*=\s*["'](?:\./)?{re.escape(self._new)}["'#?]""", re.IGNORECASE)
+        label, missing = "", []
+        for page in self._pages:
+            text, menu = self._menu(page)
+            if menu and (own := next((a for a in _NAV_LINK.finditer(menu[0]) if link.search(a[0])), None)):
+                label = label or own["t"]
+            elif menu and _NAV_LINK.search(menu[0]):
+                missing.append((page, text, menu))
+            elif text and page != self._new:
+                return ""                   # страница без меню: къде да иде връзката, не е ясно
+        if not missing:
+            return ""
+        if not label and (title := re.search(r"<h1\b[^>]*>(.*?)</h1>|<title>(.*?)</title>", self._menu(self._new)[0], re.IGNORECASE | re.DOTALL)):
+            label = re.sub(r"<[^>]+>", "", title[1] or title[2]).strip()
+        if not label:
+            return ""
+        self.name, text, menu = missing[0]
+        self._path = self._root / self.name
+        if self.name != was:
+            self._taken = False
+        last = list(_NAV_LINK.finditer(menu[0]))[-1]
+        at, end = menu.start() + last.start(), menu.start() + last.end()
+        fresh = re.sub(r"""(\bhref\s*=\s*)(?:"[^"]*"|'[^']*')""", lambda m: f'{m[1]}"{self._new}"', last[0].split(">", 1)[0] + ">", count=1)
+        fresh = re.sub(r"""\s+(?:aria-current|class)\s*=\s*["'](?:page|active|current)["']""", "", fresh) + label + "</a>"
+        item = re.search(r"<li\b[^>]*>\s*$", text[:at])
+        if item and (closed := re.match(r"\s*</li>", text[end:])):
+            at, end, fresh = item.start(), end + closed.end(), f"<li>{fresh}</li>"
+        before = text[text.rfind("\n", 0, at) + 1:at]
+        gap = "\n" + before if not before.strip() else ""
+        self._expected = (text[:end] + gap + fresh + text[end:]).splitlines()
+        return f"{self.name} — в менюто още няма връзка към {self._new}"
+
+
 CHECKS: tuple[type[_ListCheck], ...] = (DupCheck, SortCheck, ExtractCheck, KeyCheck, NumberCheck, SecretCheck, CommentCheck,
                                           TidyCheck, FileMoveCheck, ImportCheck, SectionCheck, SharedCheck,
                                           RowsCheck, PackagesCheck, AddCheck, MutatesCheck, ClassCheck,
-                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck)
+                                         MoveDefCheck, PhoneCheck, ButtonCheck, PulledCheck, ConstCheck, CacheCheck, MenuCheck)

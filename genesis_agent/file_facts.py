@@ -114,6 +114,17 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         top = min(values) if most["low"] else max(values)
         who = [r[0].strip() for r in rows[1:] if _number(r[said[0]], mark == ";") == top]
         edge = f"; {'най-малкото' if most['low'] else 'най-голямото'} е при {rows[0][0].strip()} {', '.join(who)}" if len(who) <= 10 else ""
+    # „Кой клиент е похарчил най-много общо?“ при два реда на клиент: най-големият РЕД беше 20 и
+    # точно той стана отговорът, вместо сборът 25 (жив qwen3:4b, 2027-01-02).
+    groups: dict[str, Decimal] = {}
+    if said[0] != 0 and not all(_number(r[0], mark == ";") is not None for r in rows[1:]):
+        for r in rows[1:]:
+            groups[r[0].strip()] = groups.get(r[0].strip(), Decimal(0)) + (_number(r[said[0]], mark == ";") or Decimal(0))
+    if 1 < len(groups) < len(rows) - 1 and len(groups) <= 20:
+        ranked = sorted(groups.items(), key=lambda g: -g[1])
+        edge = f"; общо по {rows[0][0].strip()}, от най-много към най-малко: {', '.join(f'{who} {_shown(v)}' for who, v in ranked)}"
+        return [(f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} ({len(values)} реда): сума {_shown(total)}, "
+                f"средно на ред {_shown(mean)}, най-малък ред {_shown(min(values))}, най-голям ред {_shown(max(values))}{edge}.")]
     return [f"Сметнато от Genesis за {rows[0][said[0]].strip()} в {names[0]} ({len(values)} числа"
             + (f", {empty} празни" if empty else "") + f"): сума {_shown(total)}, средно {_shown(mean)}, "
             f"най-малко {_shown(min(values))}, най-голямо {_shown(max(values))}{edge}{near}."]
@@ -229,3 +240,20 @@ def _all_numbers(workspace: Path, code: str, column: str) -> bool:
     at = [c.strip() for c in rows[0]].index(column)
     cells = [r[at].strip() for r in rows[1:] if len(r) > at]
     return bool(cells) and all(re.fullmatch(r"-?\d+(?:\.\d+)?", c) for c in cells)
+
+
+_DIGITS_ASK = re.compile(r"(?<![\d.,])(?P<n>[1-9]\d?)[\s-]*(?:цифр\w+|digits?)\b[^.\n]{0,40}?\b(?:започва\w*|почва\w*|start\w*|begin\w*)\s+(?:със|с|with)\s+[`'\"„“]?(?P<p>\d+)\b"
+                         r"|\b(?:започва\w*|почва\w*|start\w*|begin\w*)\s+(?:със|с|with)\s+[`'\"„“]?(?P<p2>\d+)\b[^.\n]{0,40}?(?<![\d.,])(?P<n2>[1-9]\d?)[\s-]*(?:цифр\w+|digits?)\b", re.IGNORECASE)
+
+
+def digits_hint(request: str) -> list[str]:
+    """„10 цифри, започват с 08“. Жив qwen3:4b, 2027-01-02: `08\\d{7}` (девет цифри), провери го с
+    измислени деветцифрени номера и 200 s не разбра защо не е наред."""
+    if not (m := _DIGITS_ASK.search(request)):
+        return []
+    start, many = m["p"] or m["p2"], int(m["n"] or m["n2"])
+    rest = many - len(start)
+    if rest < 1:
+        return []
+    return [(f"{many} цифри, започващи с {start}, са {start} и още {rest}: в regex {start}\\d{{{rest}}}; "
+            f"в текст — (?<!\\d){start}\\d{{{rest}}}(?!\\d), за да не хване част от по-дълго число.")]

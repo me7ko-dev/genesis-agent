@@ -1732,6 +1732,7 @@ def local_hint(request: str, workspace: Path) -> str:
     from genesis_agent.commit_check import asks_commit
     from genesis_agent.file_facts import (
         column_hint,
+        digits_hint,
         header_hint,
         marks_hint,
         text_numbers_hint,
@@ -1764,7 +1765,7 @@ def local_hint(request: str, workspace: Path) -> str:
     if _ADD_RE.search(request or "") and not _DELETES_RE.search(request or ""):
         hints.append("Добавеното е нов ред: всички останали редове на файла остават, както са.")
     hints += _count_hint(request or "", workspace) + column_hint(request or "", workspace) + marks_hint(request or "", workspace)
-    hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace)
+    hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)
