@@ -5,7 +5,8 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
-from genesis_agent.list_check import DatesCheck, MergeCsvCheck, PageTableCheck
+from genesis_agent.list_check import DatesCheck, PageTableCheck
+from genesis_agent.table_check import MergeCsvCheck
 
 PEOPLE = "name,born\nАна,15.03.1990\nБоян,1.12.1985\n"
 ISO = "name,born\nАна,1990-03-15\nБоян,1985-12-01\n"
@@ -127,7 +128,7 @@ def test_two_tables_are_merged(ws, ask):
     gs.parse_and_execute_tools(c.shown("В all.csv ще са всички редове."))
     assert read(ws, "all.csv").splitlines() == want and not c.wrong()
     (ws / "all.csv").write_text("\n".join(want[:-1]), encoding="utf-8")
-    assert "има 119 реда, а в a.csv и b.csv са общо 120" in c.wrong()
+    assert "има 119 реда, а трябва да са 120" in c.wrong()
 
 
 @pytest.mark.parametrize("text, fine", [

@@ -25,7 +25,7 @@ _SIDE = re.compile(r"\b(?:(?P<low>под|below|under)|(?P<high>над|above|over
 _NOT_A_VALUE = re.compile(r"(?:.*[ _])?(?:id|no|nr|№|номер|year|година|date|дата|day|ден|month|месец|week|седмица|phone|телефон|zip|code|код)", re.IGNORECASE)
 _EDGE = re.compile(r"\b(?:(?P<low>най-(?:малк|ниск|евтин|слаб|млад)\w*|минимал\w*|min(?:imum)?|lowest|smallest|least|cheapest)"
                    r"|най-(?:голям|висок|скъп|добр|стар|много)\w*|максимал\w*|max(?:imum)?|highest|largest|biggest|most)\b", re.IGNORECASE)
-_CHANGE = re.compile(r"\b(?:напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
+_CHANGE = re.compile(r"\b(?:подреди|сортирай|нареди|sort|order|напиши|направи|добави|създай|запиши|функци\w*|скрипт\w*|програм\w*|колона\s+\w+,\s+ко\w+|"
                      r"write|make|create|add|function|script)\b", re.IGNORECASE)
 _FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:csv|tsv)\b", re.IGNORECASE)
 
@@ -100,6 +100,11 @@ def _groups(asked: str, mark: str, rows: list[list[str]]) -> tuple[str, list[str
     return "", [], asked
 
 
+_HOW_MANY = {"два": 2, "двама": 2, "двата": 2, "двете": 2, "двамата": 2, "три": 3, "трима": 3, "трите": 3, "тримата": 3, "четири": 4, "четирите": 4, "четиримата": 4, "пет": 5, "петте": 5,
+             "петимата": 5, "десет": 10, "десетте": 10, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
+_TOP = re.compile(r"(?<![\w.,])(?:(?P<n>\d{1,2})(?:-?т[ео])?|(?P<w>" + "|".join(sorted(_HOW_MANY, key=len, reverse=True)) + r"))(?![\w.,]*\d)\s+(?!(?:реда?|rows?|lines?)\b)", re.IGNORECASE)
+
+
 def column_hint(request: str, workspace: Path) -> list[str]:
     """Само при точно една спомената числова колона и без условие кои редове."""
     names = list(dict.fromkeys(_FILE.findall(request)))
@@ -158,6 +163,15 @@ def column_hint(request: str, workspace: Path) -> list[str]:
         top = min(values) if most["low"] else max(values)
         who = [r[0].strip() for r in rows[1:] if _number(r[said[0]], mark == ";") == top]
         edge = f"; {'най-малкото' if most['low'] else 'най-голямото'} е при {rows[0][0].strip()} {', '.join(who)}" if len(who) <= 10 else ""
+        # „Кои са петте клиента с най-голяма sum“ — подреждане на 80 реда наум, 66 s (същият ден).
+        many = _TOP.search(asked)
+        if many and (count := int(many["n"] or 0) or _HOW_MANY.get((many["w"] or "").lower(), 0)) and 1 < count < len(values) and not empty:
+            ranked_rows = sorted(zip(values, (r[0].strip() for r in rows[1:]), strict=True), key=lambda x: x[0], reverse=not most["low"])
+            if len({who for _, who in ranked_rows}) == len(ranked_rows):
+                rest = [who for v, who in ranked_rows[count:] if v == ranked_rows[count - 1][0]]
+                return [(f"Сметнато от Genesis: {count} с {'най-малко' if most['low'] else 'най-голямо'} {rows[0][said[0]].strip()} в {names[0]} са "
+                         f"{'; '.join(f'{who}: {_shown(v)}' for v, who in ranked_rows[:count])}." + (f" Със същата стойност като последния са и: {', '.join(rest[:10])}." if rest else "")
+                         + f" {WHOLE_ANSWER}")]
     # „Кой клиент е похарчил най-много общо?“ при два реда на клиент: най-големият РЕД беше 20 и
     # точно той стана отговорът, вместо сборът 25 (жив qwen3:4b, 2027-01-02).
     groups: dict[str, Decimal] = {}
@@ -341,6 +355,63 @@ def imports_hint(request: str, workspace: Path) -> list[str]:
                    if near else f"има само: {', '.join(defs[:10]) or 'нито една функция'}.")
             return [f"{names[0]} внася {a.name} от {where}, а там такова име няма, {fix}"]
     return []
+
+
+_LEVELS = {"ERROR": r"грешк\w*|ERRORS?", "WARN": r"предупрежден\w*|WARN(?:ING)?S?"}
+_LEVEL_ASK = re.compile(r"\b(?:колко|брой|брои|преброй|кои|коя|кой|which|how\s+many|count|most)\b", re.IGNORECASE)
+_LEVEL_OTHER = re.compile(r"\b(?:напиши|поправи|оправи|махни|изтрий|запиши|извади|скрипт\w*|функци\w*|програм\w*|между|след|преди|без|освен|първ\w*|последн\w*|реда?|"
+                          r"write|fix|remove|delete|save|extract|script|function|between|after|before|without|except|first|last|lines?)\b", re.IGNORECASE)
+_LOG_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.(?:log|txt)\b", re.IGNORECASE)
+_LOG_BY = re.compile(r"\b(?:(?:в|на|от|in)\s+)?(?:кой|кое|коя|всеки|всяка|which|each|every|по|per|by)\s+(?P<w>[^\W\d]{3,})", re.IGNORECASE)
+
+
+def log_hint(request: str, workspace: Path) -> list[str]:
+    """„Колко грешки (ERROR) има в app.log и в кой модул са най-много?“ Жив qwen3:4b, 2027-01-02, 150 реда:
+    „15, по 3 във всеки модул“, а са 38 — разпределението беше измислено, за да излезе равно."""
+    from genesis_agent import sandbox
+    from genesis_agent.notifier import redact
+    names = list(dict.fromkeys(_LOG_FILE.findall(request)))
+    asked = _LOG_FILE.sub(" ", request)
+    levels = [level for level, rx in _LEVELS.items() if re.search(rf"\b(?:{rx})\b", asked, re.IGNORECASE)]
+    if len(names) != 1 or len(levels) != 1 or not _LEVEL_ASK.search(asked) or _LEVEL_OTHER.search(asked) or re.search(r"\d", asked):
+        return []
+    path = workspace / names[0]
+    try:
+        if not path.resolve().is_relative_to(workspace.resolve()) or not path.is_file() or path.stat().st_size > 5_000_000 or sandbox.file_secret_reason(path):
+            return []
+        rows = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+    mark = re.compile(r"\bERROR\b" if levels[0] == "ERROR" else r"\bWARN(?:ING)?\b")
+    found = [ln for ln in rows if mark.search(ln)]
+    if not found:
+        return []
+    level = (mark.search(found[0]) or [""])[0]
+    groups: dict[str, int] = {}
+    by = ""
+    for m in _LOG_BY.finditer(asked):
+        word = m["w"].lower()
+        if re.fullmatch(_LEVELS[levels[0]], word, re.IGNORECASE):
+            keys = [redact(re.sub(r"^[\s:\]|-]+", "", ln[x.end():]).strip())[:80] for ln in found if (x := mark.search(ln))]
+        elif re.fullmatch(r"час\w*|hours?", word):
+            keys = [f"{x[1]}:00" for ln in found if (x := re.search(r"(?<![\d:])(\d{2}):\d{2}(?::\d{2})?\b", ln))]
+        elif re.fullmatch(r"ден\w*|дни\w*|дат\w*|days?|dates?", word):
+            keys = [x[0] for ln in found if (x := re.search(r"\b\d{4}-\d{2}-\d{2}\b", ln))]
+        else:
+            stem = word[:max(4, len(word) - 2)]
+            hits = [re.findall(rf"(?<![\w-]){re.escape(stem)}[\w.-]*", ln, re.IGNORECASE) for ln in found]
+            keys = [h[0] for h in hits if len(h) == 1]
+        if len(keys) == len(found) and 1 <= len(set(keys)) <= 30:
+            by = word
+            for key in keys:
+                groups[key] = groups.get(key, 0) + 1
+            break
+    if not by:
+        return [f"Преброено от Genesis: {len(found)} реда в {names[0]} са с {level}."]
+    ranked = sorted(groups.items(), key=lambda g: -g[1])
+    top = [k for k, n in ranked if n == ranked[0][1]]
+    return [(f"Преброено от Genesis: {len(found)} реда в {names[0]} са с {level}; по {by}: {', '.join(f'{k} — {n}' for k, n in ranked)}. "
+            f"Най-много: {', '.join(top)} ({'по ' if len(top) > 1 else ''}{ranked[0][1]}). {WHOLE_ANSWER}")]
 
 
 _SIZE_ASK = re.compile(r"\bна[йи]-?\s?(?:(?P<low>мал\w+)|голе?м\w+|теж\w+)\s+(?:(?P<ext>\.?[A-Za-z0-9]{1,5})\s+)?файл\w*"
