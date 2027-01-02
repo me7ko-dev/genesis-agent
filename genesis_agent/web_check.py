@@ -235,6 +235,9 @@ def _made_buttons(script: str) -> list[tuple[str, str]]:
     for m in _BUTTON.finditer(script):
         names = [n for a in re.findall(r"\b(?:id|class|name|data-[\w-]+)\s*=\s*\\?[\"']([^\"'\\]*)", m["a"]) for n in a.split()]
         other = script[:m.start()] + script[m.end():]
+        if names and _wired_too_early(script, m.start(), names):
+            found.append((re.sub(r"<[^>]+>|\s+", " ", m["t"]).strip(), ""))
+            continue
         if "${" in m["a"] or _ACTS.search(m["a"]) or any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", other) for n in names) \
                 or re.search(r"querySelector|getElementsBy", other):
             continue
@@ -247,6 +250,26 @@ def _made_buttons(script: str) -> list[tuple[str, str]]:
             said = re.search(rf"(?<![\w$]){name}\.(?:textContent|innerText|innerHTML)\s*=\s*[\"'`]([^\"'`\n]*)", other)
             found.append((said[1].strip() if said else "", ""))
     return found
+
+
+def _wired_too_early(script: str, at: int, names: list[str]) -> bool:
+    """Бутонът се ражда при клик, а `querySelectorAll('.delete').forEach(…)` най-горе се изпълнява веднъж,
+    още преди да има такива (жив qwen3:4b, 2027-01-02, 1 от 3: „при клик изтрива задачата“)."""
+    bare = re.sub(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`", lambda s: "_" * len(s[0]), script)
+    depth, start, tops = 0, 0, []
+    for i, c in enumerate(bare):
+        depth += (c in "{([") - (c in "})]")
+        if depth == 0 and c in ";\n" and bare[start:i].strip():
+            tops.append((start, i))
+            start = i + 1
+    tops.append((start, len(script)))
+    mine = next((script[a:b] for a, b in tops if a <= at < b), "")
+    if depth or not re.match(r"[^{]*(?:\.on\w+\s*=|\.addEventListener\()", mine):
+        return False
+    uses = [script[a:b] for a, b in tops if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", script[a:b]) for n in names) and not a <= at < b]
+    inside = re.sub(r"<[^>]*>", "", mine)
+    return bool(uses) and not any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", inside) for n in names) \
+        and all(re.match(r"\s*document\.querySelectorAll\([^)]*\)\.forEach\(", u) for u in uses)
 
 
 def dead_buttons(path: Path, content: str) -> tuple[list[tuple[str, str]], str]:

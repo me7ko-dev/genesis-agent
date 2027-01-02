@@ -68,6 +68,21 @@ DEL = "  li.innerHTML += '<button class=\"delete\">Изтрий</button>';\n"
 BTN = "  const b = document.createElement('button');\n  b.textContent = 'Изтрий';\n  li.appendChild(b);\n"
 
 
+def test_a_button_wired_before_it_exists_is_dead(ws):
+    from genesis_agent.list_check import ButtonCheck
+    early = "document.querySelectorAll('.delete').forEach(b => {\n  b.addEventListener('click', () => b.parentElement.remove());\n});\n"
+    (ws / "todo.html").write_text(PAGE, encoding="utf-8")
+    check = ButtonCheck("Добави до всяка задача в todo.html бутон „Изтрий“, който я маха.", ws)
+    made = PAGE.replace("  document.getElementById('list').app", DEL + "  document.getElementById('list').app")
+    (ws / "todo.html").write_text(made.replace("</script>", early + "</script>"), encoding="utf-8")
+    assert "не прави нищо" in check.wrong()
+    (ws / "todo.html").write_text(made.replace("};\n</script>", "  " + early + "};\n</script>"), encoding="utf-8")     # вътре, след добавянето
+    assert not check.wrong()
+    shown = made.replace("document.getElementById('add').onclick = () =>", "function show()").replace("</script>", "show();\n" + early + "</script>")
+    (ws / "todo.html").write_text(shown, encoding="utf-8")
+    assert not check.wrong()
+
+
 @pytest.mark.parametrize("more, dead", [
     (DEL, True), (BTN, True), (DEL.replace("class", "onclick=\"this.parentNode.remove()\" class"), False), (DEL + "  li.querySelector('.delete').onclick = () => li.remove();\n", False), (DEL + "  li.lastChild.onclick = () => li.remove();\n", False),
     (DEL + "  li.onclick = e => { if (e.target.className == 'x') li.remove(); };\n", False), (BTN + "  b.onclick = () => li.remove();\n", False), (BTN + "  b.addEventListener('click', () => li.remove());\n", False), (BTN + "  wire(b, li);\n", False),
@@ -77,7 +92,7 @@ def test_a_button_made_by_the_script_has_to_work(ws, more, dead):
     from genesis_agent.list_check import ButtonCheck
     (ws / "todo.html").write_text(PAGE, encoding="utf-8")
     check = ButtonCheck("Добави до всяка задача в todo.html бутон „Изтрий“, който я маха.", ws)
-    assert not check.wrong()
+    assert not check.wrong() and "del.onclick = () => li.remove(); li.appendChild(del);" in check.hint()
     (ws / "todo.html").write_text(PAGE.replace("  document.getElementById('list').app", more + "  document.getElementById('list').app"), encoding="utf-8")
     assert bool(check.wrong()) == dead
     assert not dead or "„Изтрий“ не прави нищо" in check.wrong() and "li.remove()" in check.wrong()
