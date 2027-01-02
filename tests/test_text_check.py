@@ -7,7 +7,12 @@ import pytest
 
 import genesis_skills as gs
 from genesis_agent.claim_check import local_hint
-from genesis_agent.text_check import KNOWN_CHECKS, RenameHereCheck, ReplaceCheck
+from genesis_agent.text_check import (
+    KNOWN_CHECKS,
+    DeleteDefCheck,
+    RenameHereCheck,
+    ReplaceCheck,
+)
 
 BIG = "".join(f'def f{i}(x):\n    """Стъпка {i}."""\n    y = x * {i}\n    return y + {i}\n\n\n' for i in range(40))
 MAIN = "def main():\n    # f3 е третата\n    print(f3(1), f33(1), f'{f3(2)}')\n\n\nif __name__ == '__main__':\n    main()\n"
@@ -130,3 +135,65 @@ def test_a_long_file_is_outlined_once(ws, monkeypatch, capsys):
 def test_an_outlined_file_cannot_be_overwritten(ws, monkeypatch, capsys):
     _turn(monkeypatch, capsys, "f25 в big.py трябва да прибавя 26. Поправи я.", "[READ_FILE: big.py]", "[WRITE_FILE: big.py]\ndef f25(x):\n    return 1\n[END_WRITE]", "Готово.")
     assert read(ws, "big.py") == BIG + MAIN
+
+
+def test_a_function_is_deleted(ws, monkeypatch, capsys):
+    rc, out, asked = _turn(monkeypatch, capsys, "Изтрий функцията f20 от big.py.", "f20 е махната от big.py.")
+    now = read(ws, "big.py")
+    assert rc == 0 and out["ok"] and "Ако я сменяш" not in asked[0], out["warnings"]
+    i = BIG.index("def f20(")
+    assert now == BIG[:i] + BIG[BIG.index("def f21("):] + MAIN
+
+
+@pytest.mark.parametrize("ask, other", [("Изтрий функцията f3 от big.py", ""), ("Изтрий функцията f20 от big.py", "from big import f20\n"), ("Изтрий функцията nope от big.py", ""),
+                                        ("Изтрий функцията f20 от big.py и добави f99", "")])
+def test_a_used_function_is_not_deleted(ws, ask, other):
+    if other:
+        (ws / "use.py").write_text(other, encoding="utf-8")
+    assert not DeleteDefCheck(ask, ws).wrong()
+
+
+CONFIG = {".json": "{\n" + "".join(f'  "option_{i}": {i},\n' for i in range(50)) + '  "timeout": 30,\n  "host": "a",\n  "debug": true\n}\n',
+          ".py": "".join(f"OPTION_{i} = {i}\n" for i in range(50)) + "timeout = 30    # секунди\nhost = 'a'\ndebug = True\n",
+          ".yml": "".join(f"option_{i}: {i}\n" for i in range(50)) + "timeout: 30\nhost: 'a'\ndebug: true\n"}
+
+
+@pytest.mark.parametrize("suffix", [".json", ".py", ".yml"])
+@pytest.mark.parametrize("ask, old, new", [("Направи timeout 60 в {f}.", "30", "60"), ("Change debug to false in {f}", "rue", "alse"), ("Смени host от a на b.bg в {f}", "a", "b.bg")])
+def test_a_setting_is_changed(ws, monkeypatch, capsys, suffix, ask, old, new):
+    (ws / f"conf{suffix}").write_text(CONFIG[suffix], encoding="utf-8")
+    rc, out, _ = _turn(monkeypatch, capsys, ask.format(f=f"conf{suffix}"), f"Сменено е в conf{suffix}.")
+    was, now = CONFIG[suffix].splitlines(), read(ws, f"conf{suffix}").splitlines()
+    changed = [(a, b) for a, b in zip(was, now, strict=True) if a != b]
+    assert rc == 0 and out["ok"] and len(changed) == 1 and old in changed[0][0] and new in changed[0][1], out["warnings"]
+    assert changed[0][0].split("#")[1:] == changed[0][1].split("#")[1:]
+
+
+@pytest.mark.parametrize("ask", ["Направи timeout една в conf.json", "Направи debug 5 в conf.json", "Смени timeout от 20 на 60 в conf.json", "Направи nope 60 в conf.json", "Направи timeout 60 и host b в conf.json"])
+def test_an_unclear_setting_is_left_to_the_model(ws, ask):
+    (ws / "conf.json").write_text(CONFIG[".json"], encoding="utf-8")
+    assert not any(c(ask, ws).wrong() for c in KNOWN_CHECKS)
+
+
+SHOP = "class Shop:\n" + "".join(f"    def m{i}(self):\n        return {i}\n\n" for i in range(60)) + "    def total(self, items):\n        s = 0\n        for i in items:\n            s = i\n        return s\n"
+TOTAL = "def total(self, items):\n    return sum(items)\n"
+
+
+@pytest.mark.parametrize("body, taken", [(TOTAL, True), ("    def total(self, items):\n        return sum(items)\n", True), (TOTAL.replace("total", "other"), False), (TOTAL.replace("return sum(items)", "…"), False)])
+def test_one_method_alone(ws, body, taken):
+    (ws / "shop.py").write_text(SHOP, encoding="utf-8")
+    out = gs.parse_and_execute_tools(f"[EDIT_FILE: shop.py]\n{body}[END_EDIT]")[0]
+    now = read(ws, "shop.py")
+    assert ("✓" in out) is taken and (now == SHOP[:SHOP.index("    def total")] + "    def total(self, items):\n        return sum(items)\n" if taken else now == SHOP)
+
+
+def test_a_method_of_two_classes_is_unclear(ws):
+    two = SHOP + "\n\nclass Other:\n    def total(self, items):\n        return 0\n"
+    (ws / "shop.py").write_text(two, encoding="utf-8")
+    gs.parse_and_execute_tools(f"[EDIT_FILE: shop.py]\n{TOTAL}[END_EDIT]")
+    assert read(ws, "shop.py") == two and "Ето total" not in local_hint("total в shop.py греши", ws)
+
+
+def test_the_method_in_question_is_shown(ws):
+    (ws / "shop.py").write_text(SHOP, encoding="utf-8")
+    assert "Ето total от него (ред 182–186)" in local_hint("Методът total в shop.py връща грешна сума. Поправи го.", ws)

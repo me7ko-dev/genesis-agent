@@ -21,6 +21,7 @@ import difflib
 import itertools
 import json
 import re
+import textwrap
 from typing import Any
 
 FULL_TOOLS: list[dict] = [
@@ -1363,6 +1364,32 @@ def without_old_copy(body: str, source: str) -> str:
     return "\n".join(lines) if gone else body
 
 
+def _one_method(new: str, source: str) -> tuple[str, str] | None:
+    """Само новият вид на един метод, със или без отстъпа му в класа (жив qwen3:4b, 2027-01-02: верният
+    `def total(self, items)` беше отказан, после — целият клас от 190 реда наново, над 200 s)."""
+    text = textwrap.dedent(new).strip("\n")
+    try:
+        mine, tree = ast.parse(text).body, ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(mine) != 1 or not isinstance(mine[0], (ast.FunctionDef, ast.AsyncFunctionDef)) or "..." in text and "..." not in source or "…" in text and "…" not in source:
+        return None
+    if next((a.arg for a in mine[0].args.args), "") not in ("self", "cls") or any(_bound_name(t) == mine[0].name for t in tree.body):
+        return None
+    old = [m for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for m in c.body if isinstance(m, _DEFS) and m.name == mine[0].name]
+    if len(old) != 1 or type(old[0]) is not type(mine[0]) or getattr(old[0], "decorator_list", []) and not mine[0].decorator_list:
+        return None
+    lines = source.split("\n")
+    first, last = _first_line(old[0]), old[0].end_lineno or old[0].lineno
+    if first > 1 and lines[first - 1][:old[0].col_offset].strip():
+        return None
+    fresh = textwrap.indent(text, lines[first - 1][:old[0].col_offset]).split("\n")
+    known = {ln.strip() for ln in lines}
+    if fresh == lines[first - 1:last] or any("#" in ln and ln.strip() not in known for ln in text.split("\n")[(mine[0].end_lineno or 0):]):
+        return None
+    return source, "\n".join([*lines[:first - 1], *fresh, *lines[last:]])
+
+
 def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     """(стар, нов), когато EDIT_FILE носи само новия вид на цели функции и класове
     или на целия файл (жив qwen3:4b, 2026-12-31: така пише почти винаги и след
@@ -1373,6 +1400,8 @@ def whole_definition(body: str, source: str) -> tuple[str, str] | None:
     new = (fenced[1] if fenced else body).replace("\r\n", "\n").strip("\n")
     if new.count("...") > source.count("...") or new.count("…") > source.count("…"):
         return None
+    if method := _one_method(new, source):
+        return method
     try:
         mine, theirs = ast.parse(new).body, ast.parse(source).body
     except (SyntaxError, ValueError, RecursionError):

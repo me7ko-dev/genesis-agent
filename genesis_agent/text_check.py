@@ -19,7 +19,7 @@ _WHERE = r"(?:във|в|из|in|inside|within)\s+(?:целия\s+|файла\s+|
 _ALL = r"(?:навсякъде|на\s+всички\s+места|everywhere)"
 _TERM = r"(?:\"(?P<{0}q>[^\"\n]+)\"|'(?P<{0}s>[^'\n]+)'|`(?P<{0}b>[^`\n]+)`|„(?P<{0}d>[^“”\"\n]+)[“”\"]|(?P<{0}w>[^\s\"'`„“”]+?))"
 _REPLACE_ASK = re.compile(
-    r"\s*(?:моля\s+|please\s+)?(?:смени|замени|промени|replace|change)\s+(?P<all0>всички\s+|all\s+)?(?:(?!от\s|from\s)[^\W\d]+\s+){0,2}?(?:(?:от|from)\s+)?" + _TERM.format("a")
+    r"\s*(?:моля\s+|please\s+)?(?:смени|замени|промени|replace|change)\s+(?P<all0>всички\s+|all\s+)?(?P<what>(?:(?!от\s|from\s)[`'\"„“]?[^\W\d][\w-]*[`'\"“”]?\s+){0,2}?)(?:(?:от|from)\s+)?" + _TERM.format("a")
     + r"\s+(?:на|с|със|to|with|by)\s+" + _TERM.format("b") + rf"(?:\s+(?P<all1>{_ALL}))?\s+" + _WHERE.format("f") + rf"(?:\s+(?P<all2>{_ALL}))?\s*[.!]?\s*", re.IGNORECASE)
 _RENAME_ASK = re.compile(
     r"\s*(?:моля\s+|please\s+)?(?:преименувай|прекръсти|rename)\s+(?:(?:функцията|класа|променливата|константата|the|function|class|variable|constant)\s+){0,2}"
@@ -77,6 +77,10 @@ class ReplaceCheck(_TextCheck):
         self._count = len(self._old.findall(text))
         # Без „навсякъде“ няколко места са въпрос кое от тях; 1.2.0 вътре в 11.2.0 не е същото.
         if not self._count or self._count > 1 and not everywhere or self._old.search(new):
+            return
+        # „Смени timeout от 20 на 60“, а timeout е 30: единственото 20 е на друга настройка.
+        about = [w for w in re.findall(r"[\w-]+", m["what"]) if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text)]
+        if about and not all(any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", ln) for w in about) for ln in text.splitlines() if self._old.search(ln)):
             return
         self.what = f"{old} се среща {self._count} {'път' if self._count == 1 else 'пъти'} в {m['f']}."
         self._was_new = text.count(new)
@@ -138,7 +142,100 @@ class RenameHereCheck(_TextCheck):
         return f"{self._old} още не е преименувано навсякъде на {self._new}"
 
 
-KNOWN_CHECKS: tuple[type[KnownFileCheck], ...] = (*TABLE_CHECKS, ReplaceCheck, RenameHereCheck)
+_DELETE_ASK = re.compile(r"\s*(?:моля\s+|please\s+)?(?:изтрий|махни|премахни|delete|remove|drop)\s+(?:(?:функцията|класа|the|function|class)\s+){1,2}"
+                         rf"[`'\"„“]?(?P<n>{_NAME})(?:\(\))?[`'\"“”]?\s+(?:от|from|in|в)\s+[`'\"„“]?(?P<f>[\w./-]*\w\.py)[`'\"“”]?\s*[.!]?\s*", re.IGNORECASE)
+
+
+class DeleteDefCheck(_TextCheck):
+    """„Изтрий функцията f20 от big.py“: „не може да бъде изтрита … операцията е невъзможна“
+    (жив qwen3:4b, 2027-01-02). Само ако никой не я ползва."""
+
+    what, said = "Функцията не се ползва никъде другаде.", "е махнато от"
+
+    def __init__(self, request: str, root: Path) -> None:
+        from genesis_agent.rename_check import _places
+        super().__init__(request, root)
+        m = _DELETE_ASK.fullmatch(request or "")
+        if not m or not (text := self._source(m["f"])):
+            return
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return
+        self._gone = m["n"]
+        made = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == self._gone]
+        if len(made) != 1 or len(tree.body) < 2 or set(_places(self._gone, root)) != {Path(m["f"]).as_posix()}:
+            return
+        rows = text.splitlines()
+        first, last = min([made[0].lineno, *(d.lineno for d in made[0].decorator_list)]), made[0].end_lineno or 0
+        if re.search(rf"\b{re.escape(self._gone)}\b", "\n".join(rows[:first - 1] + rows[last:])):
+            return
+        before, after = rows[:first - 1], rows[last:]
+        while after and not after[0].strip():
+            after.pop(0)
+        while not after and before and not before[-1].strip():
+            before.pop()
+        self._sources = [m["f"]]
+        self._knows(m["f"], before + after)
+
+    def _done(self, text: str) -> bool:
+        return not re.search(rf"\b{re.escape(self._gone)}\b", text)
+
+    def _still(self, text: str) -> str:
+        return f"{self._gone} още е там"
+
+
+_SET_ASK = re.compile(
+    r"\s*(?:моля\s+|please\s+)?(?:направи|смени|промени|сложи|задай|set|change|make)\s+(?:(?:настройката|ключа|полето|стойността\s+на|the|setting|key|value\s+of)\s+){0,2}"
+    rf"[`'\"„“]?(?P<k>{_NAME})[`'\"“”]?\s+(?:(?:да\s+(?:е|бъде)|на|to|be|=)\s+|(?:от|from)\s+(?P<was>[^\s\"']+)\s+(?:на|to)\s+)?" + _TERM.format("v")
+    + r"\s+" + _WHERE.format("f") + r"\s*[.!]?\s*", re.IGNORECASE)
+_SCALAR = r"(?P<v>\"(?:[^\"\\\n]|\\.)*\"|'[^'\n]*'|-?\d+(?:\.\d+)?|true|false|True|False)"
+_SPOT = {".json": r"(?P<b>\"{k}\"\s*:\s*)" + _SCALAR, ".py": r"(?m:^)(?P<b>{k}\s*(?::\s*\w+\s*)?=\s*)" + _SCALAR + r"(?=[ \t]*(?:#|$))",
+         ".yml": r"(?m:^)(?P<b>[ \t]*{k}:[ \t]+)" + _SCALAR + r"(?=[ \t]*(?:#|$))", ".toml": r"(?m:^)(?P<b>{k}\s*=\s*)" + _SCALAR + r"(?=[ \t]*(?:#|$))"}
+_SPOT[".yaml"] = _SPOT[".yml"]
+
+
+class SetValueCheck(_TextCheck):
+    """„Направи timeout 60 в config.json“ — 90 реда, преписвани заради един, над 200 s (2027-01-02)."""
+
+    what, said = "Ключът е само на едно място.", "е сменено в"
+
+    def __init__(self, request: str, root: Path) -> None:
+        super().__init__(request, root)
+        m = _SET_ASK.fullmatch(request or "")
+        rx = _SPOT.get(Path(m["f"]).suffix.lower()) if m else None
+        if not m or not rx or not (text := self._source(m["f"])) or len(text.splitlines()) <= self.small:
+            return
+        self._spot = re.compile(rx.replace("{k}", re.escape(m["k"])), re.MULTILINE)
+        found = list(self._spot.finditer(text))
+        new = next(m[f"v{k}"] for k in "qsbdw" if m[f"v{k}"])
+        if len(found) != 1 or len(re.findall(rf"\b{re.escape(m['k'])}\b", text)) != 1:
+            return
+        old = found[0]["v"]
+        if m["was"] and m["was"] != old.strip("\"'"):
+            return
+        if old[0] in "\"'":
+            if old[0] in new or "\\" in new:
+                return
+            new = f"{old[0]}{new}{old[0]}"
+        elif re.fullmatch(r"-?\d+(?:\.\d+)?", old):
+            if not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?", new):
+                return                      # „на 60 секунди“, „на една минута“
+        elif new.lower() not in ("true", "false"):
+            return
+        else:
+            new = new.capitalize() if old[0].isupper() else new.lower()
+        self._key, self._new, self._sources = m["k"], new, [m["f"]]
+        self._knows(m["f"], (text[:found[0].start("v")] + new + text[found[0].end("v"):]).splitlines())
+
+    def _done(self, text: str) -> bool:
+        return [m["v"] for m in self._spot.finditer(text)] == [self._new]
+
+    def _still(self, text: str) -> str:
+        return f"{self._key} още не е {self._new}"
+
+
+KNOWN_CHECKS: tuple[type[KnownFileCheck], ...] = (*TABLE_CHECKS, ReplaceCheck, RenameHereCheck, DeleteDefCheck, SetValueCheck)
 
 
 _CODE_FILE = re.compile(r"(?<![\w./\\-])[\w./\\-]*\w\.py\b")
@@ -165,10 +262,19 @@ def one_function_hint(request: str, workspace: Path) -> list[str]:
     if len(rows) < _LONG_CODE:
         return []
     made = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    methods: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for c in tree.body:
+        for n in c.body if isinstance(c, ast.ClassDef) else []:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                methods.setdefault(n.name, []).append(n)
+    # Методът се приема и сам, без класа около него; `__init__` на два класа — не е ясно чий е.
+    made = {**{k: v[0] for k, v in methods.items() if len(v) == 1}, **{k: v for k, v in made.items() if k not in methods}}
     asked = _CODE_FILE.sub(" ", request)
     if (new := _ADD_DEF.search(asked)) and new["n"] not in made:
         return [(f"{names[0]} е {len(rows)} реда — не го чети и не го преписвай. Прати само новата функция, Genesis я слага на мястото ѝ:\n"
                 f"[EDIT_FILE: {names[0]}]\ndef {new['n']}(…):\n    …\n[END_EDIT]")]
+    if re.search(r"\b(?:изтрий|махни|премахни|премести|преименувай|delete|remove|move|rename)\b", asked, re.IGNORECASE):
+        return []                           # „прати новия ѝ вид“ тук само пречи
     said = [n for n in made if re.search(rf"(?<![\w.]){re.escape(n)}(?!\w)", asked)]
     if len(said) != 1:
         return []
