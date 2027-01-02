@@ -1195,6 +1195,22 @@ def _same_keys(new: object, old: object) -> bool:
     return type(new) is type(old) or {type(new), type(old)} == {int, float}
 
 
+def new_rows(body: str, source: str, asked: str) -> tuple[str, str] | None:
+    """Само новият ред за таблица, без стар текст: отива накрая. При „добави“ — иначе редът може да е
+    новият вид на стар ред и би станал втори (жив qwen3:4b, 2027-01-02: целият файл наново, над 200 s)."""
+    fenced = _WHOLE_FENCE_RE.fullmatch(body)
+    rows = [ln.strip() for ln in (fenced[1] if fenced else body).replace("\r\n", "\n").split("\n") if ln.strip()]
+    was = [ln for ln in source.split("\n") if ln.strip()]
+    if not re.match(r"\s*(?:моля\s+|please\s+)?(?:добави|впиши|допиши|add|append)\b", asked, re.IGNORECASE) or not rows or len(was) < 2 or len(rows) > 20:
+        return None
+    mark = max((",", ";", "\t"), key=was[0].count)
+    if rows[0] == was[0].strip():
+        rows = rows[1:]
+    if not rows or not was[0].count(mark) or '"' in "".join(rows) or any(r.count(mark) != was[0].count(mark) or r in was or "…" in r or "..." in r for r in rows):
+        return None
+    return source, source.rstrip("\n") + "\n" + "\n".join(rows) + "\n"
+
+
 def _one_column_changed(new: str, source: str) -> bool:
     """Таблицата е цялата, сменена е само колона (жив qwen3:4b, 2027-01-02: верните дати
     `Ана,1990-03-15` вместо `Ана,15.03.1990` бяха отказани три пъти до края на хода)."""

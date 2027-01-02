@@ -108,9 +108,10 @@ def _groups(asked: str, mark: str, rows: list[list[str]]) -> tuple[str, list[str
             if all(dates):
                 keys = [m[1] or f"{m[4]}-{int(m[3]):02d}" for m in dates if m]
                 return "месеци", keys, asked[:month.start()] + " " + asked[month.end():]
+    from genesis_agent.table_check import _named
     for m in _BY_WHAT.finditer(asked):
         word = m["w"].lower()
-        fit = [i for i, h in enumerate(rows[0]) if (name := h.strip().lower()) and (name == word or len(name) > 3 and (word.startswith(name) or name.startswith(word)))]
+        fit = [i for i, h in enumerate(rows[0]) if (name := h.strip().lower()) and (name == word or re.fullmatch(_named(h), word, re.IGNORECASE) or len(name) > 3 and (word.startswith(name) or name.startswith(word)))]
         if len(fit) == 1 and any(_number(r[fit[0]], mark == ";") is None for r in rows[1:]):
             return rows[0][fit[0]].strip(), [r[fit[0]].strip() for r in rows[1:]], asked[:m.start()] + " " + asked[m.end():]
     return "", [], asked

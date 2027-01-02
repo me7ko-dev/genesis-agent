@@ -1495,7 +1495,14 @@ def _default_hint(request: str, workspace: Path) -> list[str]:
         return []
     args.args.append(ast.arg(arg=asked["n"]))
     args.defaults.append(value)
-    return [f"Подписът става def {found[0].name}({ast.unparse(args)}): без {asked['n']} функцията работи точно както досега."]
+    said = f"Подписът става def {found[0].name}({ast.unparse(args)}): без {asked['n']} функцията работи точно както досега."
+    # „умножава резултата“ → `return y + 20 * n`: само второто събираемо (жив qwen3:4b, 2027-01-02).
+    does = re.search(r"\b(?:(?P<mul>умнож\w*|multipl\w*)|(?P<div>раздел(?:я|и)\w*|дели|divid\w*))\s+(?:the\s+|целия\s+)?(?:резултат\w*|result)\b", request, re.IGNORECASE)
+    back = [n for n in ast.walk(found[0]) if isinstance(n, ast.Return) and n.value]
+    if does and len(back) == 1 and isinstance(value, ast.Constant) and isinstance(value.value, (int, float)) and back[0].value:
+        whole = ast.BinOp(back[0].value, ast.Mult() if does["mul"] else ast.Div(), ast.Name(asked["n"]))
+        said += f" Резултатът е целият израз: return {ast.unparse(whole)}."
+    return [said]
 
 
 _LONGEST_RE = re.compile(r"най-?\s?(?P<d>дълг|къс|крат)\w*\s+(?P<u>дум|ред|им)\w*|"
@@ -1787,7 +1794,8 @@ def local_hint(request: str, workspace: Path) -> str:
         text_numbers_hint,
         uses_hint,
     )
-    from genesis_agent.table_check import rows_hint
+    from genesis_agent.item_check import only_new_hint
+    from genesis_agent.table_check import new_row_hint, rows_hint, twice_hint
     from genesis_agent.text_check import one_function_hint
     hints = []
     if name := wanted_file(request, "", workspace):
@@ -1819,6 +1827,7 @@ def local_hint(request: str, workspace: Path) -> str:
     hints += header_hint(request or "", workspace) + uses_hint(request or "", workspace) + text_numbers_hint(request or "", workspace) + digits_hint(request or "")
     hints += imports_hint(request or "", workspace) + _theme_button_hint(request or "") + sizes_hint(request or "", workspace) + log_hint(request or "", workspace)
     hints += one_function_hint(request or "", workspace) + (product_hint(request or "", workspace) or rows_hint(request or "", workspace))
+    hints += twice_hint(request or "", workspace) + new_row_hint(request or "", workspace) + only_new_hint(request or "", workspace)
     hints += _default_hint(request or "", workspace) + _dark_hint(request or "", workspace) + _look_hint(request or "", workspace)
     hints += _accepts_hint(request or "") + _clock_hint(request or "") + _mutable_hint(request or "", workspace) + _same_key_hint(request or "", workspace)
     hints += _trace_hint(request or "", workspace)

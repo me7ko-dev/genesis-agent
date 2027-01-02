@@ -24,8 +24,10 @@ _MAX_ROWS, _SMALL = 5000, 12
 _CODE = re.compile(r"\b(?:функци\w*|скрипт\w*|програм\w*|клас\w*|код|function|script|program|class|code)\b|\?\s*$|^\s*(?:как|how)\b", re.IGNORECASE)
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
 # „по цена“, а колоната е price.
-_ALSO = {"name": "им(?:е|ена)", "price": "цен[аи](?:та|те)?", "sum": "сум[аи](?:та|те)?", "amount": "сум[аи](?:та|те)?", "date": "дат[аи](?:та|те)?",
-         "city": "град(?:а|ове)?", "age": "възраст(?:та)?", "qty": "количеств[оа](?:то)?", "quantity": "количеств[оа](?:то)?", "total": "общо", "year": "година(?:та)?"}
+_ALSO = {"name": "име(?:то|на|ната)?", "price": "цен[аи](?:та|те)?", "sum": "сум[аи](?:та|те)?", "amount": "сум[аи](?:та|те)?", "date": "дат[аи](?:та|те)?",
+         "city": "град(?:а|ове)?", "age": "възраст(?:та)?", "qty": "количеств[оа](?:то)?", "quantity": "количеств[оа](?:то)?", "total": "общо", "year": "година(?:та)?",
+         "email": "(?:имейл|е-?мейл|e-?mail)[а-яa-z]*", "phone": "телефон\\w*", "client": "клиент(?:а|ът|и|ите)?", "product": "продукт(?:а|ът|и|ите)?", "category": "категори[ия](?:та|те)?",
+         "status": "статус(?:а|ът)?", "stock": "наличност(?:та|и)?"}
 
 
 def _named(head: str) -> str:
@@ -248,9 +250,9 @@ def _same_as(value: str) -> Callable[[str], bool]:
 
 
 _FILLER = re.compile(r"(?:и|в|във|от|с|със|на|за|до|са|е|има|имат|ли|се|те|тя|той|го|ги|чиито|чийто|които|който|където|само|всички|всичките|нов|нова|файл|файла|таблица|таблицата|колко|кои|кой|коя|каква|какво|какъв|брой|броя|"
-                     r"изброй|над|под|поне|повече|по-\w+|най-\w+|общо|обща|общата|средн\w*|сбор\w*|сума\w*|стойност\w*|моля|\w*(?:запиши|извади|извлечи|копирай|отдели|филтрирай|направи|създай|запази|остави)|"
+                     r"изброй|над|под|поне|повече|по-\w+|най-\w+|общо|обща|общата|средн\w*|сбор\w*|сума\w*|стойност\w*|моля|\w*(?:запиши|извади|извлечи|копирай|отдели|филтрирай|направи|създай|запази|остави|изтрий|махни|премахни)|"
                      r"the|a|an|of|in|from|with|to|into|are|is|there|have|has|that|whose|where|and|for|only|all|new|file|table|how|many|much|which|what|who|count|list|over|above|below|under|more|less|greater|larger|smaller|than|at|least|most|"
-                     r"save|extract|copy|filter|write|create|keep|put|please|total|sum|average|mean|highest|lowest|largest|smallest|max\w*|min\w*)", re.IGNORECASE)
+                     r"save|extract|copy|filter|write|create|keep|put|delete|remove|drop|please|total|sum|average|mean|highest|lowest|largest|smallest|max\w*|min\w*)", re.IGNORECASE)
 _QUALITY = re.compile(r"\w*(?:ени|ани|яни|вни|чни|лни|рни|тни|ити|или|али|ели|ен|ан|ed|ing)(?:те)?", re.IGNORECASE)
 
 
@@ -438,7 +440,180 @@ class NewColumnCheck(_TableCheck):
         return all(v is not None and abs(v - w) <= Decimal("0.0051") for v, w in zip(map(_value, have.column(at)), self._values_want, strict=True))
 
 
-TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck)
+_DELETE_ROWS = re.compile(r"\s*(?:моля\s+|please\s+)?(?:изтрий|махни|премахни|delete|remove|drop)\b", re.IGNORECASE)
+
+
+class DeleteRowsCheck(_TableCheck):
+    """„Изтрий от c.csv всички клиенти от Варна“: 80 реда, преписвани наново, над 200 s (2027-01-02)."""
+
+    what = "След изтриването в {source} остават {rows} реда."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        if len(names) != 1 or not _DELETE_ROWS.match(said) or _FILTER_OTHER.search(said) or re.search(r"\b(?:колон\w*|column\w*|повтар\w*|дублир\w*|duplicate\w*)\b", said, re.IGNORECASE):
+            return None
+        table = self._read(names[0])
+        tests = _tests(table, said) if table.rows else []
+        left = [ln for ln, r in zip(table.lines[1:], table.rows[1:], strict=True) if not all(t(r[i]) for i, t in tests)] if tests else []
+        if not left or len(left) == len(table.rows) - 1:
+            return None                     # всички редове или нито един: това се пита
+        self._sources = names
+        return names[0], [table.lines[0], *left]
+
+
+_COLUMN_WORD = r"(?:колона(?:та)?|column|the)"
+_DROP_COLUMN = re.compile(rf"\s*(?:моля\s+|please\s+)?(?:изтрий|махни|премахни|delete|remove|drop)\s+(?:{_COLUMN_WORD}\s+){{1,2}}[`'\"„“]?(?P<n>\w+)[`'\"“”]?(?:\s+column)?\s*(?:от|from|in|в)?\s*[.!]?\s*", re.IGNORECASE)
+_NAME_COLUMN = re.compile(rf"\s*(?:моля\s+|please\s+)?(?:преименувай|прекръсти|rename)\s+(?:{_COLUMN_WORD}\s+){{1,2}}[`'\"„“]?(?P<n>\w+)[`'\"“”]?(?:\s+column)?(?:\s+(?:от|from|in|в))?\s+(?:на|to)\s+"
+                          r"[`'\"„“]?(?P<new>\w+)[`'\"“”]?\s*(?:в|във|in)?\s*[.!]?\s*", re.IGNORECASE)
+
+
+class ColumnCheck(_TableCheck):
+    """„Махни колоната city от c.csv“ — 195 s за 80 реда (2027-01-02); и само смяна на името ѝ."""
+
+    what = "Сменя се само колоната, редовете остават {rows}."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        drop, rename = _DROP_COLUMN.fullmatch(said), _NAME_COLUMN.fullmatch(said)
+        asked = drop or rename
+        if len(names) != 1 or not asked:
+            return None
+        table = self._read(names[0])
+        at = [i for i, h in enumerate(table.head) if h.lower() == asked["n"].lower()]
+        if len(at) != 1 or len(table.head) < 3 or any('"' in ln for ln in table.lines):
+            return None
+        self._sources = names
+        if rename:
+            if rename["new"].lower() in (h.lower() for h in table.head):
+                return None
+            return names[0], [table.mark.join(rename["new"] if i == at[0] else h for i, h in enumerate(table.head)), *table.lines[1:]]
+        return names[0], [table.mark.join(c for i, c in enumerate(r) if i != at[0]) for r in table.rows]
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return [[c.strip() for c in ln.split(",")] for ln in now] == [[c.strip() for c in ln.split(",")] for ln in want]
+
+
+_SET_CELL = re.compile(r"\s*(?:моля\s+|please\s+)?(?:(?:в|във|in)\s*,?\s+)?(?:смени|промени|направи|задай|change|set|update)\s+(?P<rest>\S.*?)\s*(?:\s(?:в|във|in))?\s*[.!]?\s*", re.IGNORECASE)
+
+
+class CellCheck(_TableCheck):
+    """„В c.csv смени града на Клиент40 на Бургас“ — една клетка, над 200 s (2027-01-02)."""
+
+    what = "Сменя се една клетка, редовете са {rows}."
+
+    def _planned(self, request: str, said: str, names: list[str]) -> tuple[str, list[str]] | None:
+        m = _SET_CELL.fullmatch(said)
+        if len(names) != 1 or not m:
+            return None
+        table = self._read(names[0])
+        for column, head in enumerate(table.head):
+            asked = re.fullmatch(rf"(?:the\s+)?[`'\"„“]?{_named(head)}[`'\"“”]?\s+(?:на|of|for)\s+(?P<who>.+?)\s+(?:(?:от|from)\s+(?P<was>\S+)\s+)?(?:на|да\s+(?:е|бъде|стане)|to|be)\s+[`'\"„“]?(?P<v>[^`'\"“”]+)[`'\"“”]?", m["rest"], re.IGNORECASE)
+            if not asked:
+                continue
+            who, value = asked["who"].strip("`'\"„“”").lower(), asked["v"].strip()
+            rows = [(n, i) for n, r in enumerate(table.rows[1:], 1) for i, c in enumerate(r) if (i != column or not table.numbers(column)) and c.lower() == who]
+            if len(rows) != 1 or table.mark in value or " и " in f" {value} " or '"' in table.lines[rows[0][0]]:
+                return None                 # двама с това име, или още нещо след стойността
+            row = table.rows[rows[0][0]]
+            if table.numbers(column) and _value(value) is None or asked["was"] and asked["was"].lower() != row[column].lower():
+                return None
+            self._sources = names
+            self.what = f"{head.strip()} на {asked['who'].strip()} се сменя от {row[column].strip()} на {value}.".replace("{", "(").replace("}", ")")
+            lines = list(table.lines)
+            lines[rows[0][0]] = table.mark.join(value if i == column else c for i, c in enumerate(row))
+            return names[0], lines
+        return None
+
+    def _fine(self, now: list[str], want: list[str]) -> bool:
+        return now == want
+
+
+class ReportCheck(_ListCheck):
+    """„Направи report.txt с общата сума по градове от c.csv“: 762 вместо 1288 и „успешно създаден“
+    (жив qwen3:4b, 2027-01-02). Числата се знаят; как ще ги подреди, е работа на модела."""
+
+    warn = TABLE_WARNING
+
+    def __init__(self, request: str, root: Path) -> None:
+        from genesis_agent.file_facts import WHOLE_ANSWER, column_hint
+        super().__init__("", root)
+        names = list(dict.fromkeys(_FILE.findall(request or "")))
+        kinds = [Path(n).suffix.lower() in (".csv", ".tsv") for n in names]
+        if len(names) != 2 or sum(kinds) != 1 or _CODE.search(request):
+            return
+        source, target = names[kinds.index(True)], names[kinds.index(False)]
+        if Path(target).suffix.lower() not in (".txt", ".md") or (root / target).exists():
+            return
+        asked = re.sub(r"\b(?:направи|запиши|създай|make|write|create|save)\b", " ", request.replace(target, " "), flags=re.IGNORECASE)
+        fact = next(iter(column_hint(asked, root)), "")
+        pairs = re.findall(r"(?:: |; )([^:;]+): (-?\d+(?:\.\d+)?)(?=;|\.(?!\d)| \(средно)", fact)
+        if WHOLE_ANSWER not in fact or not pairs:
+            return
+        self._fact = fact.split(" Кажи числото")[0].replace(WHOLE_ANSWER, "").strip()
+        self._pairs = pairs
+        self._path, self.name, self._from = root / target, target, source
+
+    def hint(self) -> str:
+        return f"\n\n({self._fact} Запиши точно тези числа в {self.name}; {self._from} няма нужда да се чете.)" if self.name else ""
+
+    def wrong(self) -> str:
+        self._expected = []
+        text = self._text() if self.name else ""
+        if not text.strip():
+            return ""                       # липсващия файл го следи claim_check
+        plain = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", text).replace(",", ".")
+        lost = [f"{who}: {n}" for who, n in self._pairs if not re.search(rf"(?<![\d.]){re.escape(n)}(?:\.0+)?(?![\d]|\.\d)", plain)]
+        if not lost:
+            return ""
+        self._expected = [f"{who}: {n}" for who, n in self._pairs]
+        return f"{self.name} — липсват верните числа: {', '.join(lost[:8])}"
+
+
+_TWICE_ASK = re.compile(r"(?=.*\b(?:повтар\w*|дублир\w*|дубликат\w*|duplicate\w*|repeated)\b)(?=.*(?:\?|\b(?:кои|колко|има\s+ли|намери|изброй|which|how\s+many|find|list)\b)).*", re.IGNORECASE | re.DOTALL)
+
+
+def twice_hint(request: str, workspace: Path) -> list[str]:
+    """„Има ли повтарящи се имейли в u.csv и кои са?“ — 182 s за 60 реда (жив qwen3:4b, 2027-01-02)."""
+    from genesis_agent.file_facts import _FILE as _DATA_FILE
+    from genesis_agent.file_facts import WHOLE_ANSWER, _table
+    from genesis_agent.notifier import redact
+    names = list(dict.fromkeys(_DATA_FILE.findall(request)))
+    said = _DATA_FILE.sub(" ", request)
+    if len(names) != 1 or not _TWICE_ASK.fullmatch(said) or re.search(r"\b(?:махни|изтрий|премахни|напиши|запиши|скрипт\w*|функци\w*|remove|delete|write|script|function)\b", said, re.IGNORECASE):
+        return []
+    _, rows = _table(names[0], workspace)
+    if not 2 <= len(rows) <= _MAX_ROWS or any(len(r) != len(rows[0]) for r in rows):
+        return []
+    # Първо точното име: „име“ + окончание хваща и „имейли“.
+    fit = [i for i, h in enumerate(rows[0]) if re.search(_named(h), said, re.IGNORECASE)] \
+        or [i for i, h in enumerate(rows[0]) if len(h.strip()) > 3 and re.search(_named(h).replace(")(?!\\w)", r")\w{0,3}(?!\w)"), said, re.IGNORECASE)]
+    if len(fit) > 1 or not fit and not re.search(r"\b(?:редове\w*|записи\w*|rows?|records?|lines?)\b", said, re.IGNORECASE):
+        return []
+    counts: dict[str, int] = {}
+    for r in rows[1:]:
+        key = r[fit[0]].strip() if fit else ", ".join(c.strip() for c in r)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    twice = [(k, n) for k, n in counts.items() if n > 1]
+    what = f"стойности в {rows[0][fit[0]].strip()}" if fit else "редове"
+    if not twice:
+        return [f"Преброено от Genesis: 0 повтарящи се {what} в {names[0]}. {WHOLE_ANSWER}"]
+    return [f"Преброено от Genesis: {len(twice)} повтарящи се {what} в {names[0]}: {', '.join(f'{redact(k)[:80]} ({n} пъти)' for k, n in twice[:60])}{', …' if len(twice) > 60 else ''}. {WHOLE_ANSWER}"]
+
+
+_ADD_ROW = re.compile(r"\s*(?:моля\s+|please\s+)?(?:добави|впиши|допиши|add|append)\b", re.IGNORECASE)
+
+
+def new_row_hint(request: str, workspace: Path) -> list[str]:
+    """„Добави в c.csv клиент Клиент81 от София“ — целият файл наново заради един ред, над 200 s."""
+    names = list(dict.fromkeys(_FILE.findall(request or "")))
+    if len(names) != 1 or Path(names[0]).suffix.lower() not in (".csv", ".tsv") or not _ADD_ROW.match(request) \
+            or re.search(r"\b(?:колон\w*|column\w*|всек\w+|each|every|скрипт\w*|функци\w*|script|function)\b", request, re.IGNORECASE):
+        return []
+    check = MergeCsvCheck("", workspace)
+    table = check._read(names[0])
+    if len(table.rows) <= _SMALL:
+        return []
+    return [(f"{names[0]} е {len(table.rows) - 1} реда с колони {table.lines[0]} — не го чети и не го преписвай. Прати само новия ред, Genesis го слага накрая:\n"
+             f"[EDIT_FILE: {names[0]}]\nстойностите, разделени с „{table.mark}“\n[END_EDIT]")]
 
 
 _ROWS_ASK = re.compile(r"\b(?:колко|кои|кой|коя|брой|изброй|каква|какво|какъв|средн\w*|сбор\w*|сума\w*|which|how\s+many|how\s+much|list|what|who|count)\b", re.IGNORECASE)
@@ -487,3 +662,6 @@ def rows_hint(request: str, workspace: Path) -> list[str]:
     listed = [redact(r[label]) for r in picked]
     who = f": {', '.join(listed)}" if len(listed) <= 60 and sum(map(len, listed)) <= 1500 else ""
     return [f"Преброено от Genesis: {where} отговарят на условието{who}. {WHOLE_ANSWER}"]
+
+
+TABLE_CHECKS: tuple[type[_TableCheck], ...] = (MergeCsvCheck, FilterCsvCheck, SortCsvCheck, NewColumnCheck, DeleteRowsCheck, ColumnCheck, CellCheck)
